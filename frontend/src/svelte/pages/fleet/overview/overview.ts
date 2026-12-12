@@ -4,8 +4,15 @@ import { getAmsLabel, getFallbackSpoolTag, getGlobalTrayId } from '../../../../u
 export type FleetPrinter = {
   printer: Printer;
   status?: PrinterStatus;
-  state: 'printing' | 'paused' | 'error' | 'idle' | 'finished' | 'offline';
+  state: 'printing' | 'paused' | 'error' | 'idle' | 'finished' | 'failed' | 'offline';
 };
+
+// Older servers only advertise the camera capability when a stream URL is present.
+export function snapshotOnly(printer: Printer) {
+  return printer.provider === 'moonraker' && !!printer.external_camera_enabled &&
+    !!(printer.external_camera_url || printer.external_camera_snapshot_url) &&
+    (printer.external_camera_type === 'snapshot' || (!printer.external_camera_url && !!printer.external_camera_snapshot_url));
+}
 
 export interface Inventory {
   assignments?: SpoolAssignment[];

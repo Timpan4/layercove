@@ -565,6 +565,13 @@
       return unsubscribe;
     });
   });
+  const showingOverview = $derived(commandDeckControlsPrinterId == null && !/^#slicer-binding-\d+$/.test(location.hash));
+  // A failed job is terminal for bulk controls, but distinct from a successful
+  // job in the overview. Actionable hardware errors still take precedence.
+  function displayState(status: Parameters<typeof classifyPrinterStatus>[0], supportsHms: boolean): FleetPrinter['state'] {
+    const state = classifyPrinterStatus(status, supportsHms);
+    return showingOverview && state === 'finished' && normalizePrintState(status?.state) === 'failed' ? 'failed' : state;
+  }
   const filteredPrinters = $derived.by(() => {
     void statusCacheVersion;
     if (!printers) return [];
@@ -590,7 +597,7 @@
           hms_errors?: HMSError[];
         }>(queryKeys.printerStatus(p.id));
         if (!status?.connected) return statusFilter === 'offline';
-        return classifyPrinterStatus(status, p.provider !== 'moonraker') === statusFilter;
+        return displayState(status, p.provider !== 'moonraker') === statusFilter;
       });
     }
     return result;
@@ -630,8 +637,9 @@
             state: string | null;
             hms_errors?: HMSError[];
           }>(queryKeys.printerStatus(b.id));
-          const priorities: Record<PrinterState, number> = {
+          const priorities: Record<FleetPrinter['state'], number> = {
             error: 0,
+            failed: 0,
             printing: 1,
             paused: 2,
             finished: 3,
@@ -639,8 +647,8 @@
             offline: 5,
           };
           return (
-            priorities[classifyPrinterStatus(statusA, a.provider !== 'moonraker')] -
-            priorities[classifyPrinterStatus(statusB, b.provider !== 'moonraker')]
+            priorities[displayState(statusA, a.provider !== 'moonraker')] -
+            priorities[displayState(statusB, b.provider !== 'moonraker')]
           );
         });
         break;
@@ -801,11 +809,11 @@
   const fleet = $derived.by(() => {
     void statusCacheVersion;
     const counts: Record<FleetPrinter['state'], number> = {
-      printing: 0, paused: 0, error: 0, idle: 0, finished: 0, offline: 0,
+      printing: 0, paused: 0, error: 0, failed: 0, idle: 0, finished: 0, offline: 0,
     };
     const byId = new Map((printers ?? []).map(printer => {
       const status = queryClient.getQueryData<PrinterStatus>(queryKeys.printerStatus(printer.id));
-      const state = classifyPrinterStatus(status, printer.provider !== 'moonraker');
+      const state = displayState(status, printer.provider !== 'moonraker');
       if (status) counts[state]++;
       return [printer.id, { printer, status, state }];
     }));
@@ -1045,7 +1053,7 @@
     {$t('printers.addPrinter')}
   </Button>
 {/snippet}
-{#if commandDeckControlsPrinterId == null && !/^#slicer-binding-\d+$/.test(location.hash)}
+{#if showingOverview}
   <PrinterOverview
     printers={fleet.visible}
     counts={fleet.counts}

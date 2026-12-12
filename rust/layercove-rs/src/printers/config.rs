@@ -51,9 +51,12 @@ const CONFIG_PUBLIC: &[&str] = &[
 fn capabilities(p: &Value) -> Value {
     let b = p["provider"] == "bambu";
     let camera = p["external_camera_enabled"] == true
-        && ["external_camera_type", "external_camera_url"]
+        && p["external_camera_type"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        && ["external_camera_url", "external_camera_snapshot_url"]
             .iter()
-            .all(|k| p[k].as_str().is_some_and(|s| !s.is_empty()));
+            .any(|k| p[k].as_str().is_some_and(|s| !s.is_empty()));
     json!({"upload_3mf":b,"upload_gcode":!b,"start_print":true,"pause":true,"resume":true,"cancel":true,
        "emergency_stop":!b,"camera":b||camera,"bed_temperature":b,"extruder_temperature":b,"chamber_temperature":b,
        "ams":b,"plate_selection":b,"speed_control":b,"firmware_information":b,"object_cancellation":b})

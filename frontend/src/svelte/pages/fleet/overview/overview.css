@@ -70,7 +70,7 @@
 .po-page [data-state=printing] { --po-tone: var(--po-green); }
 .po-page [data-state=paused] { --po-tone: var(--po-amber); }
 .po-page [data-state=finished] { --po-tone: light-dark(#1763b0,#83b8ff); }
-.po-page [data-state=error] { --po-tone: light-dark(#bd2424,#ff938d); }
+.po-page [data-state=error], .po-page [data-state=failed] { --po-tone: light-dark(#bd2424,#ff938d); }
 .po-page :is(i,.po-state i) { display: inline-block; flex: none; width: 7px; height: 7px; background: var(--po-tone); border-radius: 50%; }
 .po-page .po-hold { color: var(--po-amber); }
 .po-empty { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 16px; margin: 72px auto; }

@@ -1,7 +1,67 @@
 import JSZip from 'jszip';
 import { test, expect } from './test';
+import type { Page } from '@playwright/test';
 
 test.use({ serviceWorkers: 'block', locale: 'en-US' });
+
+async function terminalFleet(page: Page) {
+  await page.routeWebSocket(/\/api\//, socket => socket.close());
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname.replace(/\/$/, '');
+    let json: unknown = [];
+    if (path.endsWith('token')) json = { token: 'fixture' };
+    if (path.endsWith('/auth/status')) json = { auth_enabled: false, requires_setup: false };
+    if (path.endsWith('/inventory/colors/map')) json = { colors: {} };
+    if (path.endsWith('/settings')) json = { check_updates: false };
+    if (path.endsWith('/printers')) json = [
+      { id: 1, name: 'Snapshot Voron', provider: 'moonraker', is_active: true,
+        external_camera_enabled: true, external_camera_type: 'snapshot', external_camera_url: null,
+        external_camera_snapshot_url: 'http://camera.invalid/still', capabilities: { camera: false } },
+      { id: 2, name: 'Studio', provider: 'bambu', is_active: true, capabilities: { camera: true } },
+    ];
+    if (path.endsWith('/printers/1/cameras')) json = [{
+      id: 7, printer_id: 1, name: 'Side', is_primary: true, enabled: true,
+      available: true, supported_live: false, snapshot_available: true,
+    }];
+    if (path.endsWith('/cameras/7/snapshot')) return route.fulfill({
+      contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"/>',
+    });
+    if (/\/printers\/\d+\/status$/.test(path)) json = {
+      connected: true, state: path.endsWith('/1/status') ? 'FAILED' : 'FINISH',
+      temperatures: {}, ams: [], vt_tray: [], hms_errors: [],
+    };
+    return route.fulfill({ json });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('article', { name: 'Snapshot Voron' }).getByText('Failed', { exact: true }).first()).toBeVisible();
+}
+
+test('snapshot-only Moonraker cameras work with legacy capability flags', async ({ page }) => {
+  const liveRequests: string[] = [];
+  page.on('request', request => {
+    if (/\/stream\?/.test(request.url())) liveRequests.push(request.url());
+  });
+  await terminalFleet(page);
+  const card = page.getByRole('article', { name: 'Snapshot Voron' });
+  const button = card.getByRole('button', { name: 'Camera', exact: true });
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(card.locator('img[src*="/cameras/7/snapshot"]')).toHaveJSProperty('naturalWidth', 160);
+  expect(liveRequests).toEqual([]);
+});
+
+test('failed prints have a separate count and filter from completed jobs', async ({ page }) => {
+  await terminalFleet(page);
+  const finished = page.getByRole('button', { name: /^1 finished$/i });
+  const failed = page.getByRole('button', { name: /^1 failed$/i });
+  await expect(finished).toBeVisible();
+  await failed.click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article', { name: 'Snapshot Voron' })).toBeVisible();
+  await finished.click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article', { name: 'Studio' })).toBeVisible();
+});
 
 for (const width of [1440, 728, 390]) {
   test(`printer overview combines print status and actual heater history at ${width}px`, async ({ page }) => {

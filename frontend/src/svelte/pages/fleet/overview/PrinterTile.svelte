@@ -44,7 +44,7 @@
     if (maintenance) return $t('overview.maintenance', 'Maintenance');
     if (!status) return $t('common.loading');
     if (bucket === 'finished' && /^(CANCELLED|CANCELED|STOPPED)$/i.test(status.state || '')) return $t('slicerFooter.cancelled');
-    if (bucket === 'finished' && normalized === 'failed') return $t('slicerFooter.failed');
+    if (bucket === 'failed') return $t('slicerFooter.failed');
     if (bucket === 'idle') return $t('overview.ready', 'Ready');
     if (bucket === 'printing' && normalized === 'preparing') return $t('overview.preparing', 'Preparing');
     return $t('printers.status.' + bucket);
@@ -53,7 +53,7 @@
     && ['X1C', 'X1', 'X1E', 'X2D', 'P2S', 'H2D', 'H2D Pro', 'H2C', 'H2S'].includes(printer.model ?? ''));
   const notice = $derived(maintenance || !status ? label : bucket === 'error' ? $t('printers.status.problem') : !status.connected
     ? $t('overview.noTelemetry', 'Reconnect to view telemetry') : status.awaiting_plate_clear
-    ? $t('overview.clear', 'Waiting for plate clearance') : bucket === 'finished' ? label : $t('printers.readyToPrint'));
+    ? $t('overview.clear', 'Waiting for plate clearance') : bucket === 'finished' || bucket === 'failed' ? label : $t('printers.readyToPrint'));
   const title = $derived(active ? job || label : notice);
   const preview = $derived({ item, inspect, camera, setCamera, live, snapshotMs });
   const readings = $derived({ item, fields, labels, cursor, inventory, timeFormat, minutes, next });
@@ -114,7 +114,7 @@
 {/snippet}
 
 <article class="po-tile" bind:this={card} id={`overview-printer-${printer.id}`} aria-label={printer.name}
-  data-state={maintenance ? 'offline' : normalized === 'failed' && bucket === 'finished' ? 'error' : bucket}>
+  data-state={maintenance ? 'offline' : bucket}>
   <div class="po-cap">
     <div>
       <h2 aria-label={printer.name}><button onclick={inspect} aria-current={selected || expanded || undefined}

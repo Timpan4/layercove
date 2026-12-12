@@ -7,13 +7,14 @@
   import { formatDuration } from '../../../../utils/date';
   import { createQuery } from '../queries.svelte';
   import { currentMediaToken } from '../live.svelte';
-  import { colorCode, defaults, fieldLabels, fieldNames, jobTitle, savedFields, type Cursor, type OverviewProps } from './overview';
+  import { colorCode, defaults, fieldLabels, fieldNames, jobTitle, savedFields, snapshotOnly, type Cursor, type OverviewProps } from './overview';
   import ModelViewer from '../../files/ModelViewer.svelte';
   import PrinterTile from './PrinterTile.svelte';
   import OverviewDialog from './OverviewDialog.svelte';
   import './overview.css';
 
-  const states = ['error', 'paused', 'printing', 'finished', 'idle', 'offline'] as const;
+  const states = ['error', 'failed', 'paused', 'printing', 'finished', 'idle', 'offline'] as const;
+  const stateLabel = (state: typeof states[number]) => state === 'failed' ? $t('slicerFooter.failed') : $t('printers.status.' + state);
   const sorts = ['name', 'status', 'model', 'location', 'eta'] as const;
   let props: OverviewProps = $props();
   let fields = $state.raw(savedFields());
@@ -40,8 +41,8 @@
   const jobs = $derived(canQueue ? queue.data?.filter(job => job.status === 'pending').sort((a,b) => a.position - b.position) : undefined);
   const filtered = $derived(props.statusFilter !== 'all' || props.locationFilter !== 'all' || props.hideOffline);
   const historyEnabled = $derived(hasPermission('printer_sensor_history:read') && (fields.includes('bed') || fields.includes('nozzle')));
-  const connected = $derived(new Set(props.printers.filter(item => item.status?.connected).map(item => item.printer.id)));
-  const live = $derived(new Set(cameras.filter(id => connected.has(id)).slice(-props.maxLive)));
+  const streamable = $derived(new Set(props.printers.filter(item => item.status?.connected && !snapshotOnly(item.printer)).map(item => item.printer.id)));
+  const live = $derived(new Set(cameras.filter(id => streamable.has(id)).slice(-props.maxLive)));
   const searchLabel = $derived($t('overview.search', 'Search printers'));
   const filterLabel = $derived($t('overview.filters', 'Filter and sort'));
   const fieldsLabel = $derived($t('overview.fields', 'Card fields'));
@@ -80,7 +81,7 @@
             <button data-state={state} aria-pressed={props.statusFilter === state} onclick={() => {
               if (state === 'offline' && props.hideOffline) props.onHideOfflineChange();
               props.onStatusFilterChange(state === props.statusFilter ? 'all' : state);
-            }}><i></i>{props.counts[state]} {$t('printers.status.' + state).toLocaleLowerCase()}</button>
+            }}><i></i>{props.counts[state]} {stateLabel(state).toLocaleLowerCase()}</button>
           {/if}
         {/each}
       </div>
@@ -127,7 +128,7 @@
     <div class="po-filters">
       <select aria-label={$t('printers.sort.status')} value={props.statusFilter} onchange={e => props.onStatusFilterChange(e.currentTarget.value)}>
         <option value="all">{$t('printers.filter.allStatuses')}</option>
-        {#each states as state}<option value={state}>{$t('printers.status.' + state)}</option>{/each}
+        {#each states as state}<option value={state}>{stateLabel(state)}</option>{/each}
       </select>
       {#if props.availableLocations.length}
         <select aria-label={labels.location} value={props.locationFilter} onchange={e => props.onLocationFilterChange(e.currentTarget.value)}>

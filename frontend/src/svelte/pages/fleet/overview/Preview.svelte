@@ -8,7 +8,7 @@
   import { createQuery } from '../queries.svelte';
   import CameraTile from '../CameraTile.svelte';
   import ModelViewer from '../../files/ModelViewer.svelte';
-  import type { FleetPrinter } from './overview';
+  import { snapshotOnly, type FleetPrinter } from './overview';
   let { item, visible, expanded = false, inspect, camera, setCamera, live, snapshotMs }: {
     item: FleetPrinter; visible: boolean; expanded?: boolean; inspect: () => void;
     camera: boolean; setCamera: (on: boolean) => void; live: boolean; snapshotMs: number;
@@ -16,7 +16,8 @@
   const printer = $derived(item.printer);
   const status = $derived(item.status);
   const canView = $derived(hasPermission('camera:view'));
-  const available = $derived(!!status?.connected && canView && (printer.capabilities?.camera ?? printer.provider !== 'moonraker'));
+  const available = $derived(!!status?.connected && canView &&
+    (snapshotOnly(printer) || (printer.capabilities?.camera ?? printer.provider !== 'moonraker')));
   const showCamera = $derived(camera && available);
   const archive = $derived(hasAnyPermission('archives:read', 'archives:read_all', 'archives:read_own') ? status?.current_archive_id : null);
   const capabilities = createQuery(() => ({
