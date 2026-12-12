@@ -111,7 +111,7 @@ pub(super) async fn test(
     }
     let ping = async {
         let url = endpoint(url, "/hc/")?;
-        let resp = network::client(&url, true).await?.get(url).send().await?;
+        let resp = network::client(&url).await?.get(url).send().await?;
         let status = resp.status().as_u16();
         let data = body(resp, 64 * 1024).await?;
         let text = String::from_utf8_lossy(&data);
@@ -169,7 +169,7 @@ async fn detect(app: &App, settings: &Settings, pid: i64) -> ApiResult<Vec<Value
         &settings.external_url,
         &format!("/api/v1/obico/cached-frame/{nonce}"),
     )?;
-    let client = network::client(&url, true).await?;
+    let client = network::client(&url).await?;
     let data = snapshot(app, pid).await?;
     let path = tempfile::TempPath::try_from_path(frame_path(app, &nonce))?;
     fs::write(&path, data).await?;

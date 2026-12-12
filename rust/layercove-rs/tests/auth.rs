@@ -217,7 +217,7 @@ async fn changing_membership_takes_effect_without_new_login() {
     .await;
     send(
         s.client
-            .delete(format!("{groups}/{gid}/users/{uid}"))
+            .delete(s.url(&format!("/api/v1/groups/{gid}/users/{uid}")))
             .bearer_auth(&token),
         204,
     )

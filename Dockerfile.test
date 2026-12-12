@@ -2,7 +2,10 @@ FROM docker.io/library/rust:1.100-trixie AS backend-test
 WORKDIR /app/rust
 # Camera integration tests encode real timelapses on loopback.
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 tester && chown tester:tester /app/rust
+ENV CARGO_HOME=/home/tester/.cargo
+USER tester
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/layercove-rs/ ./layercove-rs/
 COPY gcode_viewer/ /app/gcode_viewer/
@@ -15,6 +18,8 @@ CMD ["cargo", "test", "--workspace", "--frozen"]
 FROM docker.io/library/node:24-trixie-slim AS frontend-test
 COPY --from=docker.io/oven/bun:1.4.4-distroless /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app/frontend
+RUN chown node:node /app /app/frontend
+USER node
 COPY frontend/package.json frontend/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY frontend/ ./
@@ -24,5 +29,6 @@ CMD ["sh", "-ec", "bun run build && bun run test:run"]
 FROM docker.io/oven/bun:1.4.5-alpine AS integration-test-runner
 WORKDIR /app
 COPY deploy/smoke-test.mjs ./
+USER bun
 HEALTHCHECK NONE
 CMD ["bun", "smoke-test.mjs"]

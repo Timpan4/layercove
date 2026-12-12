@@ -50,6 +50,7 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
 ENV DATA_DIR=/data PORT=8000 LAYERCOVE_ROLE=all \
     STATIC_DIR=/app/static GCODE_VIEWER_DIR=/app/gcode_viewer \
     HOME=/data USER=layercove LOGNAME=layercove
+USER 1000:1000
 EXPOSE 322 990 3000 3002 6000 8000 8883 50000-50100
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

@@ -19,7 +19,7 @@ pub(super) fn url(raw: &str) -> ApiResult<Url> {
 }
 
 pub(super) async fn client(raw: &str) -> ApiResult<Client> {
-    crate::network::client(&url(raw)?, true).await
+    crate::network::client(&url(raw)?).await
 }
 
 fn unreachable() -> ApiError {

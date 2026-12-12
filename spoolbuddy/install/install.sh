@@ -721,13 +721,13 @@ setup_layercove() {
     chown "$puid:$pgid" "$data" "$logs"
 
     # Use the same image, settings and storage for the one-shot CLI and the
-    # service. Rust validates absolute archive paths against DATA_DIR, while
-    # the image entrypoint initializes /data and drops to the existing UID.
+    # service. Rust validates absolute archive paths against DATA_DIR.
     local -a container_args=(--rm --pull=never --network=host --cap-add=NET_BIND_SERVICE)
     if [[ -f "$INSTALL_PATH/.env" ]]; then
         container_args+=("--env-file=$INSTALL_PATH/.env")
     fi
     container_args+=(
+        "--user=$puid:$pgid"
         "--env=PUID=$puid" "--env=PGID=$pgid" "--env=PORT=$BAMBUDDY_PORT"
         --env=LAYERCOVE_ROLE=all "--env=DATA_DIR=$data"
         "--volume=$data:/data" "--volume=$data:$data"

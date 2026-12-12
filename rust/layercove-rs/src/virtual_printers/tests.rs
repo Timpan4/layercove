@@ -202,12 +202,24 @@ async fn discover(ports: &[u16]) {
     control.write_u16_le(0xa7a7).await.unwrap();
     assert_eq!(control.read_u16_le().await.unwrap(), 0xa5a5);
     let len = control.read_u16_le().await.unwrap();
+    assert!((7..=4096).contains(&len));
     let mut result = vec![0; usize::from(len) - 6];
     control.read_exact(&mut result).await.unwrap();
-    let info = serde_json::from_slice::<Value>(&result).unwrap();
-    assert_eq!(info["login"]["sequence_id"], 3021);
-    assert_eq!(info["login"]["id"], "00M00A391800001");
     assert_eq!(control.read_u16_le().await.unwrap(), 0xa7a7);
+    #[derive(serde::Deserialize)]
+    struct Detection {
+        login: Login,
+    }
+    #[derive(serde::Deserialize)]
+    struct Login {
+        sequence_id: u32,
+        id: String,
+        command: String,
+    }
+    let info: Detection = serde_json::from_str(std::str::from_utf8(&result).unwrap()).unwrap();
+    assert_eq!(info.login.command, "detect");
+    assert_eq!(info.login.sequence_id, 3021);
+    assert_eq!(info.login.id, "00M00A391800001");
 }
 
 async fn ports(app: &App, vp_id: i64) -> Vec<u16> {

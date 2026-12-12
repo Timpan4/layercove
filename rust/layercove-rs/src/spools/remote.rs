@@ -76,7 +76,7 @@ impl Spoolman {
                 )
                 .build()?
         } else {
-            crate::network::client(&url, true).await?
+            crate::network::client(&url).await?
         };
         Ok(Self {
             http,

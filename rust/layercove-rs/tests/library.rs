@@ -508,9 +508,8 @@ async fn ownership_is_enforced_across_reads_writes_and_media() {
     let s = &Server::start().await;
     let other = result(upload(s, "files", "private.obj", vec![9]), 200).await;
     let fid = other["id"].as_i64().unwrap();
-    let hash = layercove_rs::auth::hash_password("test-only-password")
-        .await
-        .unwrap();
+    let password = uuid::Uuid::new_v4().to_string();
+    let hash = layercove_rs::auth::hash_password(&password).await.unwrap();
     let user=s.app.db.insert("users",json!({"username":"ownonly","password_hash":hash,"is_active":true,"auth_source":"local","role":"user"})).await.unwrap();
     let group=s.app.db.insert("groups",json!({"name":"Own files only","permissions":["library:read_own","library:update_own","library:upload","library:delete_own","queue:create"]})).await.unwrap();
     s.app
@@ -525,7 +524,7 @@ async fn ownership_is_enforced_across_reads_writes_and_media() {
     let login = result(
         s.client
             .post(s.url("/api/v1/auth/login"))
-            .json(&json!({"username":"ownonly","password":"test-only-password"})),
+            .json(&json!({"username":"ownonly","password":password})),
         200,
     )
     .await;

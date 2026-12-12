@@ -68,7 +68,11 @@ pub async fn peers(host: &str, port: u16) -> ApiResult<Vec<SocketAddr>> {
     Ok(result)
 }
 
-pub async fn client(url: &Url, verify_tls: bool) -> ApiResult<reqwest::Client> {
+pub async fn client(url: &Url) -> ApiResult<reqwest::Client> {
+    Ok(builder(url).await?.build()?)
+}
+
+pub(crate) async fn builder(url: &Url) -> ApiResult<reqwest::ClientBuilder> {
     let invalid = || {
         ApiError::coded(
             400,
@@ -89,7 +93,5 @@ pub async fn client(url: &Url, verify_tls: bool) -> ApiResult<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(30))
-        .danger_accept_invalid_certs(!verify_tls)
-        .resolve_to_addrs(host, &addresses)
-        .build()?)
+        .resolve_to_addrs(host, &addresses))
 }

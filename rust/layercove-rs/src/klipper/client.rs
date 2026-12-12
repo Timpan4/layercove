@@ -8,7 +8,7 @@ use reqwest::{
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::{ApiError, ApiResult, App, network};
+use crate::{ApiError, ApiResult, App};
 
 pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
@@ -131,7 +131,7 @@ impl Client {
     }
 
     async fn pinned(&self, method: Method, url: Url) -> ApiResult<RequestBuilder> {
-        let client = tokio::time::timeout(TIMEOUT, network::client(&url, self.verify_tls))
+        let client = tokio::time::timeout(TIMEOUT, super::http_client(&url, self.verify_tls))
             .await
             .map_err(|_| timed_out())??;
         Ok(client

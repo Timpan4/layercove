@@ -20,6 +20,11 @@ The image bundles the Laravel for Rust backend, Svelte app, G-code viewer and FF
 
 ## Configuration
 
+The image starts as UID and GID 1000. When running it directly, mount a writable
+`/data` directory and use `--user UID:GID` for pre-owned storage. The Compose
+file starts the entrypoint as root to initialize named volumes and optional
+certificates, then runs the service as `PUID:PGID`.
+
 | Variable | Default | Description |
 |---|---|---|
 | `TZ` | `Europe/Berlin` (Compose file) | IANA time zone |

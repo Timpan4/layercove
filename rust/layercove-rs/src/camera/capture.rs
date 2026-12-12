@@ -214,7 +214,7 @@ pub(super) fn encode(image: &DynamicImage, quality: u8) -> ApiResult<Vec<u8>> {
 }
 
 async fn get(url: &Url) -> ApiResult<reqwest::Response> {
-    let resp = network::client(url, true)
+    let resp = network::client(url)
         .await?
         .get(url.clone())
         .send()

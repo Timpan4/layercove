@@ -337,7 +337,7 @@ async fn standalone_worker_can_read_the_bundled_spoolman() {
     }
     // A colocated inventory service must not change the printer policy.
     assert!(
-        layercove_rs::network::client(&url.parse().unwrap(), true)
+        layercove_rs::network::client(&url.parse().unwrap())
             .await
             .is_err()
     );

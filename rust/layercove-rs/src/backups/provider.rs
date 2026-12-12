@@ -135,7 +135,7 @@ impl Target {
         let mut auth = HeaderValue::from_str(&format!("{prefix} {token}"))
             .map_err(|_| "Invalid access token")?;
         auth.set_sensitive(true);
-        let http = crate::network::client(&self.api, true)
+        let http = crate::network::client(&self.api)
             .await
             .map_err(|_| "Cannot connect to Git provider")?;
         Ok(Repository {

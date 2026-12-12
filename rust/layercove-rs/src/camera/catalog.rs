@@ -406,7 +406,7 @@ async fn discover(app: &App, config: &Value) -> ApiResult<Vec<Value>> {
     {
         return Err(invalid());
     }
-    let client = network::client(&url, config["tls_verify"] != false).await?;
+    let client = crate::klipper::http_client(&url, config["tls_verify"] != false).await?;
     let request = |method, url: &Url| -> ApiResult<reqwest::RequestBuilder> {
         let mut req = client.request(method, url.clone());
         for (k, h) in [

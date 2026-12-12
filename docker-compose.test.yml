@@ -27,7 +27,7 @@ services:
       LAYERCOVE_ROLE: all
       LAYERCOVE_TRUSTED_HOSTS: integration
     tmpfs:
-      - /data
+      - /data:uid=1000,gid=1000
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/ready"]
       interval: 3s

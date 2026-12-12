@@ -133,7 +133,9 @@ jobs:
           cache-to: type=gha,scope=backend-test,mode=max
 
       - name: Run backend tests in Docker
-        run: docker run --rm --network none layercove-backend:test
+        run: |
+          test "$(docker run --rm --network none --entrypoint id layercove-backend:test -u)" -ne 0
+          docker run --rm --network none layercove-backend:test
 
   # Build on native ARM so the publisher can reuse the tested Rust layers.
   # This is the architecture used for SpoolBuddy's full installation.
@@ -200,6 +202,7 @@ jobs:
 
       - name: Check read-only deployment with the pod's runtime permissions
         run: |
+          test "$(docker run --rm --network none --entrypoint id layercove:test -u)" -eq 1000
           docker run -d --name layercove-readonly --user 1000:1000 \
             --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
             --security-opt no-new-privileges --tmpfs /tmp \

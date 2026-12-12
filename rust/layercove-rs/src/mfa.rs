@@ -305,16 +305,20 @@ async fn reset(
     actor.require("users:update")?;
     let input = optional_body(&bytes)?;
     let password = if input["admin_password"].is_null() {
-        ""
+        None
     } else {
-        text(&input, "admin_password", 256)?
+        Some(text(&input, "admin_password", 256)?)
     };
     let mut tx = if actor.auth_enabled {
         let admin = Account::current(&app, &actor).await?;
-        if let Some(hash) = admin.user["password_hash"].as_str()
-            && (password.is_empty() || !auth::verify_password(password, hash).await?)
-        {
-            return Err(ApiError::unauthorized("Admin password required"));
+        if let Some(hash) = admin.user["password_hash"].as_str() {
+            let required = || ApiError::unauthorized("Admin password required");
+            let supplied = password
+                .filter(|value| !value.is_empty())
+                .ok_or_else(required)?;
+            if !auth::verify_password(supplied, hash).await? {
+                return Err(required());
+            }
         }
         admin.lock(&app).await?
     } else {
