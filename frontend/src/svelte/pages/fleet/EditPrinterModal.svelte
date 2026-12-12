@@ -70,7 +70,6 @@
       websocket_url_override: printer.moonraker_config?.websocket_url_override || '',
       api_key: '',
       authorization: '',
-      tls_verify: printer.moonraker_config?.tls_verify ?? true,
       spoolman_accounting_owner:
         printer.moonraker_config?.spoolman_accounting_owner ?? ('moonraker' as 'layercove' | 'moonraker'),
       spoolman_spool_id: printer.moonraker_config?.spoolman_spool_id ?? (null as number | null),
@@ -96,7 +95,7 @@
     moonraker.base_url !== (printer.moonraker_config?.base_url ?? '') ||
     moonraker.websocket_url_override !== (printer.moonraker_config?.websocket_url_override ?? '') ||
     moonraker.api_key !== '' || moonraker.authorization !== '' ||
-    moonraker.tls_verify !== (printer.moonraker_config?.tls_verify ?? true) ||
+    printer.moonraker_config?.tls_verify === false ||
     networkSiteId !== String(printer.network_site_id ?? '') ||
     networkSiteLanIp !== (printer.network_site_lan_ip ?? '') || moonrakerPort !== initialPort
   );
@@ -196,7 +195,7 @@
           siteUrls?.websocketUrl ?? (moonraker.websocket_url_override.trim() || undefined),
         api_key: moonraker.api_key || undefined,
         authorization: moonraker.authorization || undefined,
-        tls_verify: moonraker.tls_verify,
+        tls_verify: true,
         spoolman_accounting_owner: moonraker.spoolman_accounting_owner,
         spoolman_spool_id:
           moonraker.spoolman_accounting_owner === 'layercove' ? moonraker.spoolman_spool_id : null,
@@ -435,18 +434,6 @@
               />
             </div>
           </div>
-          <label for="edit_moonraker_tls_verify" class="flex items-center gap-2 text-sm text-bambu-gray">
-            <input
-              id="edit_moonraker_tls_verify"
-              type="checkbox"
-              checked={moonraker.tls_verify}
-              onchange={(e) =>
-                (moonraker = {
-                  ...moonraker,
-                  tls_verify: e.currentTarget.checked,
-                })}
-            />{$t('printers.moonrakerTlsVerify')}
-          </label>
           <div class="space-y-2 rounded-lg border border-bambu-dark-tertiary p-3">
             <label for="edit_moonraker_spoolman_owner" class="block text-sm text-bambu-gray">
               Spoolman usage accounting

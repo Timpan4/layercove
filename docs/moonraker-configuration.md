@@ -11,7 +11,7 @@ probe leaves no printer or credential row behind.
 - `base_url`: HTTP(S) origin only, with no credentials, path, query, or fragment.
 - `api_key`: sent as `X-Api-Key`.
 - `authorization`: sent as `Authorization`.
-- `tls_verify`: per-printer certificate verification; defaults to `true`.
+- `tls_verify` is optional and accepts only `true`. Existing rows with `false` also use certificate verification.
 - `websocket_url_override`: optional WS(S) endpoint on the same host and effective
   port as `base_url`. HTTPS origins require WSS; HTTP origins may use WS.
 
@@ -19,10 +19,12 @@ probe leaves no printer or credential row behind.
 at rest and responses expose only `api_key_configured` or
 `authorization_configured`.
 
-HTTPS verifies the printer certificate and hostname by default. For a
-self-signed certificate, trust its CA in the LayerCove host/container when
-possible. Set `tls_verify: false` only for that printer when the network and
-certificate are trusted; this does not change global TLS behavior.
+HTTPS, secure WebSockets and Moonraker camera discovery verify the printer
+certificate and hostname. For a private CA or a self-signed certificate,
+install the trusted issuer or certificate in the trust store used by the
+LayerCove service. On Linux you can set `SSL_CERT_FILE` to a PEM bundle that
+includes the normal system roots as well as your local CA. Use the hostname
+or IP address listed in the printer certificate.
 
 ## Connection test
 

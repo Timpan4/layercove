@@ -14,6 +14,8 @@ If a local volume needs initialization, run the migration with `--user 0:0 -e PU
 
 The Bambu connector verifies the manufacturer's certificate chain and the serial number stored on each printer. Check the serial numbers before upgrading. An unrecognized certificate or a different serial stops the connection before credentials are sent. The [manufacturer certificate bundle](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer) is dedicated to these printer connections.
 
+Moonraker HTTPS connections now always verify certificates, including printers saved with `tls_verify: false`. Before upgrading, [configure trust for private certificates](docs/moonraker-configuration.md#configuration) in each LayerCove service. Plain HTTP connections are unchanged.
+
 1. Let active jobs finish, pause dispatch and record any pending commands. Stop every Python instance and the old internal Rust pilot before starting a Rust worker. The old scheduler does not participate in worker election.
 2. Keep the original data and log volumes. The new image mounts them at `/data` and `/data/logs`. Stored paths starting with `/app/data/` resolve within the current data directory. Preserve external library mounts at their original absolute paths.
 3. Preserve `DATABASE_URL`, `JWT_SECRET_KEY` and `LAYERCOVE_SECRET_ENCRYPTION_KEY` if set. File-backed installs need the original `.jwt_secret` and `.mfa_encryption_key`. Do not replace these files or point different replicas at different keys. Review `APP_URL` and the additional names in `LAYERCOVE_TRUSTED_HOSTS`.

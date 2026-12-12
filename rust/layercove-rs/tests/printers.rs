@@ -210,12 +210,18 @@ async fn moonraker_credentials_are_bound_to_origin_and_never_appear_in_responses
             .unwrap(),
         "private-key"
     );
-    let same = request(
+    request(
         update(json!({"base_url":"https://klipper.local:7125","tls_verify":false})),
+        422,
+    )
+    .await;
+    let same = request(
+        update(json!({"base_url":"https://klipper.local:7125","tls_verify":true})),
         200,
     )
     .await;
     assert_eq!(same["moonraker_config"]["api_key_configured"], true);
+    assert_eq!(same["moonraker_config"]["tls_verify"], true);
     let next = request(update(json!({"base_url":"https://other.local:7125"})), 200).await;
     assert_eq!(next["moonraker_config"]["api_key_configured"], false);
     assert!(next["moonraker_config"]["websocket_url_override"].is_null());
