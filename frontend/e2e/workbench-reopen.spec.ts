@@ -3,6 +3,7 @@ import { test, expect } from './test';
 
 test.use({ serviceWorkers: 'block' });
 
+const firstLayer = 'G90\nM82\nG1 Z0.28\nG1 X10 Y10 E0\nG1 X20 Y10 E1\nG1 X20 Y20 E2\n';
 const snapshot = {
   printer_preset: { source: 'local', id: 'Voron 300 0.4' },
   process_preset: { source: 'local', id: 'PLA 0.28' },
@@ -64,7 +65,7 @@ async function installFixture(page: import('@playwright/test').Page, options: { 
       return;
     }
     if (path.includes('/gcode')) {
-      await route.fulfill({ contentType: 'text/plain', body: 'G90\nM82\nG1 Z0.28\nG1 X10 Y10 E0\nG1 X20 Y10 E1\nG1 X20 Y20 E2\n' });
+      await route.fulfill({ contentType: 'text/plain', body: firstLayer });
       return;
     }
     const body = path.endsWith('/auth/status') ? { auth_enabled: false, requires_setup: false }
@@ -331,13 +332,41 @@ for (const width of [1280, 390]) {
     await expect(page.getByText('Preview is stale. Slice again before printing.', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Print saved result' })).toBeEnabled();
     await expect(page.getByRole('slider')).toBeVisible();
-    await expect(page.getByRole('slider')).toHaveAttribute('max', '2');
+    // Both extrusion moves are at Z0.28. Setup and travel add no layers.
+    await expect(page.getByRole('slider')).toHaveAttribute('max', '1');
     await page.reload();
     await expect(page.getByText('layer_height: 0.28', { exact: true })).toBeVisible();
     await expect(page.getByRole('slider')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Exact historical' })).toBeVisible();
   });
 }
+
+test('a saved slice can be scrubbed between deposited layers without counting a travel hop', async ({ page }) => {
+  await installFixture(page);
+  await page.route('**/gcode*', route => route.fulfill({
+    contentType: 'text/plain',
+    body: firstLayer + 'G0 Z1.2\nG0 X10 Y10\nG0 Z0.56\nG1 X20 Y10 E3\n',
+  }));
+  await page.goto('/slicer/workbench?library_file=42&job=25');
+  const slider = page.getByRole('slider');
+  await expect(slider).toHaveAttribute('max', '2');
+  await expect(slider).toHaveValue('2');
+  await slider.press('ArrowLeft');
+  await expect(page.getByText('1 / 2', { exact: true })).toBeVisible();
+  // Keep the selected layer and resize the drawing buffer when the workbench
+  // returns from a hidden panel at a different viewport width.
+  const canvas = page.locator('section:has(input[type=range]) canvas');
+  const initialWidth = await canvas.evaluate((el: HTMLCanvasElement) => el.width);
+  await canvas.evaluate(el => { el.parentElement!.hidden = true; });
+  await expect(canvas).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await canvas.evaluate(el => { el.parentElement!.hidden = false; });
+  await expect(canvas).toBeVisible();
+  await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement, prior) => el.width > 0 && el.width < prior, initialWidth)).toBe(true);
+  await expect(slider).toHaveValue('1');
+  await slider.press('ArrowRight');
+  await expect(page.getByText('2 / 2', { exact: true })).toBeVisible();
+});
 
 test('an archive slice downloads the completed archive artifact and links to Print Archives', async ({ page }) => {
   await installFixture(page, { archive: true });
