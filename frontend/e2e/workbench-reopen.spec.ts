@@ -455,3 +455,12 @@ test('historical re-slicing stays read-only while running and requires explicit 
   await expect(page.getByText('layer_height: 0.28', { exact: true })).toBeVisible();
   expect(fixture.sliceRequests).toBe(1);
 });
+
+test('a saved slice with only a clockwise full circle opens in the workbench', async ({ page }) => {
+  await installFixture(page);
+  await page.route('**/gcode*', route => route.fulfill({
+    contentType: 'text/plain', body: 'G1 X10 Y10 Z0.2\nG2 I5 J0 E1\n',
+  }));
+  await page.goto('/slicer/workbench?library_file=42&job=25');
+  await expect(page.getByRole('slider')).toHaveAttribute('max', '1');
+});

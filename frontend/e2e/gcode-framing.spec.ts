@@ -239,3 +239,29 @@ test('thin mirrored paths reflect the nozzle height across the bed', async ({ pa
     return layer instanceof THREE.LineSegments ? layer.geometry.getAttribute('position').getZ(2) : null;
   })).toBeCloseTo(-0.28);
 });
+
+for (const command of ['G2', 'G3']) {
+  test(`${command} full circle with an implicit endpoint spans the entire diameter`, async ({ page }) => {
+    await installViewer(page);
+    await page.route('**/77/gcode*', route => route.fulfill({
+      contentType: 'text/plain', body: `G1 X10 Y10 Z0.2\n${command} I5 J0 E1\n`,
+    }));
+    await page.goto('/gcode-viewer/?library_file=77');
+    await expect.poll(() => isToolpathFramed(page.mainFrame(), { x: [10, 20], y: [5, 15], z: [0.2] })).toBe(true);
+    const target = await page.evaluate(() => (window as unknown as ViewerWindow).myCameraControls!.getTarget());
+    expect(target.x).toBeCloseTo(15, 1);
+    expect(target.y).toBeCloseTo(10, 1);
+  });
+}
+
+test('a short extrusion fits its full width, caps and height', async ({ page }) => {
+  await installViewer(page);
+  await page.route('**/77/gcode*', route => route.fulfill({
+    contentType: 'text/plain', body: 'G0 Z0.2\nG1 X0.1 E0.01\n',
+  }));
+  await page.goto('/gcode-viewer/?library_file=77');
+  const bead = { x: [-0.12, 0.22], y: [-0.225, 0.225], z: [0, 0.2] };
+  await expect.poll(() => isToolpathFramed(page.mainFrame(), bead)).toBe(true);
+  await page.getByRole('button', { name: 'Reset view' }).click();
+  await expect.poll(() => isToolpathFramed(page.mainFrame(), bead)).toBe(true);
+});

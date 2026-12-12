@@ -1,5 +1,5 @@
 // Both viewers use this module. Inject Three because PrettyGCode ships r108
-// and the React app bundles a newer release.
+// and the Svelte app bundles a newer release.
 const fallback = [0x58b8bd, 0xf3a358, 0x8795ea, 0xe87589];
 
 function rgb(value) {
@@ -20,13 +20,21 @@ function arcPoints(from, to, args, clockwise, emit) {
         i = dx / 2 - dy * offset;
         j = dy / 2 + dx * offset;
     }
-    const start = Math.atan2(-j, -i);
-    let sweep = Math.atan2(dy - j, dx - i) - start;
-    if (clockwise && sweep >= 0) sweep -= 2 * Math.PI;
-    if (!clockwise && sweep <= 0) sweep += 2 * Math.PI;
     const radius = Math.hypot(i, j);
+    const start = Math.atan2(-j, -i);
+    const fullCircle = dx === 0 && dy === 0 && radius > 0;
+    let sweep;
+    if (fullCircle) {
+        // Signed zero can put identical endpoints on opposite sides of ±π.
+        sweep = clockwise ? -2 * Math.PI : 2 * Math.PI;
+    } else {
+        sweep = Math.atan2(dy - j, dx - i) - start;
+        if (clockwise && sweep >= 0) sweep -= 2 * Math.PI;
+        if (!clockwise && sweep <= 0) sweep += 2 * Math.PI;
+    }
     // Keep chord error below 0.025 mm, bounding work for malformed radii.
-    const count = Math.min(4096, Math.ceil(Math.abs(sweep) / Math.acos(Math.max(-1, 1 - 0.025 / radius)) / 2));
+    const step = 2 * Math.acos(Math.max(-1, 1 - 0.025 / radius));
+    const count = Math.min(4096, Math.max(fullCircle ? 3 : 1, Math.ceil(Math.abs(sweep) / step)));
     let last = from;
     for (let k = 1; k < count; k++) {
         const angle = start + sweep * k / count;
@@ -310,6 +318,7 @@ export function layerMesh(THREE, layer, colors, material, thin = false, mirror =
     const data = mirror ? new Float32Array(count * 8) : layer.segments;
     const pigments = new Uint8Array(count * (thin ? 6 : 3));
     const bounds = new THREE.Box3();
+    let maxWidth = 0, maxHeight = 0;
     const point = new THREE.Vector3();
     const lines = thin ? new Float32Array(count * 6) : null;
     for (let i = 0; i < count; i++) {
@@ -325,6 +334,10 @@ export function layerMesh(THREE, layer, colors, material, thin = false, mirror =
                 data[base + 5] = -data[base + 5] + offset;
             }
         }
+        if (!thin) {
+            maxWidth = Math.max(maxWidth, data[base + 6]);
+            maxHeight = Math.max(maxHeight, data[base + 7]);
+        }
         const color = colors[layer.tools[source]];
         for (let j = 0; j < 6; j += 3) {
             point.fromArray(data, base + j);
@@ -337,6 +350,16 @@ export function layerMesh(THREE, layer, colors, material, thin = false, mirror =
                 }
             }
         }
+    }
+    if (!thin) {
+        // A miter can extend half a width both along and across a move.
+        // This also encloses the shorter end caps. Z is the bead's top.
+        const pad = maxWidth * Math.SQRT1_2;
+        bounds.min.x -= pad;
+        bounds.min.y -= pad;
+        bounds.min.z -= maxHeight;
+        bounds.max.x += pad;
+        bounds.max.y += pad;
     }
     geometry.boundingBox = bounds;
     geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
