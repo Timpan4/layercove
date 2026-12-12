@@ -23,12 +23,14 @@ async function fixture(run) {
 
 async function launch({ root, env, write }, backend, frontend) {
   await write('cargo', '#!/bin/bash\n' + backend)
+  // Exercise the real package script even when Bun resolves itself before PATH.
+  await write('frontend/package.json', JSON.stringify({ scripts: { dev: 'exec bash ./fixture.sh' } }))
+  await write('frontend/fixture.sh', '#!/bin/bash\n' + frontend)
   await write('bun', `#!/bin/bash
-if [[ $1 == --no-env-file ]]; then
-  if [[ -f fault.mjs ]]; then exec "$REAL_BUN" --preload ./fault.mjs "$@"; fi
-  exec "$REAL_BUN" "$@"
+if [[ $1 == --no-env-file && -f fault.mjs ]]; then
+  exec "$REAL_BUN" --preload ./fault.mjs "$@"
 fi
-${frontend}`)
+exec "$REAL_BUN" "$@"`)
   const child = Bun.spawn(['bash', 'scripts/dev.sh'], { cwd: root, env, stdout: 'ignore', stderr: 'inherit' })
   return child.exited
 }

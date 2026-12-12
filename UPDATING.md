@@ -53,7 +53,11 @@ Pin a release tag or digest instead of `latest` when reproducible production upd
 
 ## Verify a backup before upgrading
 
-Restore to a disposable instance first. Stop all workers and direct traffic only to a single isolated `web` process during restore. The API returns HTTP 409 while another process owns the worker lock. With Compose, switch to `LAYERCOVE_ROLE=web docker compose up -d layercove`, use the restore page, check the results, then switch back to `all`. Confirm that the restored settings and files open. If the source uses an environment variable for its encryption key, configure the same key on the disposable instance before restoring. The ZIP contains a key only when the source uses a key file.
+**Protect the backup ZIP like a password.** The Rust service includes the active encryption key as `.mfa_encryption_key`, even when the key comes from an environment variable. Anyone with the ZIP can decrypt the settings it contains. Restrict access and encrypt the ZIP when storing or transferring it.
+
+Restore to a disposable instance first. Stop all workers and direct traffic only to a single isolated `web` process during restore. The API returns HTTP 409 while another process owns the worker lock. With Compose, switch to `LAYERCOVE_ROLE=web docker compose up -d layercove`, use the restore page and check that the restored settings and files open. Keep workers off on the disposable instance.
+
+During restore, LayerCove uses the key in the ZIP to decrypt saved settings and encrypts them again with the destination’s active key. Keep the destination key in place. If an older ZIP omits the key, the destination needs the original encryption key to read encrypted settings. Preserve the original keys separately for an in-place upgrade or rollback.
 
 Restore validates the database and encrypted settings before replacing data. If the server reports an incomplete rollback, inspect the retained restore directory under the data root before proceeding.
 
