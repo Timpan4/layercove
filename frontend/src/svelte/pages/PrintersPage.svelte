@@ -38,7 +38,8 @@
   import CameraWall from './fleet/CameraWall.svelte';
   import { filterKnownHMSErrors } from './fleet/HMSErrorModalData';
   import Collapsible from './fleet/Collapsible.svelte';
-  import PrintersPagePrototype from './fleet/PrintersPagePrototype.svelte';
+  import PrinterOverview from './fleet/overview/PrinterOverview.svelte';
+  import type { FleetPrinter } from './fleet/overview/overview';
   import PrinterSlicerBindings from './fleet/PrinterSlicerBindings.svelte';
   import {
     type PrinterMaintenanceInfo,
@@ -797,14 +798,20 @@
       };
     });
   });
-  const prototypePrinters = $derived(
-    sortedPrinters
-      .map((printer) => ({
-        printer,
-        status: queryClient.getQueryData<PrinterStatus>(queryKeys.printerStatus(printer.id)),
-      }))
-      .filter(({ status }) => !hideDisconnected || status?.connected),
-  );
+  const fleet = $derived.by(() => {
+    void statusCacheVersion;
+    const counts: Record<FleetPrinter['state'], number> = {
+      printing: 0, paused: 0, error: 0, idle: 0, finished: 0, offline: 0,
+    };
+    const byId = new Map((printers ?? []).map(printer => {
+      const status = queryClient.getQueryData<PrinterStatus>(queryKeys.printerStatus(printer.id));
+      const state = classifyPrinterStatus(status, printer.provider !== 'moonraker');
+      if (status) counts[state]++;
+      return [printer.id, { printer, status, state }];
+    }));
+    const visible = sortedPrinters.map(p => byId.get(p.id)!).filter(item => !hideDisconnected || item.status?.connected);
+    return { counts, visible };
+  });
   const controlPrinters = $derived(
     printers?.filter((printer) => printer.id === commandDeckControlsPrinterId) ?? [],
   );
@@ -1039,8 +1046,15 @@
   </Button>
 {/snippet}
 {#if commandDeckControlsPrinterId == null && !/^#slicer-binding-\d+$/.test(location.hash)}
-  <PrintersPagePrototype
-    printers={prototypePrinters}
+  <PrinterOverview
+    printers={fleet.visible}
+    counts={fleet.counts}
+    ascending={sortAsc}
+    onReverse={toggleSortDirection}
+    timeFormat={settings?.time_format || 'system'}
+    inventory={{ assignments: spoolAssignments, spools: spoolmanSpools, slots: spoolmanSlotAssignments, linked: linkedSpools }}
+    maxLive={camWallMaxLive}
+    snapshotMs={camWallSnapshotSec * 1000}
     totalPrinters={printers?.length ?? 0}
     {isLoading}
     {search}
@@ -1068,7 +1082,6 @@
       commandDeckControlsPrinterId = printerId;
       window.scrollTo(0, 0);
     }}
-    production
   />
   {#if showAddModal}<AddPrinterModal
       onClose={() => (showAddModal = false)}

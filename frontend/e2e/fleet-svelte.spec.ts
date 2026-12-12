@@ -108,8 +108,9 @@ async function controls(page: Page) {
 
 async function openSubnetScan(page: Page) {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Add printer', exact: true }).click();
-  await page.getByLabel('Subnet to scan').selectOption({ label: 'Custom subnet...' });
+  await page.getByRole('button', { name: 'Add Printer', exact: true }).click();
+  // The text field is replaced once discovery info supplies the available subnets.
+  await page.getByRole('combobox', { name: 'Subnet to scan' }).selectOption({ label: 'Custom subnet...' });
   await page.getByLabel('Custom subnet (CIDR)').fill('198.51.100.0/24');
   await page.getByRole('button', { name: 'Scan Subnet for Printers' }).click();
 }
@@ -119,7 +120,7 @@ test('LAN discovery follows the worker status and releases the button after an e
   await page.route('**/discovery/status*', route =>
     route.fulfill({ json: { running: false, error: 'Worker could not open the listener' } }));
   await page.goto('/');
-  await page.getByRole('button', { name: 'Add printer', exact: true }).click();
+  await page.getByRole('button', { name: 'Add Printer', exact: true }).click();
   const discover = page.getByRole('button', { name: 'Discover Printers on Network' });
   await discover.click();
   await expect(page.getByText('Worker could not open the listener')).toBeVisible({ timeout: 3500 });
@@ -166,7 +167,7 @@ test('cancelling an in-flight preflight cannot add a printer', async ({ page }) 
   const completed = page.waitForResponse('**/printers/diagnostic*');
   release.resolve();
   await (await completed).finished();
-  await page.getByRole('button', { name: 'Add printer', exact: true }).click();
+  await page.getByRole('button', { name: 'Add Printer', exact: true }).click();
   await expect(page.getByLabel('Serial Number')).toBeVisible();
   expect(writes.filter(w => w.path === '/printers')).toEqual([]);
 });

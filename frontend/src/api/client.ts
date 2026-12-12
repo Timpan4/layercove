@@ -3635,7 +3635,7 @@ export type Permission =
   | 'external_links:read' | 'external_links:create' | 'external_links:update' | 'external_links:delete'
   | 'discovery:scan'
   | 'firmware:read' | 'firmware:update'
-  | 'ams_history:read'
+  | 'ams_history:read' | 'printer_sensor_history:read'
   | 'stats:read' | 'stats:filter_by_user'
   | 'system:read'
   | 'settings:read' | 'settings:update' | 'settings:backup' | 'settings:restore'
