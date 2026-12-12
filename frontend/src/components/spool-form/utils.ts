@@ -136,7 +136,7 @@ function buildLocalFilamentOptions(localPresets: LocalPreset[]): FilamentOption[
     // which collapsed every PLA local preset onto the same code — picking any
     // of them saved slicer_filament="PLA", a material name the backend cannot
     // resolve back to a specific preset row. The backend handler at
-    // inventory.py expects numeric IDs for local-preset slicer_filament values.
+    // The inventory API expects numeric IDs for local-preset slicer_filament values.
     // allCodes still carries the legacy filament_type so findPresetOption
     // resolves existing saved spools that have the old material-name code.
     const code = String(preset.id);

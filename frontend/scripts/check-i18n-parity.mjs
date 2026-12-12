@@ -19,8 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
 
-import * as ts from 'typescript/unstable/ast';
-import { API } from 'typescript/unstable/sync';
+import * as ts from '@typescript/native/unstable/ast';
+import { API } from '@typescript/native/unstable/sync';
 
 const scriptDir = path.dirname(url.fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(scriptDir, '..');
@@ -168,7 +168,7 @@ const DE_COGNATES = [
   'STARTTLS (Port 587)', 'SSL/TLS (Port 465)', 'Sport', 'Standard',
   'EC984C,#6CD4BC,A66EB9,D87694',
   'Hex', 'Warm', 'Neutral', 'Navigation', 'Screenshot', 'Architecture',
-  'Backend & Auth', 'Stream Overlay', 'Bambuddy Backend URL',
+  'Backend & Auth', 'Stream Overlay',
   'Material (optional)', 'Custom Headers (JSON)', '({{count}}/8)',
   'Box label (62 × 29 mm)',
   'Avery L7160 — A4 sheet (38.1 × 63.5 mm × 21)',

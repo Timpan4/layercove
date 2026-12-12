@@ -1,11 +1,27 @@
-#!/bin/sh
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
-cd backend
-ruff check && ruff format --check
+cd "$(dirname "$0")/rust"
+case "${1:-}" in
+  -h|--help)
+    echo "Usage: $0 [--full | cargo test arguments]"
+    echo "Set LAYERCOVE_TEST_POSTGRES to an empty, disposable database to include the PostgreSQL rollout with --full."
+    exit 0 ;;
+  --full)
+    shift
+    if (( $# )); then echo "--full cannot be combined with a test filter" >&2; exit 2; fi
+    full=true ;;
+  *) full=false ;;
+esac
 
-if [ "$1" = "--full" ]; then
-../venv/bin/python3 -m pytest tests/ -v -n 30
-else
-../venv/bin/python3 -m pytest tests/ -v -n 30 --ignore=tests/unit/services/test_bambu_ftp.py
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked "$@"
+
+if "$full"; then
+  if [[ -n "${LAYERCOVE_TEST_POSTGRES:-}" ]]; then
+    cargo test --locked --test replicas postgres_rollout -- --ignored
+  else
+    echo "Skipping PostgreSQL rollout. Set LAYERCOVE_TEST_POSTGRES to an empty, disposable database." >&2
+  fi
 fi

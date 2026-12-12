@@ -200,10 +200,7 @@ async function request<T>(
     if (typeof detail === 'string') {
       message = detail;
     } else if (Array.isArray(detail)) {
-      // FastAPI 422 shape: each entry has `msg` like "Value error, <real msg>".
-      // Strip the prefix and join. Fall back to raw JSON if every entry has an
-      // empty msg (defensive — shouldn't happen with stock Pydantic, but the
-      // previous fallback masked the real cause as a bare "HTTP 422" toast).
+      // Some providers return a list of validation errors. Keep the specific messages.
       const joined = detail
         .map((e: { msg?: string }) => (e.msg ?? '').replace(/^Value error,\s*/i, ''))
         .filter(Boolean)
@@ -301,7 +298,7 @@ export interface CameraDiagnoseResult {
   protocol: 'rtsp' | 'chamber_image';
   port: number;
   // 'default' = historical X1/H2 tuning. Anything else = this model has
-  // an override entry in backend/app/services/camera_profiles.py.
+  // a model-specific camera profile.
   profile: string;
   overall_status: 'ok' | 'failed';
   stages: CameraDiagnoseStage[];
@@ -1472,9 +1469,7 @@ export interface CloudLoginResponse {
   tfa_key?: string | null;
 }
 
-// Orca Cloud types — paste-flow PKCE handshake against auth.orcaslicer.com.
-// See backend/app/services/orca_cloud.py for the deep dive on why this
-// flow is paste-based rather than callback-based.
+// Orca Cloud uses a pasted authorization code with PKCE.
 export type OrcaOAuthProvider = 'google' | 'apple' | 'github';
 
 export interface OrcaAuthStartResponse {
@@ -1489,8 +1484,7 @@ export interface OrcaAuthStatusResponse {
 
 // Orca profiles are shaped to match Bambu Cloud's SlicerSetting on the wire
 // so the frontend can use the same visual components for both surfaces (cards,
-// grouped sections, filter bar). Backend handles the source-specific
-// transformation in routes/orca_cloud.py::_orca_to_setting.
+// grouped sections, filter bar).
 export interface OrcaProfileMeta {
   setting_id: string;
   name: string;
@@ -3845,9 +3839,7 @@ export interface OIDCProvider {
   // Login page / admin preview consume this via the proxy URL
   // /api/v1/auth/oidc/providers/{id}/icon (#1333) so the SPA never
   // hotlinks the external icon URL — that would require loosening
-  // the strict img-src CSP.  Required, not optional: the backend always
-  // includes this field in the response (Pydantic default-False is
-  // populated unconditionally in the route handler).
+  // the strict img-src CSP.
   has_icon: boolean;
   // #1589: when true, the LoginPage redirects unauthenticated visitors
   // straight to this provider on mount. At most one provider may carry this.
@@ -5157,8 +5149,7 @@ export const api = {
   getDefaultSidebarOrder: () => request<{ default_sidebar_order: string }>('/settings/default-sidebar-order'),
   // Public subset of settings for UI rendering — no settings:read required.
   // Used by pages whose users may not have SETTINGS_READ (e.g. operators with
-  // only printers:clear_plate). Keep in sync with _UI_PREFERENCE_FIELDS in
-  // backend/app/api/routes/settings.py.
+  // only printers:clear_plate).
   getUiPreferences: () =>
     request<{
       require_plate_clear?: boolean;
@@ -6906,12 +6897,7 @@ export const api = {
     body: JSON.stringify(body),
   }),
 
-  // Unified slicer-preset listing — cloud + local + standard, deduped by name.
-  // Used by the SliceModal; see UnifiedPresetsResponse for the shape and
-  // backend/app/api/routes/slicer_presets.py for the priority rules.
-  // `refresh` bypasses the in-process cloud and bundled-preset caches on the
-  // backend; the SliceModal's Refresh button passes true so a preset deleted
-  // in Bambu Studio or Bambu Handy shows up without the 5-min TTL wait.
+  // Cloud, local and standard presets share a list with one entry per name.
   getSlicerPresets: (options?: { refresh?: boolean }) =>
     request<UnifiedPresetsResponse>(
       options?.refresh ? '/slicer/presets?refresh=true' : '/slicer/presets',
@@ -7306,7 +7292,8 @@ export interface SystemInfo {
     platform_version: string;
     architecture: string;
     hostname: string;
-    python_version: string;
+    runtime: string;
+    python_version?: string | null;
     uptime_seconds: number;
     uptime_formatted: string;
     boot_time: string;

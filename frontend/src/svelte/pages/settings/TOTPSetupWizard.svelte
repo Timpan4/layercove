@@ -1,0 +1,109 @@
+<script lang="ts">
+  import { RefreshCw, Eye, EyeOff, Copy } from '@lucide/svelte';
+  import { api } from '../../../api/client';
+  import Button from '../../Button.svelte';
+  import CodeInput from './CodeInput.svelte';
+  import BackupCodesDisplay from './BackupCodesDisplay.svelte';
+  import { t } from '../../i18n';
+  import { showToast } from '../../toast.svelte';
+  import { queryClient, createQuery, createMutation as mutation } from '../inventory/query.svelte';
+
+  let { onDone }: { onDone: () => void } = $props();
+
+  let step = $state.raw<'qr' | 'confirm' | 'backup'>('qr');
+
+  let code = $state('');
+
+  let backupCodes = $state.raw<string[]>([]);
+
+  let showSecret = $state(false);
+
+  const setupDataRequest = createQuery(() => ({
+    queryKey: ['totp-setup'],
+    queryFn: () => api.setupTOTP(),
+    staleTime: Infinity,
+  }));
+  const { data: setupData, isLoading } = $derived(setupDataRequest.current);
+
+  const enableMutation = mutation({
+    mutationFn: (c: string) => api.enableTOTP(c),
+    onSuccess: (data) => {
+      backupCodes = data.backup_codes;
+      step = 'backup';
+      queryClient.invalidateQueries({ queryKey: ['2fa-status'] });
+    },
+    onError: () => showToast($t('settings.twoFa.invalidCode'), 'error'),
+  });
+</script>
+
+{#if isLoading || !setupData}
+  <div class="flex items-center justify-center py-8">
+    <RefreshCw class="w-6 h-6 animate-spin text-bambu-green" />
+  </div>
+{:else}
+  {#if step === 'qr'}
+    <div class="space-y-4">
+      <p class="text-bambu-gray-light text-sm">{$t('settings.twoFa.setupInstructions')}</p>
+      <div class="flex justify-center">
+        <img
+          src={`data:image/png;base64,${setupData.qr_code_b64}`}
+          alt="TOTP QR Code"
+          class="w-48 h-48 rounded-lg"
+        />
+      </div>
+      <div>
+        <p class="text-xs text-bambu-gray mb-1">{$t('settings.twoFa.manualEntry')}</p>
+        <div class="flex items-center gap-2 bg-bambu-dark-secondary rounded-lg px-3 py-2">
+          <code class="text-white text-xs font-mono flex-1 break-all">
+            {showSecret ? setupData.secret : '••••••••••••••••'}
+          </code>
+          <button onclick={() => (showSecret = !showSecret)} class="text-bambu-gray hover:text-white">
+            {#if showSecret}<EyeOff class="w-4 h-4" />{:else}<Eye class="w-4 h-4" />{/if}
+          </button>
+          <button
+            onclick={() => {
+              navigator.clipboard.writeText(setupData.secret);
+            }}
+            class="text-bambu-gray hover:text-white"
+          >
+            <Copy class="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+      <Button variant="primary" class="w-full" onclick={() => (step = 'confirm')}>
+        {$t('settings.twoFa.scannedContinue')}
+      </Button>
+    </div>
+  {:else}
+    {#if step === 'confirm'}
+      <div class="space-y-4">
+        <p class="text-bambu-gray-light text-sm">{$t('settings.twoFa.enterCodeToConfirm')}</p>
+        <CodeInput
+          value={code}
+          onChange={(value) => {
+            code = value;
+          }}
+          placeholder="000000"
+        />
+        <div class="flex gap-3">
+          <Button variant="secondary" onclick={() => (step = 'qr')} class="flex-1">
+            {$t('common.back')}
+          </Button>
+          <Button
+            variant="primary"
+            class="flex-1"
+            disabled={code.length !== 6 || enableMutation.isPending}
+            onclick={() => enableMutation.mutate(code)}
+          >
+            {enableMutation.isPending ? $t('common.saving') : $t('settings.twoFa.activate')}
+          </Button>
+        </div>
+      </div>
+    {:else}
+      <div class="space-y-4">
+        <h3 class="text-white font-medium">{$t('settings.twoFa.backupCodesTitle')}</h3>
+        <BackupCodesDisplay codes={backupCodes} {onDone} />
+      </div>
+    {/if}
+  {/if}
+{/if}

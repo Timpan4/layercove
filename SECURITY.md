@@ -79,53 +79,11 @@ A public reverse proxy does not make printer protocols safe on the internet. Kee
 
 ## Security rules for contributors
 
-These rules apply to every pull request that touches authentication, authorization, permission checks, secret handling, or any code that decides whether to allow an action. CI enforces each rule except rule 4.
+1. Keep public routes narrowly defined in [auth.rs](rust/layercove-rs/src/auth.rs). Each handler must check the caller's permissions, printer restrictions and record ownership. Check shared state again when a worker executes a delayed operation.
+2. Keep [API key scopes](rust/layercove-rs/src/auth/permissions.rs) explicit. A key receives only the permissions in its enabled scopes. Group membership and session revocation live in the database.
+3. Return an error if authorization, credential lookup or decryption fails. Preserve the installation's original signing and encryption keys through upgrades. Do not copy secret values into telemetry, client errors or test output.
+4. Use the existing network and provider clients for outbound connections. Keep printer destinations limited to configured devices. Browser tests use local fixtures. Never turn on the test-only loopback scope in a production request.
+5. Keep filesystem access within the configured storage roots. Validate archive members before writing them, bound decompression and reject paths that follow links outside the intended directory. Use `App::file` for internal file records and the library resolver for explicitly approved external files.
+6. Use the integration tests under [rust/layercove-rs/tests](rust/layercove-rs/tests/) to cover denied and permitted behavior. Include cross-replica tests when a change affects sessions, printer commands or shared records.
 
-### 1. Default-deny allowlists
-
-At a security boundary, deny by default and list exceptions explicitly. A denylist grants access to every new resource until someone remembers to deny it. An allowlist returns 403 for an unmapped resource, which is loud and recoverable.
-
-- `_APIKEY_SCOPE_BY_PERMISSION` in `backend/app/core/auth.py` is the API-key authorization map. Every `Permission` value must appear there with a scope flag or in `_APIKEY_DENIED_PERMISSIONS`. Unmapped permissions return 403.
-- Every route declares its auth dependency. A route without one must be in the route-audit `_PUBLIC_ROUTES` allowlist with a justification comment.
-
-### 2. Fail closed in auth code
-
-An `except Exception:` or bare `except:` in authentication, authorization, or permission code must re-raise or deny. It must never return a permissive value such as `None`, `True`, an admin user, or an empty filter ([CWE-636](https://cwe.mitre.org/data/definitions/636.html)).
-
-The check covers `backend/app/core/auth.py`, `backend/app/core/permissions.py`, and `backend/app/api/routes/auth*.py`. Every `except Exception:` in those files needs a `# SEC-AUTH-EXC: <reason>` marker on the same line. The project uses its own marker because Ruff reserves `# noqa:` for its rule codes.
-
-### 3. No hardcoded fallback secrets
-
-JWT signing keys, encryption keys, OAuth client secrets, and API tokens have no string-literal fallback in source. They come from environment variables, a file in the data directory, or are generated on first run. CI fails on any `-change-in-production`-style string and on a hardcoded JWT secret fallback.
-
-If a generated secret cannot be saved to the data directory, LayerCove keeps running: the JWT secret is regenerated on every restart, which invalidates sessions, and TOTP keys and OIDC client secrets are stored in plaintext. Set `JWT_SECRET_KEY` and `LAYERCOVE_SECRET_ENCRYPTION_KEY` (legacy alias `MFA_ENCRYPTION_KEY`), or fix the data directory's permissions, to avoid both.
-
-### 4. Negative-path tests for auth changes
-
-A pull request that adds or changes an auth dependency, permission check, or scope flag includes tests for:
-
-- no credentials → 401;
-- wrong credentials → 401;
-- valid credentials with the wrong scope → 403;
-- expired or revoked credentials → 401.
-
-A happy-path test alone is not enough. Reviewers enforce this rule.
-
-### 5. Safe joins under a trusted directory
-
-Any path built from outside input, such as a request body, query or path parameter, `UploadFile.filename`, ZIP or tar member, or printer FTP listing entry, must be joined with `backend.app.utils.safe_path.safe_join_under(parent, *parts)`. The helper resolves the result and confirms it stays under the parent, which blocks absolute-path collapse and `..` traversal.
-
-A site with its own guard, such as an explicit resolve plus `is_relative_to` or a basename-only helper, carries a `# SEC-PATH-OK: <reason>` marker on the same line. CI scans `backend/app/api/routes/` and `backend/app/services/` for unguarded joins. Services are included because a compromised printer can serve crafted FTP listing entries that reach a path join.
-
-### Enforcement
-
-| Rule | Test | Location |
-|---|---|---|
-| 1. Allowlist (permissions) | `test_every_permission_has_a_classification` | `backend/tests/integration/test_auth_apikey_rbac.py` |
-| 1. Allowlist (routes) | `test_routes_have_explicit_auth_deps` | `backend/tests/unit/test_route_auth_coverage.py` |
-| 2. Fail closed | `test_no_fail_open_in_auth_modules` | `backend/tests/unit/test_no_fail_open_in_auth.py` |
-| 3. No fallback secrets | `test_no_hardcoded_secrets_in_production_source`, `test_jwt_secret_loader_has_no_hardcoded_fallback` | `backend/tests/unit/test_no_hardcoded_secrets.py` |
-| 4. Negative-path tests | Pull request review | — |
-| 5. Safe joins | `test_route_path_arithmetic_is_safe_joined_or_marked` | `backend/tests/unit/test_no_unsafe_path_joins.py` |
-
-Update this table when you add a CI rule. A pull request that removes one must explain why.
+For replica setup and controlled recovery, see the [Kubernetes guide](deploy/kubernetes/README.md) and [upgrade guide](UPDATING.md).

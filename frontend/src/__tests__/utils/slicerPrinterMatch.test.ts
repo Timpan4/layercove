@@ -10,10 +10,7 @@ import {
 const X1C = 'Bambu Lab X1 Carbon 0.4 nozzle';
 const P2S = 'Bambu Lab P2S 0.4 nozzle';
 
-// Mirror of backend/app/utils/printer_models.py PRINTER_MODEL_MAP, fetched
-// from /slicer/printer-models at runtime (#1325 follow-up). Listed in tests
-// to exercise the @BBL name fallback against the same registry the real
-// app sees.
+// Fixture for the /slicer/printer-models registry and the @BBL name fallback.
 const PRINTER_MODELS: Record<string, string> = {
   'Bambu Lab X1 Carbon': 'X1C',
   'Bambu Lab X1': 'X1',

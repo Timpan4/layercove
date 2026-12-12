@@ -1,55 +1,44 @@
-# Pre-commit hooks for BamBuddy
-# Install with: pip install pre-commit && pre-commit install
-
+# Install the LayerCove hooks with uvx pre-commit install.
 repos:
-  # Ruff - Fast Python linter and formatter
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.11
-    hooks:
-      # Linter
-      - id: ruff
-        args: [--fix, --exit-non-zero-on-fix]
-        types_or: [python, pyi]
-      # Formatter
-      - id: ruff-format
-        types_or: [python, pyi]
-
-  # Standard pre-commit hooks
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
-        # Exclude static/ (build output) and gcode_viewer/ (vendored third-party
-        # assets — see gcode_viewer/VENDORED.md) so whitespace normalisation
-        # doesn't drift the files away from upstream.
+        # Keep generated assets and vendored files identical to their sources.
         exclude: ^(static/|gcode_viewer/)
       - id: end-of-file-fixer
         exclude: ^(static/|gcode_viewer/)
       - id: check-yaml
+        exclude: ^deploy/kubernetes/
+      - id: check-yaml
+        # The Kubernetes manifest contains several resources.
+        files: ^deploy/kubernetes/
+        args: [--allow-multiple-documents]
       - id: check-json
         exclude: ^(static/|frontend/tsconfig\.)
       - id: check-added-large-files
         args: ['--maxkb=1000']
-        # CHANGELOG.md is intentionally large (detailed per-release entries over
-        # many versions); exempt it while keeping the 1 MB guard for everything else.
         exclude: ^(static/assets/|CHANGELOG\.md$)
       - id: check-merge-conflict
-      - id: debug-statements
       - id: detect-private-key
 
-  # Check for import shadowing (custom)
   - repo: local
     hooks:
-      - id: check-import-shadowing
-        name: Check for dangerous import shadowing
-        entry: python -m pytest backend/tests/unit/test_code_quality.py::TestImportShadowing -v --tb=short
+      - id: rustfmt
+        name: Rust formatting
+        entry: bash -c 'cd rust && cargo fmt --check'
         language: system
         pass_filenames: false
-        types: [python]
-        files: ^backend/app/
+        files: ^rust/.*\.rs$
+      - id: clippy
+        name: Rust Clippy
+        entry: bash -c 'cd rust && cargo clippy --locked --all-targets -- -D warnings'
+        language: system
+        pass_filenames: false
+        files: ^rust/.*\.(rs|toml|lock|json|sql)$
       - id: frontend-typecheck
-        name: TypeScript type check
+        name: TypeScript and Svelte type check
         entry: bun run --cwd frontend typecheck
         language: system
         pass_filenames: false
-        files: ^frontend/(src/.*\.(ts|tsx|mts|cts)|vite\.config\.ts|tsconfig(\.[^.]+)?\.json|package\.json)$
+        files: ^frontend/(src/.*\.(svelte|ts|mts|cts)|vite\.config\.ts|tsconfig(\.[^.]+)?\.json|package\.json|bun\.lock)$

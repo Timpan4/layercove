@@ -1,13 +1,6 @@
-// Runtime color-name catalog, populated once at app startup by ColorCatalogProvider
-// from /api/inventory/colors/map. The backend color_catalog table is the single
-// source of truth — no hardcoded hex→name tables live on the frontend anymore.
-//
-// Keyed by lowercase 6-char hex (no leading '#'). Lookups before the provider has
-// fetched the catalog fall through to hexToColorName (HSL-based bucketing). A
-// subscribe/getSnapshot pair lets React components re-render via
-// useSyncExternalStore when the catalog loads, so pages that mount before the
-// fetch resolves (InventoryPage, PrintersPage) update to the catalog name once it
-// arrives instead of staying stuck on the HSL fallback.
+// The shell loads the color catalog from /api/inventory/colors/map.
+// Keys are lowercase RGB hex without '#'. Until it loads, lookups fall
+// back to HSL names and subscribers update when the catalog arrives.
 
 let runtimeColorCatalog: Record<string, string> = {};
 let catalogVersion = 0;

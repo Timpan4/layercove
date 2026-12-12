@@ -71,16 +71,14 @@ byte telemetry; durable unacknowledged starts still show the waiting phase from
 the existing reconciliation fields. Failure, cancellation and acceptance clear
 progress; delayed byte callbacks cannot revive terminal progress.
 
-The 30-second poll remains a recovery fallback, but committed create/start API
-requests now signal the running scheduler immediately. This removes an avoidable
-polling delay, not network transfer time, firmware parsing, homing or heating.
+The elected scheduler checks the shared queue once per second. Measure queue
+wait separately from network transfer time, firmware parsing, homing and heating.
 Do not conclude a reported two-minute wait was all upload time without these
 phase measurements and printer-side logs.
 
 ## Automated checks
 
-Run the repository's normal backend Ruff/pytest and frontend lint, build,
-Vitest, translation-parity and brand checks. Regressions cover HTTP filament-copy
+Run `./test_backend.sh` and `./test_frontend.sh`. Regressions cover HTTP filament-copy
 transactions, authorization/visibility, revision pinning, source immutability,
 300 mm geometry and source placement, stale previews, real multipart upload
 callbacks, scheduler wakeups and failure/reconnect progress.

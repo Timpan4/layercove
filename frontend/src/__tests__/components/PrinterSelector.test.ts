@@ -3,8 +3,7 @@
  *
  * Regression test for #624: multi-printer filament mapping showed filaments
  * from both nozzles on dual-nozzle printers (H2D). The single-printer path
- * (FilamentMapping.tsx) was fixed in commit 29e9593 but the multi-printer
- * path (InlineMappingEditor in PrinterSelector.tsx) was missed.
+ * was fixed in commit 29e9593 but multi-printer mapping was missed.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -14,7 +13,7 @@ import {
   filamentTypesCompatible,
   filterFilamentsByNozzle,
 } from '../../utils/amsHelpers';
-import type { LoadedFilament, FilamentRequirement } from '../../hooks/useFilamentMapping';
+import type { LoadedFilament, Slot } from '../../svelte/pages/dispatch/mapping';
 
 // -- helpers -----------------------------------------------------------------
 
@@ -35,12 +34,13 @@ function makeFilament(overrides: Partial<LoadedFilament> & { globalTrayId: numbe
   };
 }
 
-function makeReq(overrides: Partial<FilamentRequirement> = {}): FilamentRequirement {
+function makeReq(overrides: Partial<Slot> = {}): Slot {
   return {
     slot_id: 1,
     type: 'PLA',
     color: '#FFFFFF',
     used_grams: 10,
+    used_meters: 1,
     ...overrides,
   };
 }

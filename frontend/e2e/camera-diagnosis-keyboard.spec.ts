@@ -129,9 +129,7 @@ async function openCameraDiagnosis(
   await expect(heading).toBeVisible();
   await expect(page.getByText(diagnosticStageCode, { exact: true })).toBeVisible();
 
-  // React StrictMode may replay mount effects in development. Take the baseline
-  // only after the real mount result has rendered, then ensure keyboard and
-  // dismissal handling add no diagnostic request of their own.
+  // Count requests after the result renders so dismissal cannot trigger another scan.
   const initialDiagnosticCount = diagnosticRequests.length;
   const modalPanel = heading.locator('xpath=../../..');
 

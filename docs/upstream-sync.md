@@ -81,13 +81,9 @@ Do not globally replace “Bambuddy.” Historical changelogs, inherited source 
 
 ## Migration comparison
 
-LayerCove has no historical migration chain. At startup, `Base.metadata.create_all` creates missing tables but does not alter existing ones, and `run_migrations` in `backend/app/core/database.py` only applies runtime invariants such as SQLite full-text triggers. Upstream startup migrations therefore do not carry over.
+The Laravel for Rust service owns schema changes. The upstream Python ORM and React components are no longer part of the application. Port applicable behavior to the Rust controllers and Svelte pages. Keep the upstream history and attribution intact.
 
-Before resolving any persistence conflict:
-
-1. List every upstream schema change in the range: tables, columns, defaults, nullability, indexes, and dialect branches.
-2. New tables reach existing databases through `create_all`. Changes to existing tables do not. Record each one in the pull request. No upgrade path for existing tables has been accepted: [ADR 0002](decisions/0002-python-rust-coexistence.md) keeps schema migrations in Python, and the migration owner and policy are open in #105. Each such change needs an owner decision before merge.
-3. Test a fresh database and a copy of a current LayerCove database, on SQLite and, where the change touches it, PostgreSQL. Rolling back an image may require restoring the pre-update backup.
+Compare tables, columns, defaults, indexes and constraints against both dialects in `rust/layercove-rs/migrations/`. Cover fresh installs and upgrades, record each schema change, and check that old and new processes can overlap as described in [ADR 0003](decisions/0003-rust-service.md). Include rollback instructions when an older image would need a pre-upgrade backup.
 
 ## Generated frontend and deployment artifacts
 
@@ -97,17 +93,16 @@ Keep fresh deployment destinations on `Timpan4/layercove` and `ghcr.io/timpan4/l
 
 ## Verification matrix
 
-Use repository-declared tooling. On Windows, run Python/frontend tooling through WSL from `/mnt/d/layercove`; use Bun for the frontend.
+Use repository-declared tooling. On Windows, use WSL. Run Cargo in `rust/` and Bun in `frontend/`.
 
 | Area | Minimum automated check | When mandatory |
 |---|---|---|
-| Backend style | `uv run --with-requirements requirements-dev.txt ruff check backend/` and `uv run --with-requirements requirements-dev.txt ruff format --check backend/` | Every sync touching Python |
-| Backend baseline | `uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt pytest backend/tests/` | Every sync |
+| Backend style and tests | `./test_backend.sh` and the [PostgreSQL checks](../rust/README.md#development-checks) | Every sync |
 | Bambu regression | Focused manager, MQTT, FTP/FTPS, queue/scheduler, archive/history tests | Bambu, shared state, dispatch, migration, or lifecycle changes |
 | Moonraker | Client/security/fake-server integration suites | Provider, status, camera, dispatch, queue, or shared state changes |
 | Migrations | Existing-database startup/migration tests for SQLite and applicable PostgreSQL paths | Schema, model, config, or startup changes |
 | Frontend | `bun install --frozen-lockfile`, lint, TypeScript check, tests, and build | Frontend/API/schema/identity changes |
-| Generated output | Compare source and generated manifest/metadata; inspect tracked `static/` diff | Frontend build or identity changes |
+| Generated output | Compare source and generated metadata and run `bun run check:api` | Frontend build or identity changes |
 | Slicer | Provider-aware slicing tests and the [public Orca Slicer API](https://github.com/Timpan4/orca-slicer-api) Compose config check | Slicer/profile/output changes |
 | Compose | `docker compose config` plus compatibility-name assertions | Compose/install/update changes |
 | Production image | `docker build`, backend import/static checks, start, `/health`, settings API, frontend HTTP smoke | Docker/dependency/frontend/startup changes |

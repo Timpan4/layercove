@@ -5,11 +5,17 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-const JOB_FIELDS: &[&str] = &["filename", "message", "print_duration", "info"];
+const JOB_FIELDS: &[&str] = &[
+    "filename",
+    "message",
+    "print_duration",
+    "info",
+    "job_id",
+    "uid",
+];
 const SDCARD_FIELDS: &[&str] = &["file_path", "progress"];
 
-/// The snapshot fields populated by Moonraker while connected. Python supplies
-/// the defaults for other fields in its provider-independent snapshot.
+/// The fields supplied by Moonraker for a connected printer.
 #[derive(Debug, Serialize)]
 pub struct StatusSnapshot {
     provider: &'static str,
@@ -102,6 +108,33 @@ pub struct MoonrakerStatus {
 }
 
 impl MoonrakerStatus {
+    pub(crate) fn clear_job(&mut self) {
+        for field in JOB_FIELDS {
+            self.print_stats.remove(*field);
+        }
+        self.virtual_sdcard.clear();
+        self.display_progress = None;
+        self.job_telemetry_pending = false;
+    }
+
+    /// Job identifiers are for reconciliation, independent of the normalized
+    /// printer status snapshot.
+    pub(crate) fn provider_job_id(&self) -> Option<String> {
+        let info = self.print_stats.get("info");
+        [
+            self.print_stats.get("job_id"),
+            info.and_then(|v| v.get("job_id")),
+            self.print_stats.get("uid"),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|value| match value {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+    }
+
     /// Applies a Moonraker status object and returns the current snapshot.
     /// A non-object status has no effect and yields no snapshot.
     pub fn apply(&mut self, status: Value) -> Option<StatusSnapshot> {
@@ -138,12 +171,7 @@ impl MoonrakerStatus {
         let state = PrinterState::from_print_state(raw_state, print_state.as_deref());
 
         if state == PrinterState::Idle && self.job_telemetry_pending {
-            for field in JOB_FIELDS {
-                self.print_stats.remove(*field);
-            }
-            self.virtual_sdcard.clear();
-            self.display_progress = None;
-            self.job_telemetry_pending = false;
+            self.clear_job();
         }
         self.job_telemetry_pending |= state.has_job_telemetry();
 

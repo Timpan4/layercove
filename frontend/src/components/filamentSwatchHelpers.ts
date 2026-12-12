@@ -3,9 +3,7 @@ import { hash_fnv1a32, random_mulberry32 } from '../utils/random';
 /* Enhanced filament-colour rendering helpers (#1154).
  *
  * Pure (non-component) exports that drive `<FilamentSwatch>` and any caller
- * that needs the same composed background as a CSS string. Lives in its own
- * file so `FilamentSwatch.tsx` can stay component-only and satisfy the
- * `react-refresh/only-export-components` ESLint rule.
+ * that needs the same composed background as a CSS string.
  *
  * Inputs the swatch composes:
  *   1. `rgba`        — RRGGBBAA hex (the Bambu/AMS canonical form)

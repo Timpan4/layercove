@@ -1,50 +1,53 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export PATH="$HOME/.bun/bin:$PATH"
-
-if ! command -v bun >/dev/null 2>&1; then
-  printf 'Bun is required in WSL. Install it with: curl -fsSL https://bun.sh/install | bash\n' >&2
-  exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="$PATH:$HOME/.bun/bin"
+for tool in bun cargo; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "$tool is required to run the LayerCove development servers." >&2
+    exit 1
+  fi
+done
+if [[ ! -d frontend/node_modules ]]; then
+  (cd frontend && bun install --frozen-lockfile)
 fi
 
-if [[ ! -d "$root_dir/frontend/node_modules" ]]; then
-  bun --cwd "$root_dir/frontend" install --frozen-lockfile
-fi
+# Use Bun to watch both processes, including on macOS where the system
+# Bash lacks wait -n. Each group owns the children of its build tool.
+exec bun --no-env-file - <<'JS'
+import { resolve } from "node:path";
 
-cleanup() {
-  trap - EXIT INT TERM
-  kill "$backend_pid" "$frontend_pid" 2>/dev/null || true
-  wait "$backend_pid" "$frontend_pid" 2>/dev/null || true
+const { env } = process;
+const port = env.BACKEND_PORT || env.PORT || "8000";
+const servers = [];
+const interrupted = new Promise(resolve => {
+  process.once("SIGINT", () => resolve(130));
+  process.once("SIGTERM", () => resolve(143));
+});
+
+function start(cwd, cmd, overrides) {
+  servers.push(Bun.spawn(cmd, {
+    cwd, env: { ...env, ...overrides }, detached: true,
+    stdout: "inherit", stderr: "inherit",
+  }));
 }
-trap cleanup EXIT INT TERM
 
-(
-  cd "$root_dir"
-  exec uv run \
-    --with-requirements requirements.txt \
-    --with-requirements requirements-dev.txt \
-    uvicorn backend.app.main:app \
-    --host 0.0.0.0 \
-    --port "${BACKEND_PORT:-8000}" \
-    --loop asyncio \
-    --reload
-) &
-backend_pid=$!
-
-(
-  cd "$root_dir/frontend"
-  exec bun run dev
-) &
-frontend_pid=$!
-
-printf 'Backend: http://localhost:%s\n' "${BACKEND_PORT:-8000}"
-printf 'Frontend: http://localhost:5173\n'
-printf 'Press Ctrl+C to stop both servers.\n'
-
-set +e
-wait -n "$backend_pid" "$frontend_pid"
-status=$?
-set -e
-exit "$status"
+try {
+  start("rust", ["cargo", "run", "--locked", "--bin", "layercove-rs"], {
+    PORT: port,
+    DATA_DIR: resolve(env.DATA_DIR || "data"),
+    STATIC_DIR: resolve(env.STATIC_DIR || "static"),
+    GCODE_VIEWER_DIR: resolve(env.GCODE_VIEWER_DIR || "gcode_viewer"),
+  });
+  start("frontend", ["bun", "run", "dev"], { BACKEND_PORT: port });
+  console.log(`Backend at http://localhost:${port}. Press Ctrl+C to stop both servers.`);
+  process.exitCode = await Promise.race([interrupted, ...servers.map(server => server.exited)]);
+} finally {
+  for (const server of servers) {
+    try { process.kill(-server.pid, "SIGTERM"); }
+    catch (error) { if (error.code !== "ESRCH") throw error; }
+  }
+  await Promise.all(servers.map(server => server.exited));
+}
+JS

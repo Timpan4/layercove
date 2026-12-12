@@ -16,7 +16,7 @@ The Compose file uses Linux host networking for printer discovery. On Docker Des
 
 ## Image
 
-`ghcr.io/timpan4/layercove:latest` is built for `linux/amd64` and `linux/arm64`.
+The image bundles the Laravel for Rust backend, Svelte app, G-code viewer and FFmpeg. Builds target `linux/amd64` and `linux/arm64`. See the [migration guide](https://github.com/Timpan4/layercove/blob/main/UPDATING.md) before upgrading from a Python release.
 
 ## Configuration
 
@@ -26,11 +26,15 @@ The Compose file uses Linux host networking for printer discovery. On Docker Des
 | `PORT` | `8000` | Web UI port |
 | `PUID` | `1000` | User ID that owns persisted files |
 | `PGID` | `1000` | Group ID that owns persisted files |
-| `DATABASE_URL` | SQLite at `/app/data/layercove.db` | Database connection URL, for example PostgreSQL |
+| `LAYERCOVE_ROLE` | `all` | Use `web`, `worker` or `migrate` for separate roles |
+| `LAYERCOVE_TRUSTED_HOSTS` | Local hostnames and addresses | Additional comma-separated names served through DNS or an ingress |
+| `DATABASE_URL` | SQLite at `/data/layercove.db` | Database connection URL, for example PostgreSQL |
 | `SLICER_API_URL` | `http://localhost:3003` | Orca Slicer API sidecar |
 | `LAYERCOVE_EXTERNAL_ROOTS` | empty (disabled) | Colon-separated container paths allowed as external library folders |
 
-Data lives in `/app/data` and logs in `/app/logs`. The Compose file mounts them as the `layercove_data` and `layercove_logs` volumes.
+Data lives in `/data` and logs in `/data/logs`. The Compose file mounts them as the `layercove_data` and `layercove_logs` volumes.
+
+For multiple instances use [the Kubernetes example](https://github.com/Timpan4/layercove/tree/main/deploy/kubernetes). Replicas must share PostgreSQL, files, and signing and encryption keys. Check `/ready` before routing traffic.
 
 ## Updating
 

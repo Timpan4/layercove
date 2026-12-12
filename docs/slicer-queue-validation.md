@@ -13,7 +13,7 @@ Pinned Bambu and Orca cloud revisions must be materialized into CLI
 machine/process/filament profiles without changing the stored revision. A slice
 worker must own its pending-to-running transition before invoking the sidecar.
 
-The existing single-process scheduler must dispatch both providers, isolate
+The elected scheduler must dispatch both providers, isolate
 per-job database failures, serialize overlapping queue passes, preserve
 cancellation races, and avoid automatic replay of uncertain physical operations.
 Fresh Moonraker `standby`, `complete`, and `cancelled` states can accept a new
@@ -34,10 +34,7 @@ Local imports could also discard compatibility declared only in their JSON.
 Pinned Bambu cloud profiles bypassed the legacy path's `printer` to `machine`
 and `from: system` normalization, producing invalid CLI input.
 
-Both printer providers use `PrintScheduler.check_queue`. One uncaught item
-exception aborted the whole pass. Shared-session rollback could also expire
-unrelated pending ORM rows. Each candidate now gets a fresh session, failures
-are persisted with safe context, and processing continues for other printers.
+Both providers use the elected Rust scheduler. Each queue item has a durable claim and failures are isolated so other printers can continue.
 
 Moonraker uses the existing separate upload and start flow: upload to `gcodes`,
 retain the returned safe relative path, persist the claim, and call
@@ -65,35 +62,14 @@ is not declared failed just because its connection is down.
 
 ## Automated coverage
 
-`backend/tests/unit/test_dispatch_pipeline_regressions.py` exercises real SQLite
-persistence, `PrintScheduler`, `PrinterManager`, `BambuBackend`, `BambuMQTTClient`,
-and `MoonrakerBackend`. Only printer network boundaries and external notification
-effects are replaced. The QoS disconnect case uses real Paho without a socket.
-Coverage includes both providers, terminal Klipper states, poison-job isolation,
-overlapping queue passes, stale telemetry, publish failure, delayed acknowledgement,
-restart recovery, timeout failure, and slice-worker claim loss/database failure.
-
-Existing cancellation, SJF, plate-clear, transient-library, provider lifecycle,
-watchdog, profile ownership, inheritance, revision-pinning and endpoint security
-tests remain part of the complete suite. Profile tests cover missing defaults,
-unknown compatibility, canonical names, tool/nozzle mismatches and both cloud
-materialization paths. HTTP tests reject malformed successful-status responses.
-Frontend tests exercise production readiness and acknowledgement invalidation.
-
-Run the repository's standard checks (see `.github/workflows/ci.yml`):
+Rust tests use temporary storage and local device fixtures. They exercise dispatch claims, stale status, failed and interrupted uploads, cancellation, command recovery, profile selection, scheduled drying, and a preheat sequence. The browser tests exercise confirmation and invalidation when the selected material changes.
 
 ```sh
-ruff check backend/
-ruff format --check backend/
-python -m pytest backend/tests/ --tb=short --timeout=60 --timeout-method=thread -n auto
-cd frontend
-bun install --frozen-lockfile
-bun run check
+(cd rust && cargo test --locked --test queue --test workers --test klipper --test profiles --test slicer)
+(cd frontend && bun install --frozen-lockfile && bun run check)
 ```
 
-CI also runs the Python suite in the deployment container, PostgreSQL camera-token
-coverage, the production Docker build, imports, health/API smoke tests and static
-asset serving. The PR records the actual run results, not assumed pass counts.
+See [the Rust checks](../rust/README.md#development-checks) for PostgreSQL worker failover, and [the calibration flow](calibration.md#verification-without-printing) for the prebuilt Orca sidecar.
 
 ## Hardware verification
 
@@ -121,11 +97,7 @@ the printer and its history first.
 
 ## Boundaries
 
-No printer configuration, credentials, catalog migrations, new printer protocol,
-or distributed worker architecture is introduced. Intentional pending conditions
-(manual start, future schedule, offline printer, filament/plate-clear requirements)
-remain pending. Existing legacy/shadow catalog rollout behavior is preserved;
-enforced selections still receive server-side compatibility validation.
+Manual, future and blocked jobs remain pending. A printer with an explicitly configured auto-on plug can wake for a due job. Fresh provider status and the normal queue checks are still required before dispatch.
 
 A claim marked `printing` is the durable reservation used to prevent duplicate
 commands, not proof of physical motion. The dispatch acknowledgement event and

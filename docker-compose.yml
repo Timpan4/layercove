@@ -2,170 +2,84 @@ services:
   layercove:
     image: ghcr.io/timpan4/layercove:latest
     build: .
-    # Usage:
-    #   docker compose up -d          → pulls pre-built image from ghcr.io
-    #   docker compose up -d --build  → builds locally from source
     container_name: layercove
-    # File ownership inside the data and logs volumes is normalised by the
-    # entrypoint at startup (chowns to PUID:PGID and drops privileges via
-    # gosu before running the app). Override PUID / PGID below to match
-    # your host user if needed — defaults to 1000:1000 to match the
-    # historical compose `user:` directive.
-    #
-    # Allow binding to privileged ports (322, 990) as non-root user — required
-    # for FTPS in every VP mode and for the RTSPS camera proxy in proxy mode +
-    # non-proxy modes that have a target printer configured. Without this, the
-    # FTP and RTSP listeners silently fail.
+    restart: unless-stopped
+    stop_grace_period: 60s
+    # Allow virtual printers to bind privileged ports after the UID change.
     cap_add:
       - NET_BIND_SERVICE
-    #
-    # LINUX: Use host mode for printer discovery and camera streaming
+    # Linux host networking supports multicast printer discovery. For bridge
+    # networking, remove network_mode and uncomment ports and the HTTP mapping.
+    # Add printers by IP and publish only the virtual printer ports you use.
     network_mode: host
-    #
-    # macOS/WINDOWS: Docker Desktop doesn't support host mode.
-    # Comment out "network_mode: host" above and uncomment "ports:" below.
-    # Note: Printer discovery won't work - add printers manually by IP.
     #ports:
-    #  - "${PORT:-8000}:8000"
-    #  - "3000:3000"                  # Virtual printer bind/detect
-    #  - "3002:3002"                  # Virtual printer bind/detect
-    #  - "8883:8883"                  # Virtual printer MQTT
-    #  - "990:990"                    # Virtual printer FTP control
-    #  - "6000:6000"                  # Virtual printer file transfer tunnel
-    #  - "322:322"                    # Virtual printer RTSP camera (X1/H2/P2; proxy mode + non-proxy modes with a target printer)
-    #  - "2024-2026:2024-2026"        # Virtual printer proprietary ports (A1/P1S)
-    #  - "50000-50029:50000-50029"    # Virtual printer FTP passive data (3 VPs × 10-port slice)
-    #
-    # FTP passive-mode port slicing (#1646): non-proxy VPs (Archive / Review /
-    # Queue modes) get a 10-port slice each, allocated by VP id — VP 1 →
-    # 50000-50009, VP 2 → 50010-50019, VP 3 → 50020-50029, etc. The default
-    # exposure above covers VP ids 1-3 only. Ids are not reused or renumbered
-    # after a VP is deleted, so a VP with id N uses
-    # 50000 + ((N - 1) % 100) * 10 through that + 9. Publish the slices for
-    # the ids you actually have (shown in the VP's API response and URL), or
-    # the whole `50000-50999` range. Proxy-mode VPs forward the
-    # real printer's full 50000-50100 range — if you use proxy mode, expose
-    # `50000-50100:50000-50100` instead.
-    #
-    # Why narrow this matters on bridge mode: with Docker's default
-    # userland-proxy (true), every exposed port spawns one docker-proxy host
-    # process per address family (IPv4 + IPv6). The original 1001-port range
-    # spawned ~2000 such processes, pinning ~3.5 GB of host RAM that doesn't
-    # appear in `docker stats` (host-level, not container-level). 30 ports
-    # → ~60 processes → ~210 MB instead.
-    #
-    # Bridge mode is the normal setup for any Linux host that runs
-    # LayerCove alongside other services (NAS, multi-tenant Docker VM,
-    # Synology DSM, Unraid) — `network_mode: host` would conflict with
-    # ports those other services already bind. LayerCove uses host mode by
-    # default because SSDP printer discovery needs L2 multicast, but it's
-    # a deliberate trade-off, not a security-blind default; setups that
-    # forgo discovery (add printers by IP) can stay on bridge with the
-    # narrowed range above.
+    #  - "${PORT:-8000}:${PORT:-8000}"
+    #  - "3000:3000"
+    #  - "3002:3002"
+    #  - "8883:8883"                  # MQTT
+    #  - "990:990"                    # FTP control
+    #  - "6000:6000"                  # File transfer tunnel
+    #  - "322:322"                    # RTSP
+    #  - "2024-2026:2024-2026"
+    #  - "50000-50029:50000-50029"    # Passive FTP for VP IDs 1 to 3
+    # Non-proxy printers use 10 ports from 50000 + ((id - 1) % 100) * 10.
+    # Proxy mode uses 50000-50100. Publishing the full 50000-50999 range
+    # can start thousands of docker-proxy processes on a single host.
     volumes:
-      - layercove_data:/app/data
-      - layercove_logs:/app/logs
-      #
-      # OPTIONAL — only needed if you ALSO run a native install of LayerCove
-      # on the same host and want both installs to share the same Virtual
-      # Printer CA certificate (so the slicer only has to trust one CA).
-      # Most Docker-only users should leave this commented out — the
-      # entrypoint will keep the VP data inside the named volume above.
-      # If uncommented, the entrypoint chowns the host directory to
-      # PUID:PGID on first start so the container user can write to it.
-      #- ./virtual_printer:/app/data/virtual_printer
-      #
-      # Mount scheduled backup output to NAS or external storage
-      # Backups default to DATA_DIR/backups/ inside the data volume.
-      # Uncomment to store them externally (e.g. on a NAS share).
-      #- /path/to/nas/layercove-backups:/app/data/backups
-      #
-      # Tailscale integration (optional): mount the host's tailscaled socket
-      # so LayerCove can request Let's Encrypt certs for virtual printers via
-      # your tailnet's MagicDNS name. Requires:
-      #   1. Tailscale installed + `tailscale up` completed on the host
-      #   2. `sudo tailscale set --operator=<container-user>` on the host so
-      #      the user running the container can call `tailscale cert`
-      # WARNING: the socket grants full control of the HOST's Tailscale daemon,
-      # not just `tailscale cert`. Anything running in this container (or any
-      # compromise of it) can change the host's tailnet state: log it out,
-      # alter routes/exit nodes, enable SSH or Funnel, or reconfigure the node.
-      # Mount it only if you trust everything in this container with that access.
-      # Without this mount, the Tailscale toggle in the UI is harmless —
-      # LayerCove falls back to self-signed certs.
-      #- /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
-      #
-      # Using a self signed certificate for Home Assistant
-      # Add your certificate to certs directory and mount it to the container.
-      # The certificate will be added to the system trust store on container startup.
-      # Enable the system trust store with the USE_SYSTEM_TRUST_STORE env var to
-      # have LayerCove trust the certificate.
-      # - /path/to/certs:/usr/local/share/ca-certificates
-      #
-      # External library folders. Mount the host paths the operator wants
-      # users to be able to register as external folders. The in-container
-      # paths chosen here MUST appear in LAYERCOVE_EXTERNAL_ROOTS below
-      # (LAYERCOVE_EXTERNAL_ROOTS remains supported as a fallback).
-      # Read-only (:ro) is recommended unless you want users uploading
-      # files back to the host share.
-      #- /mnt/nas/3d-prints:/external/nas:ro
-      #- /srv/library:/external/projects:ro
+      - layercove_data:/data
+      - layercove_logs:/data/logs
+      # Optional shared virtual printer CA, backups and external library roots.
+      # - ./virtual_printer:/data/virtual_printer
+      # - /path/to/nas/layercove-backups:/data/backups
+      # - /mnt/nas/3d-prints:/external/nas:ro
+      # To add custom .crt files, also set USE_SYSTEM_TRUST_STORE=true.
+      # - /path/to/certs:/usr/local/share/ca-certificates:ro
+      # Optional Tailscale status integration. Mounting the daemon socket
+      # grants control over the host's Tailscale daemon. Only enable it if
+      # the entire container is trusted with that access.
+      # - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
     environment:
+      - DATA_DIR=/data
+      - HOST=${HOST:-0.0.0.0}
+      - PORT=${PORT:-8000}
+      - LAYERCOVE_ROLE=${LAYERCOVE_ROLE:-all}
+      - RUST_LOG=${RUST_LOG:-info}
+      - STATIC_DIR=${STATIC_DIR:-/app/static}
+      - GCODE_VIEWER_DIR=${GCODE_VIEWER_DIR:-/app/gcode_viewer}
       - TZ=${TZ:-Europe/Berlin}
-      # User/group the container drops to after the entrypoint normalises
-      # ownership on /app/data and /app/logs. Match your host user (run
-      # `id -u` / `id -g`) if you want files written by the container to
-      # show up as your user on the host. Defaults to 1000:1000.
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      # Port BamBuddy runs on (default: 8000)
-      # Usage: PORT=8080 docker compose up -d
-      - PORT=${PORT:-8000}
-      # Optional backup restore limits from the host environment or .env.
+      # Leave optional keys unset to use SQLite and persisted local keys.
+      - DATABASE_URL
+      - DB_POOL_SIZE
+      - JWT_SECRET_KEY
+      - LAYERCOVE_SECRET_ENCRYPTION_KEY
+      - MFA_ENCRYPTION_KEY
+      - APP_URL
+      - LAYERCOVE_TRUSTED_HOSTS
+      - LAYERCOVE_SHARE_ASSETS
+      - TRUSTED_PROXY_IPS
+      - TRUSTED_FRAME_ORIGINS
+      - LAYERCOVE_LOCAL_LOGIN
+      - LAYERCOVE_EXTERNAL_ROOTS
+      - USE_SYSTEM_TRUST_STORE
+      - HA_URL
+      - HA_TOKEN
       - BACKUP_RESTORE_MAX_UNCOMPRESSED_BYTES
       - BACKUP_RESTORE_MAX_ENTRIES
-      # Virtual printer: Set to the Docker host's IP when using bridge mode (ports:).
-      # Required for FTP passive mode to work behind NAT.
-      # Example: VIRTUAL_PRINTER_PASV_ADDRESS=192.168.1.100
-      #- VIRTUAL_PRINTER_PASV_ADDRESS=
-      #
-      # External PostgreSQL (optional — uses SQLite by default)
-      # Example: DATABASE_URL=postgresql+asyncpg://layercove:password@db-host:5432/layercove
-      #- DATABASE_URL=
-      #
-      # Slicer API sidecar (optional — Settings → "Use Slicer API" toggles this on).
-      # Default points at the OrcaSlicer sidecar on the docker host; change if you
-      # run the sidecar on a different host/port. The matching docker-compose.yml
-      # for the sidecars lives in the public Orca Slicer API repository
-      # (https://github.com/Timpan4/orca-slicer-api).
-      #- SLICER_API_URL=http://localhost:3003
-      #
-      # MFA at-rest encryption key (#1219). Auto-generated to
-      # DATA_DIR/.mfa_encryption_key on first startup if unset. Override here
-      # to manage the key out-of-band (e.g. via a secret manager).
-      #- MFA_ENCRYPTION_KEY=
-      #
-      # External library folders (GHSA-r2qv follow-up). Empty default
-      # disables the "Add external folder" feature; set to one or more
-      # colon-separated absolute paths INSIDE THE CONTAINER to opt in.
-      # The paths must also be bind-mounted from the host — uncomment
-      # the matching volume snippet below.
-      # Example for a single NAS mount:
-      #- LAYERCOVE_EXTERNAL_ROOTS=/external/nas
-      # Example for two roots:
-      #- LAYERCOVE_EXTERNAL_ROOTS=/external/nas:/external/projects
-      #
-      # Enable System Trust Store for certificate validation (e.g. for local Home Assistant)
-      # You also need to mount your certificates to the container (see volumes section above).
-      # - USE_SYSTEM_TRUST_STORE=true
-    restart: unless-stopped
+      - SLICER_API_URL
+      - BAMBU_STUDIO_API_URL
+      - GIT_BRANCH
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --noproxy '*' http://127.0.0.1:$${PORT}/ready >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
-  # Optional bundled inventory service. Enable explicitly with:
-  #   docker compose --profile spoolman up -d
-  # It is bound to the Docker host only, never the LAN. With LayerCove's
-  # default host networking, configure Settings → Spoolman with
-  # http://127.0.0.1:7912 after it becomes healthy. Do not add depends_on:
-  # LayerCove must remain available when Spoolman is stopped or upgrading.
+  # Optional standalone Spoolman service. Enable with --profile spoolman.
+  # With host networking set its URL in LayerCove to http://127.0.0.1:7912.
+  # The probe uses Spoolman's own interpreter and runs only in that image.
   spoolman:
     image: ghcr.io/donkie/spoolman:0.21.0
     profiles: ["spoolman"]
@@ -181,23 +95,7 @@ services:
       retries: 6
       start_period: 20s
 
-  # Optional: External PostgreSQL database
-  # Uncomment to run Postgres alongside LayerCove (or use an external Postgres host)
-  #postgres:
-  #  image: postgres:16-alpine
-  #  container_name: layercove-db
-  #  restart: unless-stopped
-  #  environment:
-  #    POSTGRES_USER: layercove
-  #    POSTGRES_PASSWORD: changeme
-  #    POSTGRES_DB: layercove
-  #  volumes:
-  #    - layercove_pgdata:/var/lib/postgresql/data
-  #  ports:
-  #    - "5432:5432"
-
 volumes:
   layercove_data:
   layercove_logs:
   spoolman_data:
-  #layercove_pgdata:

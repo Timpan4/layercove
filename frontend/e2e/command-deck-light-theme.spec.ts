@@ -190,15 +190,15 @@ async function captureDarkAppearance(page: Page) {
       }
     }
     return {
-      filter: read('main > div.lc-glass'),
+      filter: read('main div.lc-glass:has(input[type="search"])'),
       card: read('article[aria-label="Inspect Fixture Bambu"]'),
       detail: read('section.lc-glass'),
-      search: read('main > div.lc-glass input[type="search"]'),
+      search: read('main div.lc-glass:has(input[type="search"]) input[type="search"]'),
       cardName: read('article[aria-label="Inspect Fixture Bambu"] h2'),
       detailName: read('section.lc-glass h1'),
       readyChip: read('article[aria-label="Inspect Fixture Bambu"] h2 + span'),
       primaryAction: read('section.lc-glass header button'),
-      filterControls: Array.from(document.querySelectorAll('main > div.lc-glass select, main > div.lc-glass button'), colors),
+      filterControls: Array.from(document.querySelectorAll('main div.lc-glass:has(input[type="search"]) select, main div.lc-glass:has(input[type="search"]) button'), colors),
       contentText,
     };
   });
@@ -228,10 +228,10 @@ for (const width of [390, 1440]) {
 
     // The input, state text and primary inspect action expose the affected text
     // families. Text and action colors are checked against existing tokens.
-    const search = page.locator('main > div.lc-glass input[type="search"]');
+    const search = page.locator('main div.lc-glass:has(input[type="search"]) input[type="search"]');
     await expect(search).toBeVisible();
     expect.soft(await search.evaluate((element) => getComputedStyle(element).color)).toBe(rgbFromHex(lightTokens.primaryText));
-    await expectLightSurface(page.locator('main > div.lc-glass'));
+    await expectLightSurface(page.locator('main div.lc-glass:has(input[type="search"])'));
     await expectLightSurface(page.locator('article[aria-label="Inspect Fixture Bambu"]'));
     await expectLightSurface(page.locator('section.lc-glass'));
     await expectLightSurface(search);

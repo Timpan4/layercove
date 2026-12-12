@@ -1,6 +1,5 @@
-# CI-only override: use the image already built and loaded by Buildx.
-# Local docker-compose.test.yml builds remain unchanged.
+# Run the exact production image loaded by CI. Start with --no-build.
 services:
   integration:
-    image: bambuddy:test
+    image: layercove:test
     pull_policy: never

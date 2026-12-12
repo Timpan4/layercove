@@ -1,3 +1,4 @@
 #!/bin/sh
-
-sudo DOCKER_BUILDKIT=0 docker compose build --no-cache
+set -eu
+cd "$(dirname "$0")"
+exec docker compose build "$@" layercove

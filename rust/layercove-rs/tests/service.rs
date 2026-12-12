@@ -1,306 +1,335 @@
-//! Drives the real listeners over TCP, as the Python app and kubelet will.
-
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::time::Duration;
-
-use futures_util::{SinkExt, StreamExt};
-use layercove_rs::{Config, ConfigError, PROTOCOL, SESSION_PATH, serve};
+//! Test the deployed binary's startup, real listener, SPA fallback, and drain.
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
-use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use std::{process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    time::timeout,
+};
 
-const TOKEN: &str = "test-internal-token";
-/// Bounds each test wait so a regression fails instead of hanging CI.
-const WAIT: Duration = Duration::from_secs(5);
-
-type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-struct Service {
-    public: SocketAddr,
-    internal: SocketAddr,
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<std::io::Result<()>>,
-}
-
-async fn start() -> Service {
-    let public = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let internal = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (public_addr, internal_addr) =
-        (public.local_addr().unwrap(), internal.local_addr().unwrap());
-    let (stop, stopped) = oneshot::channel();
-    let task = tokio::spawn(serve(public, internal, TOKEN.to_owned(), async {
-        let _ = stopped.await;
-    }));
-    Service {
-        public: public_addr,
-        internal: internal_addr,
-        stop,
-        task,
-    }
-}
-
-async fn http_get(addr: SocketAddr, path: &str) -> String {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    timeout(WAIT, stream.read_to_string(&mut response))
+#[tokio::test]
+async fn kiosk_install_provisions_one_scoped_key_and_requires_explicit_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let bootstrap = async |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_layercove-rs"))
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .env_clear()
+            .env("DATA_DIR", dir.path())
+            .env("LAYERCOVE_ROLE", "migrate")
+            .arg("kiosk-bootstrap")
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("bb_"));
+        if !output.status.success() {
+            assert!(stdout.is_empty());
+            return None;
+        }
+        assert!(stdout.starts_with("bb_") && stdout.split_whitespace().count() == 1);
+        Some(stdout.trim().to_owned())
+    };
+    let raw = bootstrap(&[]).await.unwrap();
+    assert!(bootstrap(&[]).await.is_none());
+    assert!(bootstrap(&["--unknown"]).await.is_none());
+    let app = layercove_rs::App::open(
+        dir.path(),
+        &format!("sqlite://{}/layercove.db", dir.path().display()),
+    )
+    .await
+    .unwrap();
+    let server = layercove_rs::testing::Server::with_app(app).await;
+    let status: Value = server
+        .client
+        .get(server.url("/api/v1/auth/status"))
+        .send()
         .await
         .unwrap()
+        .json()
+        .await
         .unwrap();
-    response
+    assert_eq!(status["requires_setup"], false);
+    server
+        .app
+        .db
+        .set_setting("auth_enabled", "true")
+        .await
+        .unwrap();
+    let use_key = async |key: &str| {
+        server
+            .client
+            .get(server.url("/api/v1/printers"))
+            .header("x-api-key", key)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(use_key(&raw).await, 200);
+    let rotated = bootstrap(&["--force"]).await.unwrap();
+    assert_eq!(use_key(&raw).await, 401);
+    assert_eq!(use_key(&rotated).await, 200);
+    let keys = server.app.db.list("api_keys").await.unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0]["name"], "spoolbuddy-kiosk");
+    for (field, value) in keys[0].as_object().unwrap() {
+        if field.starts_with("can_") {
+            assert_eq!(
+                value,
+                matches!(field.as_str(), "can_read_status" | "can_manage_inventory"),
+                "{field}"
+            );
+        }
+    }
 }
 
-async fn connect(
-    addr: SocketAddr,
-    authorization: Option<&str>,
-) -> Result<Client, tungstenite::Error> {
-    let mut request = format!("ws://{addr}{SESSION_PATH}")
-        .into_client_request()
-        .unwrap();
-    if let Some(value) = authorization {
-        request
-            .headers_mut()
-            .insert("authorization", value.parse().unwrap());
+#[tokio::test]
+async fn binary_serves_deep_links_api_and_viewer_then_drains() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("static");
+    let viewer = dir.path().join("gcode_viewer");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::create_dir_all(&viewer).unwrap();
+    std::fs::write(assets.join("index.html"), "Svelte entry point").unwrap();
+    std::fs::write(viewer.join("index.html"), "Standalone viewer").unwrap();
+    let (child, base) = start(dir.path(), &assets, false).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (path, expected) in [
+        ("/", "Svelte entry point"),
+        ("/projects/42", "Svelte entry point"),
+        ("/gcode-viewer", "Svelte entry point"),
+        ("/gcode-viewer/", "Standalone viewer"),
+    ] {
+        let res = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(
+            res.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .contains("no-cache")
+        );
+        assert_eq!(res.text().await.unwrap(), expected);
     }
-    timeout(WAIT, tokio_tungstenite::connect_async(request))
+    let get = |path: &str| client.get(format!("{base}{path}")).send();
+    for path in ["/ready", "/health"] {
+        assert_eq!(get(path).await.unwrap().status(), 200);
+    }
+    for path in ["/api/v1/not-here", "/assets/missing.js", "/api/something"] {
+        assert_eq!(get(path).await.unwrap().status(), 404);
+    }
+    let status = get("/api/v1/auth/status")
         .await
         .unwrap()
-        .map(|(client, _)| client)
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(status, json!({"auth_enabled":false,"requires_setup":true}));
+    let doc = get("/openapi.json")
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(doc["paths"]["/api/v1/auth/status"]["get"].is_object());
+    stop(child).await;
 }
 
-fn rejected_status(result: Result<Client, tungstenite::Error>) -> u16 {
-    match result {
-        Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
-        Err(other) => panic!("expected an HTTP rejection, got {other}"),
-        Ok(_) => panic!("expected an HTTP rejection, got a session"),
+#[tokio::test]
+async fn configured_https_origin_can_sign_in_behind_a_tls_terminator() {
+    let dir = tempfile::tempdir().unwrap();
+    let (child, base) = start(dir.path(), dir.path(), false).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |path: &str, host: &str, origin: &str| {
+        client
+            .post(format!("{base}/api/v1/auth/{path}"))
+            .header("host", host)
+            .header("origin", origin)
+            .header("x-forwarded-proto", "https")
+    };
+    let host = "printers.example.test";
+    let origin = "https://printers.example.test";
+    let setup = post("setup", host, origin)
+        .json(&json!({"auth_enabled":true,"admin_username":"owner","admin_password":"Demo-123a"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup.status(), 200);
+    let login = |h: &str, o: &str| {
+        post("login", h, o).json(&json!({"username":"owner","password":"Demo-123a"}))
+    };
+    let response = login(host, origin).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let assert_secure_session = |response: &reqwest::Response| {
+        assert!(
+            response
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .any(|header| {
+                    let cookie = header.to_str().unwrap();
+                    cookie.starts_with("layercove_session=") && cookie.contains("; Secure")
+                })
+        );
+    };
+    assert_secure_session(&response);
+    for (h, o) in [
+        (host, "https://other.example.test"),
+        (host, "http://printers.example.test"),
+        (host, "https://printers.example.test:8443"),
+        ("localhost", origin),
+        ("localhost", "https://localhost"),
+    ] {
+        assert_eq!(login(h, o).send().await.unwrap().status(), 403, "{h} {o}");
     }
+    assert_eq!(
+        login(host, origin)
+            .header("sec-fetch-site", "cross-site")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+
+    // Login via an authenticator must preserve the same cookie attributes
+    // when the public URL comes from the deployment instead of settings.
+    let signed_in: Value = response.json().await.unwrap();
+    let bearer = signed_in["access_token"].as_str().unwrap();
+    let enrollment: Value = post("2fa/totp/setup", host, origin)
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let authenticator = totp_rs::Builder::new()
+        .with_secret(
+            totp_rs::Secret::try_from_base32(enrollment["secret"].as_str().unwrap()).unwrap(),
+        )
+        .build()
+        .unwrap();
+    post("2fa/totp/enable", host, origin)
+        .bearer_auth(bearer)
+        .json(&json!({"code":authenticator.generate_current().to_string()}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let challenge = login(host, origin).send().await.unwrap();
+    let cookie = challenge.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let challenge: Value = challenge.json().await.unwrap();
+    let verified = post("2fa/verify", host, origin)
+        .header("cookie", cookie)
+        .json(&json!({"pre_auth_token":challenge["pre_auth_token"],"method":"totp","code":authenticator.generate_current().to_string()}))
+        .send().await.unwrap();
+    assert_eq!(verified.status(), 200);
+    assert_secure_session(&verified);
+    stop(child).await;
 }
 
-/// Opens a session, waiting for a previous session's slot to be released:
-/// the server frees it when its session task ends, which can trail the close
-/// frame the client already saw.
-async fn authorized(addr: SocketAddr) -> Client {
-    let authorization = format!("Bearer {TOKEN}");
-    timeout(WAIT, async {
-        loop {
-            match connect(addr, Some(&authorization)).await {
-                Ok(client) => return client,
-                Err(tungstenite::Error::Http(response)) if response.status() == 409 => {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Err(other) => panic!("unexpected error: {other}"),
+async fn start(
+    root: &std::path::Path,
+    assets: &std::path::Path,
+    shared: bool,
+) -> (tokio::process::Child, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_layercove-rs"))
+        .kill_on_drop(true)
+        .current_dir(root)
+        .env_remove("DATABASE_URL")
+        .env_remove("JWT_SECRET_KEY")
+        .env_remove("LAYERCOVE_SECRET_ENCRYPTION_KEY")
+        .env_remove("MFA_ENCRYPTION_KEY")
+        .env_remove("TRUSTED_PROXY_IPS")
+        .env("APP_URL", "https://printers.example.test/")
+        .env("PORT", "0")
+        .env("HOST", "127.0.0.1")
+        .env("NO_COLOR", "1")
+        .env("RUST_LOG", "info")
+        .env("DATA_DIR", root.join("volume"))
+        .env("LAYERCOVE_ROLE", if shared { "web" } else { "all" })
+        .env("STATIC_DIR", assets)
+        .env("LAYERCOVE_SHARE_ASSETS", if shared { "1" } else { "0" })
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let base = timeout(Duration::from_secs(30), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if let Some((_, address)) = line.split_once("address=") {
+                let address = address.split_whitespace().next().unwrap();
+                return format!("http://{address}");
             }
         }
+        panic!("no startup report")
     })
     .await
-    .unwrap()
-}
-
-async fn next_message(client: &mut Client) -> Option<Message> {
-    loop {
-        match timeout(WAIT, client.next()).await.unwrap() {
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(message)) => return Some(message),
-            Some(Err(_)) | None => return None,
-        }
-    }
-}
-
-async fn next_json(client: &mut Client) -> Value {
-    match next_message(client).await {
-        Some(Message::Text(text)) => serde_json::from_str(&text).unwrap(),
-        other => panic!("expected a text message, got {other:?}"),
-    }
-}
-
-async fn expect_close(client: &mut Client, code: CloseCode) {
-    match next_message(client).await {
-        Some(Message::Close(Some(frame))) => assert_eq!(frame.code, code),
-        other => panic!("expected close {code:?}, got {other:?}"),
-    }
-}
-
-async fn send_json(client: &mut Client, value: Value) {
-    client.send(Message::text(value.to_string())).await.unwrap();
-}
-
-async fn handshake(client: &mut Client) {
-    send_json(client, json!({"type": "hello", "protocol": PROTOCOL})).await;
-    let ack = next_json(client).await;
-    assert_eq!(ack["type"], "hello_ack");
-    assert_eq!(ack["protocol"], PROTOCOL);
-    assert_eq!(ack["version"], env!("CARGO_PKG_VERSION"));
-}
-
-#[tokio::test]
-async fn health_is_public_and_internal_routes_are_not() {
-    let service = start().await;
-
-    let health = http_get(service.public, "/health").await;
-    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
-    assert!(health.ends_with(r#"{"status":"ok"}"#), "{health}");
-
-    let internal_on_public = http_get(service.public, SESSION_PATH).await;
-    assert!(
-        internal_on_public.starts_with("HTTP/1.1 404"),
-        "{internal_on_public}"
-    );
-}
-
-#[tokio::test]
-async fn session_requires_the_exact_internal_token() {
-    let service = start().await;
-
-    for authorization in [
-        None,
-        Some("Bearer wrong-token"),
-        Some(TOKEN),
-        Some("bearer test-internal-token"),
-        Some("Bearer test-internal-token-longer"),
-        Some("Bearer "),
-    ] {
-        let status = rejected_status(connect(service.internal, authorization).await);
-        assert_eq!(status, 401, "authorization {authorization:?}");
-    }
-}
-
-#[tokio::test]
-async fn hello_is_acknowledged_and_later_messages_are_rejected() {
-    let service = start().await;
-    let mut client = authorized(service.internal).await;
-
-    handshake(&mut client).await;
-
-    send_json(&mut client, json!({"type": "connect"})).await;
-    assert_eq!(
-        next_json(&mut client).await,
-        json!({"type": "error", "code": "unsupported_message"})
-    );
-    expect_close(&mut client, CloseCode::Protocol).await;
-}
-
-#[tokio::test]
-async fn invalid_first_messages_close_the_session() {
-    let service = start().await;
-    let cases = [
-        (
-            Message::text(json!({"type": "hello", "protocol": PROTOCOL + 1}).to_string()),
-            "protocol_mismatch",
-        ),
-        (Message::text("{not json"), "malformed_message"),
-        (
-            Message::text(json!({"type": "connect"}).to_string()),
-            "malformed_message",
-        ),
-        (Message::binary(vec![1, 2, 3]), "malformed_message"),
-    ];
-
-    for (message, code) in cases {
-        let mut client = authorized(service.internal).await;
-        client.send(message).await.unwrap();
-        assert_eq!(
-            next_json(&mut client).await,
-            json!({"type": "error", "code": code})
-        );
-        expect_close(&mut client, CloseCode::Protocol).await;
-        // Nothing follows the close frame.
-        assert!(next_message(&mut client).await.is_none());
-    }
-}
-
-#[tokio::test]
-async fn only_one_session_is_accepted_at_a_time() {
-    let service = start().await;
-    let mut first = authorized(service.internal).await;
-    handshake(&mut first).await;
-
-    let status = rejected_status(connect(service.internal, Some(&format!("Bearer {TOKEN}"))).await);
-    assert_eq!(status, 409);
-
-    first.close(None).await.unwrap();
-    while next_message(&mut first).await.is_some() {}
-
-    let mut second = authorized(service.internal).await;
-    handshake(&mut second).await;
-}
-
-#[tokio::test]
-async fn shutdown_closes_the_open_session_and_stops_both_listeners() {
-    let service = start().await;
-    let mut client = authorized(service.internal).await;
-    handshake(&mut client).await;
-
-    service.stop.send(()).unwrap();
-
-    expect_close(&mut client, CloseCode::Away).await;
-    drop(client);
-    timeout(WAIT, service.task).await.unwrap().unwrap().unwrap();
-    assert!(TcpStream::connect(service.public).await.is_err());
-    assert!(TcpStream::connect(service.internal).await.is_err());
-}
-
-#[tokio::test]
-async fn peer_close_receives_a_close_reply() {
-    let service = start().await;
-    let mut client = authorized(service.internal).await;
-    handshake(&mut client).await;
-
-    client.close(None).await.unwrap();
-    let reply = timeout(WAIT, client.next()).await.unwrap();
-    assert!(
-        matches!(reply, Some(Ok(Message::Close(_)))),
-        "got {reply:?}"
-    );
-
-    service.stop.send(()).unwrap();
-    timeout(WAIT, service.task).await.unwrap().unwrap().unwrap();
-}
-
-fn config(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
-    let vars: HashMap<String, String> = vars
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    Config::from_vars(|name| vars.get(name).cloned())
-}
-
-#[test]
-fn config_refuses_to_start_without_a_token() {
-    assert_eq!(config(&[]).unwrap_err(), ConfigError::MissingToken);
-    assert_eq!(
-        config(&[("LAYERCOVE_INTERNAL_TOKEN", "")]).unwrap_err(),
-        ConfigError::MissingToken
-    );
-}
-
-#[test]
-fn config_ports_default_and_reject_invalid_values() {
-    let defaults = config(&[("LAYERCOVE_INTERNAL_TOKEN", TOKEN)]).unwrap();
-    assert_eq!((defaults.port, defaults.internal_port), (8081, 8082));
-
-    let custom = config(&[
-        ("LAYERCOVE_INTERNAL_TOKEN", TOKEN),
-        ("LAYERCOVE_RS_PORT", "9100"),
-        ("LAYERCOVE_RS_INTERNAL_PORT", "9101"),
-    ])
     .unwrap();
-    assert_eq!((custom.port, custom.internal_port), (9100, 9101));
 
-    assert_eq!(
-        config(&[
-            ("LAYERCOVE_INTERNAL_TOKEN", TOKEN),
-            ("LAYERCOVE_RS_PORT", "70000")
-        ])
-        .unwrap_err(),
-        ConfigError::InvalidPort("LAYERCOVE_RS_PORT")
+    (child, base)
+}
+
+async fn stop(mut child: tokio::process::Child) {
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
     );
+    assert!(
+        timeout(Duration::from_secs(30), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn rolling_releases_can_serve_either_versions_lazy_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = |name: &str, hash: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.join("assets")).unwrap();
+        std::fs::write(path.join("index.html"), name).unwrap();
+        std::fs::write(path.join(format!("assets/Queue-{hash}.js")), name).unwrap();
+        std::fs::write(path.join("assets/README.txt"), name).unwrap();
+        path
+    };
+    let old = build("earlier", "aa_A0-99");
+    let new = build("later", "bb_B1-99");
+    let (a, first) = start(dir.path(), &old, true).await;
+    let (b, second) = start(dir.path(), &new, true).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let fetch = async |url: &str, path: &str| {
+        let response = http.get(format!("{url}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        response.text().await.unwrap()
+    };
+    assert_eq!(fetch(&first, "/").await, "earlier");
+    assert_eq!(fetch(&second, "/").await, "later");
+    assert_eq!(fetch(&first, "/assets/Queue-bb_B1-99.js").await, "later");
+    assert_eq!(fetch(&second, "/assets/README.txt").await, "later");
+    stop(a).await;
+    assert_eq!(fetch(&second, "/assets/Queue-aa_A0-99.js").await, "earlier");
+    let missing = http
+        .get(format!("{second}/assets/Queue-missing1.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    stop(b).await;
 }

@@ -1,6 +1,4 @@
-import { test as base, expect } from './test';
-import { spawn, execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { test, expect } from './rust-fixture';
 import type { Page, Request, Route } from '@playwright/test';
 const notificationRouteRequestIds = new WeakMap<Request, string>();
 const notificationRouteEventRequests = new WeakSet<Request>();
@@ -62,50 +60,6 @@ async function fulfillNotificationRoute(
     throw error;
   }
 }
-
-const test = base.extend<{ notificationFixture: string; emptyLogs: boolean }>({
-  emptyLogs: [false, { option: true }],
-  notificationFixture: async ({ emptyLogs, launchOptions: _launchOptions }, provideFixture) => {
-    const root = resolve(import.meta.dirname, '../..');
-    let child;
-    let host = '127.0.0.1';
-    if (process.platform === 'win32') {
-      host = execFileSync('wsl.exe', ['--exec', 'hostname', '-I'], { encoding: 'utf8' }).trim().split(/\s+/)[0];
-      const wslRoot = '/mnt/' + root[0].toLowerCase() + root.slice(2).replaceAll('\\', '/');
-      const command = 'cd ' + "'" + wslRoot.replaceAll("'", "'\\''") + "'" + ' && exec uv run --no-project --with-requirements requirements.txt --with-requirements requirements-dev.txt python -m backend.tests._fixtures.notification_logs';
-      child = spawn('wsl.exe', ['--exec', 'env', 'NOTIFICATION_LOG_BIND_HOST=' + host, 'NOTIFICATION_LOG_FIXTURE_EMPTY=' + (emptyLogs ? '1' : '0'), 'sh', '-lc', command], { stdio: ['pipe', 'pipe', 'pipe'] });
-    } else if (process.env.CI) {
-      host = execFileSync('docker', ['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', 'layercove-integration-test'], { encoding: 'utf8' }).trim();
-      child = spawn('docker', ['exec', '-i', '-e', 'NOTIFICATION_LOG_BIND_HOST=' + host, '-e', 'NOTIFICATION_LOG_FIXTURE_EMPTY=' + (emptyLogs ? '1' : '0'), 'layercove-integration-test', 'python', '-m', 'backend.tests._fixtures.notification_logs'], { stdio: ['pipe', 'pipe', 'pipe'] });
-    } else {
-      child = spawn('uv', ['run', '--no-project', '--with-requirements', 'requirements.txt', '--with-requirements', 'requirements-dev.txt', 'python', '-m', 'backend.tests._fixtures.notification_logs'], { cwd: root, env: { ...process.env, NOTIFICATION_LOG_BIND_HOST: host, NOTIFICATION_LOG_FIXTURE_EMPTY: emptyLogs ? '1' : '0' }, stdio: ['pipe', 'pipe', 'pipe'] });
-    }
-    let output = '';
-    const ready = new Promise<number>((resolvePort, reject) => {
-      child.stdout.on('data', (chunk) => {
-        output += chunk.toString();
-        const match = output.match(/NOTIFICATION_LOG_FIXTURE=({[^\n]+})/);
-        if (match) resolvePort(JSON.parse(match[1]).port);
-      });
-      child.stderr.on('data', (chunk) => { output += chunk.toString(); });
-      child.once('error', reject);
-      child.once('exit', (code) => reject(new Error('Notification fixture exited ' + code + ': ' + output)));
-    });
-    try {
-      const port = await ready;
-      const health = await fetch('http://' + host + ':' + port + '/health');
-      expect((await health.json()).bind_host).toBe(host);
-      await provideFixture('http://' + host + ':' + port);
-    } finally {
-      const exited = new Promise<void>((done) => {
-        if (child.exitCode !== null) done();
-        else child.once('exit', () => done());
-      });
-      child.stdin.end('shutdown\n');
-      await exited;
-    }
-  },
-});
 
 test.use({ serviceWorkers: 'block' });
 test.afterEach(async ({ page }, testInfo) => {

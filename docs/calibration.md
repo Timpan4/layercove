@@ -62,29 +62,16 @@ Printing a test requires a current generated artifact, current printer telemetry
 
 Sessions and photos are private to their user. Printer-scoped API keys cannot access private calibration sessions.
 
-JPEG, PNG, and WebP uploads use the existing 10 MiB image limit before multipart spooling, Pillow's decoded-pixel protection, and PNG normalization that removes source metadata. Normalized files are also size-bounded and served with private, no-store caching.
+JPEG, PNG and WebP uploads have a 10 MiB limit. The service checks the pixel count before decoding, applies the image orientation and saves a PNG without the original metadata. Normalized files have the same size limit and use private, no-store caching.
 
 ## Verification without printing
 
-Backend HTTP tests cover manual results, resume, copy preservation, invalidation, permissions, bounded evidence, generated artifacts, and dispatch to a fake Moonraker printer. The sidecar release gate slices all five tests into Bambu 3MF and Klipper G-code, and checks package integrity, checksums, and the temperature, pressure advance, paired retraction, and volumetric feedrate changes.
+The Rust integration suite uses a local slicer fixture and simulated printer commands. From the repository root, build both parts of the app and run the calibration flow against a local, pinned Orca API.
 
-Artifact checks do not prove physical print quality or a safe final material limit. Calibrating hardware still needs a real print and human inspection.
+```bash
+(cd rust && cargo test --locked --test slicer && cargo build --locked)
+(cd frontend && bun install --frozen-lockfile && bun run build && bunx playwright install chromium)
+SLICER_API_URL=http://127.0.0.1:3003 bun scripts/test-calibration.mjs
+```
 
-For isolated browser verification:
-
-1. Export `DATA_DIR=/tmp/layercove-calibration-preview-...` and the local sidecar URL in your shell, then start the backend on port 8001. The seed command below must see the same `DATA_DIR`.
-2. Seed it:
-
-   ```bash
-   CALIBRATION_PREVIEW_SEED=1 uv run --with-requirements requirements.txt python -m backend.tests._fixtures.seed_calibration_preview
-   ```
-
-   The seed rejects other data directories and creates an inactive printer.
-3. Point Vite at that backend on port 5174.
-4. From `frontend`, run:
-
-   ```bash
-   CALIBRATION_E2E=1 LAYERCOVE_URL=http://localhost:5174 bun run test:e2e calibration.spec.ts
-   ```
-
-Never run this workflow against a real printer installation.
+The script starts a web-only server on a temporary port, creates a disposable SQLite database and an inactive preview printer, and runs the browser workflow. It discards the temporary data on exit. Use the existing prebuilt Orca engine. A generated artifact still needs a physical test print and human inspection to establish a material limit.

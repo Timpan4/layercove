@@ -1,0 +1,310 @@
+[
+  {
+    "event_type": "print_start",
+    "event_name": "Print Started",
+    "variables": [
+      "printer",
+      "filename",
+      "estimated_time",
+      "eta",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "print_complete",
+    "event_name": "Print Completed",
+    "variables": [
+      "printer",
+      "filename",
+      "duration",
+      "filament_grams",
+      "filament_details",
+      "finish_photo_url",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "print_failed",
+    "event_name": "Print Failed",
+    "variables": [
+      "printer",
+      "filename",
+      "duration",
+      "filament_grams",
+      "filament_details",
+      "progress",
+      "reason",
+      "finish_photo_url",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "print_stopped",
+    "event_name": "Print Stopped",
+    "variables": [
+      "printer",
+      "filename",
+      "duration",
+      "filament_grams",
+      "filament_details",
+      "progress",
+      "finish_photo_url",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "print_progress",
+    "event_name": "Print Progress",
+    "variables": [
+      "printer",
+      "filename",
+      "progress",
+      "remaining_time",
+      "eta",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "print_missing_spool_assignment",
+    "event_name": "print_missing_spool_assignment",
+    "variables": [
+      "printer",
+      "missing_slots",
+      "missing_slot_details",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "printer_offline",
+    "event_name": "Printer Offline",
+    "variables": [
+      "printer",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "printer_error",
+    "event_name": "Printer Error",
+    "variables": [
+      "printer",
+      "error_type",
+      "error_detail",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "filament_low",
+    "event_name": "Filament Low",
+    "variables": [
+      "printer",
+      "slot",
+      "remaining_percent",
+      "color",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "maintenance_due",
+    "event_name": "Maintenance Due",
+    "variables": [
+      "printer",
+      "items",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "ams_humidity_high",
+    "event_name": "ams_humidity_high",
+    "variables": [
+      "printer",
+      "ams_label",
+      "humidity",
+      "threshold",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "ams_temperature_high",
+    "event_name": "ams_temperature_high",
+    "variables": [
+      "printer",
+      "ams_label",
+      "temperature",
+      "threshold",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "bed_cooled",
+    "event_name": "bed_cooled",
+    "variables": [
+      "printer",
+      "bed_temp",
+      "threshold",
+      "filename",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "test",
+    "event_name": "Test Notification",
+    "variables": [
+      "app_name",
+      "timestamp"
+    ]
+  },
+  {
+    "event_type": "queue_job_added",
+    "event_name": "Queue Job Added",
+    "variables": [
+      "job_name",
+      "target",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "queue_job_assigned",
+    "event_name": "Queue Job Assigned",
+    "variables": [
+      "job_name",
+      "printer",
+      "target_model",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "queue_job_started",
+    "event_name": "Queue Job Started",
+    "variables": [
+      "printer",
+      "job_name",
+      "estimated_time",
+      "eta",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "queue_job_waiting",
+    "event_name": "Queue Job Waiting",
+    "variables": [
+      "job_name",
+      "target_model",
+      "waiting_reason",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "queue_job_skipped",
+    "event_name": "Queue Job Skipped",
+    "variables": [
+      "printer",
+      "job_name",
+      "reason",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "queue_job_failed",
+    "event_name": "Queue Job Failed",
+    "variables": [
+      "printer",
+      "job_name",
+      "reason",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "queue_completed",
+    "event_name": "Queue Completed",
+    "variables": [
+      "completed_count",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "user_created",
+    "event_name": "Welcome Email",
+    "variables": [
+      "username",
+      "password",
+      "login_url",
+      "app_name",
+      "timestamp"
+    ]
+  },
+  {
+    "event_type": "password_reset",
+    "event_name": "Password Reset",
+    "variables": [
+      "username",
+      "password",
+      "login_url",
+      "app_name",
+      "timestamp"
+    ]
+  },
+  {
+    "event_type": "user_print_start",
+    "event_name": "User Print Started Email",
+    "variables": [
+      "username",
+      "printer",
+      "filename",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "user_print_complete",
+    "event_name": "User Print Completed Email",
+    "variables": [
+      "username",
+      "printer",
+      "filename",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "user_print_failed",
+    "event_name": "User Print Failed Email",
+    "variables": [
+      "username",
+      "printer",
+      "filename",
+      "timestamp",
+      "app_name"
+    ]
+  },
+  {
+    "event_type": "user_print_stopped",
+    "event_name": "User Print Stopped Email",
+    "variables": [
+      "username",
+      "printer",
+      "filename",
+      "timestamp",
+      "app_name"
+    ]
+  }
+]

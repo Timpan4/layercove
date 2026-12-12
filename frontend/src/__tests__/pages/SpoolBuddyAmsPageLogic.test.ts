@@ -1,40 +1,5 @@
-/**
- * Tests for SpoolBuddy AMS page logic:
- * - External slot active state (tray_now=255 bug fix)
- * - Fill level override fallback chain (inventory → AMS remain)
- *
- * These mirror inline logic from SpoolBuddyAmsPage.tsx, extracted for testability.
- */
 import { describe, it, expect } from 'vitest';
-
-/**
- * Mirrors the ext slot isExtActive calculation from SpoolBuddyAmsPage.tsx.
- * tray_now=255 means "no tray loaded" (idle) — should never mark any slot active.
- */
-function computeExtActive(
-  trayNow: number,
-  isDualNozzle: boolean,
-  extTrayId: number,
-  activeExtruder: number | undefined,
-): boolean {
-  return trayNow === 255 ? false
-    : isDualNozzle && trayNow === 254
-      ? (extTrayId === 254 && activeExtruder === 1) ||
-        (extTrayId === 255 && activeExtruder === 0)
-      : trayNow === extTrayId;
-}
-
-/**
- * Mirrors the effective fill fallback from SpoolBuddyAmsPage.tsx and AmsUnitCard.tsx.
- * Priority: inventory fill override → AMS remain (if >= 0)
- */
-function computeEffectiveFill(
-  fillOverride: number | null,
-  amsRemain: number | null | undefined,
-): number | null {
-  const amsFill = amsRemain != null && amsRemain >= 0 ? amsRemain : null;
-  return fillOverride ?? amsFill;
-}
+import { computeExtActive, computeEffectiveFill } from '../../utils/amsHelpers';
 
 describe('ext slot active state', () => {
   describe('tray_now=255 (idle) — no slot should be active', () => {
@@ -85,7 +50,7 @@ describe('ext slot active state', () => {
 
 describe('fill level override fallback', () => {
   it('uses inventory fill when available, ignoring AMS remain', () => {
-    expect(computeEffectiveFill(75, 50)).toBe(75);
+    expect(computeEffectiveFill(null, 50, 75)).toBe(75);
   });
 
   it('falls back to AMS remain when no inventory fill', () => {
@@ -101,14 +66,20 @@ describe('fill level override fallback', () => {
   });
 
   it('uses inventory fill even when AMS remain is -1', () => {
-    expect(computeEffectiveFill(80, -1)).toBe(80);
+    expect(computeEffectiveFill(null, -1, 80)).toBe(80);
   });
 
   it('uses AMS remain of 0 (empty) as valid fill', () => {
     expect(computeEffectiveFill(null, 0)).toBe(0);
   });
 
-  it('uses inventory fill of 0 over AMS remain', () => {
+  it('retains explicit Spoolman zero ahead of AMS remain', () => {
     expect(computeEffectiveFill(0, 50)).toBe(0);
+  });
+
+  it('uses positive AMS remain for an exhausted inventory estimate (#676)', () => {
+    expect(computeEffectiveFill(null, 50, 0)).toBe(50);
+    expect(computeEffectiveFill(null, -1, 0)).toBe(0);
+    expect(computeEffectiveFill(null, 50, 75)).toBe(75);
   });
 });

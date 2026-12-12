@@ -1,8 +1,9 @@
 
-import type { Printer, SpoolKProfile } from '../../api/client';
+import type { ColorCatalogEntry, Printer, SpoolKProfile } from '../../api/client';
 
 // Catalog color display type (moved from component)
 export interface CatalogDisplayColor {
+  id: number;
   name: string;
   hex: string;
   manufacturer?: string;
@@ -122,14 +123,7 @@ export interface FilamentSectionProps extends SectionProps {
 export interface ColorSectionProps extends SectionProps {
   recentColors: ColorPreset[];
   onColorUsed: (color: ColorPreset) => void;
-  catalogColors: {
-    manufacturer: string;
-    color_name: string;
-    hex_color: string;
-    material: string | null;
-    extra_colors?: string | null;
-    effect_type?: string | null;
-  }[];
+  catalogColors: ColorCatalogEntry[];
 }
 
 // Additional section props
@@ -154,9 +148,9 @@ export interface AdditionalSectionProps extends SectionProps {
 export interface PAProfileSectionProps extends SectionProps {
   printersWithCalibrations: PrinterWithCalibrations[];
   selectedProfiles: Set<string>;
-  setSelectedProfiles: React.Dispatch<React.SetStateAction<Set<string>>>;
+  setSelectedProfiles: (next: Set<string> | ((previous: Set<string>) => Set<string>)) => void;
   expandedPrinters: Set<string>;
-  setExpandedPrinters: React.Dispatch<React.SetStateAction<Set<string>>>;
+  setExpandedPrinters: (next: Set<string> | ((previous: Set<string>) => Set<string>)) => void;
 }
 
 // Fields that are prefilled by SpoolmanFilamentPicker. A manual edit to any of

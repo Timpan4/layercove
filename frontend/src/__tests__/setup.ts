@@ -5,10 +5,9 @@
 
 import '@testing-library/jest-dom';
 import { afterAll, afterEach, beforeAll, vi } from 'vitest';
-import { cleanup } from '@testing-library/react';
 import { server } from './mocks/server';
 
-// Initialize i18n for tests (suppresses react-i18next warnings)
+// Initialize translations for tests.
 import '../i18n';
 
 // Setup MSW server
@@ -20,7 +19,6 @@ beforeAll(() =>
   })
 );
 afterEach(() => {
-  cleanup();
   server.resetHandlers();
 });
 afterAll(() => server.close());

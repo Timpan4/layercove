@@ -3,10 +3,8 @@
 ## Development environment
 
 - The supported development and test environment is Linux/macOS, not native Windows.
-- From a Windows Claude Code session, run Python tests and tooling through WSL from `/mnt/d/layercove`.
-- Use the repository-declared dependencies when the environment is not already provisioned:
-  - Tests: `uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt pytest ...`
-  - Ruff: `uv run --with-requirements requirements-dev.txt ruff ...`
+- From a Windows session, run tooling through WSL from `/mnt/d/layercove`.
+- Use `./test_backend.sh` for the Rust service and `./test_frontend.sh` for the Svelte application. Run Cargo commands inside `rust/` and Bun commands inside `frontend/`.
 - Treat native-Windows-only test failures as environment evidence, not product defects. Reproduce them in WSL before changing code.
 
 ## Orca slicing integration

@@ -1,48 +1,62 @@
-import i18n from 'i18next';
-import { initReactI18next } from 'react-i18next';
+import i18n, { type BackendModule, type ResourceKey } from 'i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
-
-// Import translations directly for bundling
 import en from './locales/en';
-import de from './locales/de';
-import es from './locales/es';
-import fr from './locales/fr';
-import ja from './locales/ja';
-import it from './locales/it';
-import ko from './locales/ko';
-import ptBR from './locales/pt-BR';
-import zhCN from './locales/zh-CN';
-import zhTW from './locales/zh-TW';
-import tr from './locales/tr';
 
-const resources = {
-  en: { translation: en },
-  de: { translation: de },
-  es: { translation: es },
-  fr: { translation: fr },
-  ja: { translation: ja },
-  it: { translation: it },
-  ko: { translation: ko },
-  'pt-BR': { translation: ptBR },
-  'zh-CN': { translation: zhCN },
-  'zh-TW': { translation: zhTW },
-  tr: { translation: tr },
-};
+export const availableLanguages = [
+  { code: 'en', name: 'English', nativeName: 'English' },
+  { code: 'de', name: 'German', nativeName: 'Deutsch' },
+  { code: 'es', name: 'Spanish', nativeName: 'Español' },
+  { code: 'fr', name: 'French', nativeName: 'Français' },
+  { code: 'ja', name: 'Japanese', nativeName: '日本語' },
+  { code: 'it', name: 'Italian', nativeName: 'Italiano' },
+  { code: 'ko', name: 'Korean', nativeName: '한국어' },
+  { code: 'pt-BR', name: 'Portuguese (Brazil)', nativeName: 'Português (Brasil)' },
+  { code: 'zh-CN', name: 'Chinese (Simplified)', nativeName: '简体中文' },
+  { code: 'zh-TW', name: 'Chinese (Traditional)', nativeName: '繁體中文' },
+  { code: 'tr', name: 'Turkish', nativeName: 'Türkçe' },
+];
 
-const SUPPORTED_LNGS = ['en', 'de', 'es', 'fr', 'ja', 'it', 'ko', 'pt-BR', 'tr', 'zh-CN', 'zh-TW'];
+const SUPPORTED_LNGS = availableLanguages.map(({ code }) => code);
 const APPLIANCE_CONSUMED_KEY = 'bambuddy_appliance_locale_consumed';
+const dictionaries = import.meta.glob<ResourceKey>(['./locales/*.ts', '!./locales/en.ts'], {
+  import: 'default',
+});
 
-i18n
+// Normalize each preference before i18next looks for exact matches. Otherwise
+// the HTML default "en" wins over a higher-priority regional tag like "de-AT".
+function dictionaryCode(code: string) {
+  try {
+    const locale = new Intl.Locale(code.replaceAll('_', '-'));
+    if (locale.language === 'zh') return locale.maximize().script === 'Hant' ? 'zh-TW' : 'zh-CN';
+    if (locale.language === 'pt') return 'pt-BR';
+    return locale.language;
+  } catch {
+    return code;
+  }
+}
+
+// Let i18next load and cache dictionaries for both startup and changeLanguage.
+export const i18nReady = i18n
   .use(LanguageDetector)
-  .use(initReactI18next)
+  .use<BackendModule>({
+    type: 'backend',
+    init() {},
+    read(language, _namespace, done) {
+      const load = dictionaries[`./locales/${language}.ts`];
+      if (!load) return done(new Error(`Unknown locale ${language}`), false);
+      load().then((translation) => done(null, translation), (error) => done(error, false));
+    },
+  })
   .init({
-    resources,
+    resources: { en: { translation: en } },
+    partialBundledLanguages: true,
     fallbackLng: 'en',
     supportedLngs: SUPPORTED_LNGS,
 
     detection: {
       // Order of detection methods
       order: ['localStorage', 'navigator', 'htmlTag'],
+      convertDetectedLanguage: dictionaryCode,
       // Key to use in localStorage
       lookupLocalStorage: 'bambutrack_language',
       // Cache user language
@@ -50,13 +64,10 @@ i18n
     },
 
     interpolation: {
-      escapeValue: false, // React already escapes
+      escapeValue: false, // Svelte escapes interpolated text
     },
-
-    react: {
-      useSuspense: false,
-    },
-  });
+  })
+  .then(applyApplianceLocale);
 
 /**
  * Bambuddy Appliance hook: on the first SPA load after the firstboot wizard
@@ -78,11 +89,12 @@ function applyApplianceLocale() {
 
   fetch('/api/v1/system/appliance')
     .then((r) => (r.ok ? r.json() : null))
-    .then((data) => {
+    .then(async (data) => {
       if (!data || typeof data.locale !== 'string') return;
-      if (!SUPPORTED_LNGS.includes(data.locale)) return;
-      i18n.changeLanguage(data.locale);
-      storage.setItem(APPLIANCE_CONSUMED_KEY, '1');
+      const language = dictionaryCode(data.locale);
+      if (!SUPPORTED_LNGS.includes(language)) return;
+      await i18n.changeLanguage(language);
+      if (i18n.resolvedLanguage === language) storage.setItem(APPLIANCE_CONSUMED_KEY, '1');
     })
     .catch(() => {
       // Endpoint absent or unreachable — non-appliance install or dev environment.
@@ -90,21 +102,4 @@ function applyApplianceLocale() {
     });
 }
 
-applyApplianceLocale();
-
 export default i18n;
-
-// Helper to get available languages
-export const availableLanguages = [
-  { code: 'en', name: 'English', nativeName: 'English' },
-  { code: 'de', name: 'German', nativeName: 'Deutsch' },
-  { code: 'es', name: 'Spanish', nativeName: 'Español' },
-  { code: 'fr', name: 'French', nativeName: 'Français' },
-  { code: 'ja', name: 'Japanese', nativeName: '日本語' },
-  { code: 'it', name: 'Italian', nativeName: 'Italiano' },
-  { code: 'ko', name: 'Korean', nativeName: '한국어' },
-  { code: 'pt-BR', name: 'Portuguese (Brazil)', nativeName: 'Português (Brasil)' },
-  { code: 'zh-CN', name: 'Chinese (Simplified)', nativeName: '简体中文' },
-  { code: 'zh-TW', name: 'Chinese (Traditional)', nativeName: '繁體中文' },
-  { code: 'tr', name: 'Turkish', nativeName: 'Türkçe' },
-];

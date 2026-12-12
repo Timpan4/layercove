@@ -341,7 +341,7 @@ describe('selected combination readiness', () => {
     expect(catalogSelectionReadiness({ binding, process: classified(30, 'process', 'Other machine', 'incompatible'), filaments, filamentCount: 1 }).state).toBe('blocked');
   });
 
-  // The backend (slicer_catalog_selection.py) answers 409 unless both materials are known and agree,
+  // The API answers 409 unless both materials are known and agree,
   // so the frontend must raise the same warnings or the slice fails with no way to acknowledge it.
   it('mirrors the backend material gate: only a known, matching pair passes without a warning', () => {
     const pla = profile(20, 'PLA');

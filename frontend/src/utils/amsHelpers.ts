@@ -176,6 +176,35 @@ export function getSpoolmanFillLevel(
   ));
 }
 
+export function computeInventoryFill(
+  spool: { label_weight: number; weight_used: number | null } | null | undefined,
+): number | null {
+  if (!spool || !(spool.label_weight > 0) || spool.weight_used == null) return null;
+  return Math.round((Math.max(0, spool.label_weight - spool.weight_used) / spool.label_weight) * 100);
+}
+
+export function computeEffectiveFill(
+  spoolman: number | null | undefined,
+  remain: number | null | undefined,
+  inventory?: number | null,
+): number | null {
+  const ams = remain != null && remain >= 0 ? remain : null;
+  // A positive reading supersedes an exhausted inventory estimate (#676).
+  const estimate = inventory === 0 && ams !== null && ams > 0 ? null : inventory;
+  return spoolman ?? estimate ?? ams;
+}
+
+export function computeExtActive(
+  trayNow: number | undefined, dualNozzle: boolean, trayId: number, activeExtruder: number | undefined,
+): boolean {
+  // 255 means idle, even though it also identifies the right external spool.
+  if (trayNow === 255) return false;
+  if (dualNozzle && trayNow === 254) {
+    return (trayId === 254 && activeExtruder === 1) || (trayId === 255 && activeExtruder === 0);
+  }
+  return trayNow === trayId;
+}
+
 function toFixedHex(value: number, width: number): string {
   const safe = Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
   return safe.toString(16).toUpperCase().padStart(width, '0').slice(-width);
@@ -236,7 +265,7 @@ function slotPriority(amsId: number | undefined, trayId: number | undefined): nu
 /**
  * Two-tier sort key for the "Prefer Lowest Remaining Filament" preference (#1766).
  *
- * Mirrors backend `_prefer_lowest_sort_key` in `print_scheduler.py:1161` so the
+ * Mirrors the queue scheduler so the
  * client-side sort that PrintModal pre-computes lines up with the dispatch-time
  * sort. Inventory-bound spools sort before MQTT-only ones (tier 0 vs tier 1) so
  * the user's tracked grams beat the printer's per-cent estimate; within each
@@ -273,8 +302,7 @@ export function compareSortKeys(
  *
  * Without backup, the printer can't switch to a second spool when the picked
  * one runs out — so even with the user setting on, sorting toward the lowest
- * leaves the print at risk. Mirrors the backend gate in
- * `print_scheduler.py::_compute_ams_mapping_for_printer`. `null`/`undefined`
+ * leaves the print at risk. Matches the dispatch check. `null`/`undefined`
  * (unknown state, e.g. A1 family) preserves today's behaviour intentionally.
  */
 export function effectivePreferLowest(

@@ -4,20 +4,40 @@ SpoolBuddy is a Raspberry Pi station with a PN5180 NFC reader and a NAU7802 scal
 
 ## Install
 
-`install/install.sh` configures SPI and I2C, installs packages, and sets up the daemon as a systemd service. Its default repository is still upstream Bambuddy, so pass `--repo` explicitly:
+Use a dedicated Pi. The installer configures SPI and I2C, upgrades packages, removes unused desktop services, enables automatic kiosk login and offers to reboot. Both modes run the Python 3.10+ hardware daemon as `spoolbuddy.service`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Timpan4/layercove/main/spoolbuddy/install/install.sh -o install.sh
 chmod +x install.sh
-sudo ./install.sh --mode spoolbuddy \
-  --repo https://github.com/Timpan4/layercove.git \
-  --bambuddy-url http://<layercove-host>:8000 \
-  --api-key <api-key>
 ```
 
-`--bambuddy-url` is a retained option name; give it your LayerCove URL. Run `./install.sh --help` for all options. Use `--mode spoolbuddy` only: `--mode full` also installs a native server, which LayerCove does not support.
+The downloaded installer defaults to `https://github.com/Timpan4/layercove.git` on `main`. Use `--repo` and `--ref` to select another source. The checkout defaults to `/opt/bambuddy` for compatibility with existing devices and remote updates. Run `./install.sh --help` for all options.
 
-The sections below cover wiring and the manual steps the installer automates. Run the commands from the repository checkout root: the installer's checkout lives at `--path`, `/opt/bambuddy` by default.
+### Connect to a remote LayerCove server
+
+Create a key with read-status and inventory permissions under **Settings → API Keys** on your server. Use the retained `--bambuddy-url` option for its LayerCove URL and enter the key at the hidden prompt.
+
+```bash
+sudo ./install.sh --mode spoolbuddy --bambuddy-url http://192.168.1.100:8000
+```
+
+This mode needs no container runtime on the Pi. For unattended installs, supply `--api-key` and `--yes`. Command-line arguments may be visible to other users or recorded in shell history.
+
+### Run LayerCove on the Pi
+
+Full mode requires 64-bit Raspberry Pi OS (arm64). Back up existing data, configuration and keys before upgrading. Review [the update guide](../UPDATING.md) first, especially for older databases named `bambuddy.db` or `bambutrack.db`.
+
+```bash
+sudo ./install.sh --mode full --port 8000
+```
+
+The installer pulls `ghcr.io/timpan4/layercove:latest` with Podman. Set `--image` to an arm64 tag or digest to pin a release. The image includes the Rust service, web app and viewer. The existing `bambuddy.service` unit manages the container using host networking. After reboot, open `http://<pi-address>:8000` on your trusted LAN and configure authentication in Settings. Check readiness with `curl -fsS http://localhost:8000/ready` on the Pi.
+
+The container uses the existing `bambuddy` account's UID and GID. It mounts the checkout's `data/` at both `/data` and the original absolute path, preserving references to existing archives. It also mounts `logs/` and reads the checkout's top-level `.env` if present. Keep the same `--path` and any externally configured database and encryption keys when upgrading.
+
+The installer runs `/app/layercove-rs kiosk-bootstrap` once for a restricted local key. It saves the key in `spoolbuddy/.env` with mode `0640`. The launcher reads that file each time it starts. Reinstalling reuses the saved local key. If it is lost or revoked, rerun full mode with `--rotate-kiosk-key` to replace it. To update the server, rerun full mode with your chosen image and port, then reboot. Use `sudo journalctl -u bambuddy -u spoolbuddy -f` to inspect both services.
+
+The sections below cover wiring and manual setup. Run the commands from the repository checkout root.
 
 ## PN5180 NFC reader (SPI)
 
