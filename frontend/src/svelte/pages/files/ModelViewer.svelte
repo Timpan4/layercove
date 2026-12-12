@@ -17,10 +17,9 @@
 
   const DEFAULT_BUILD_VOLUME: BuildVolume = { x: 256, y: 256, z: 256 };
 
-  interface ModelViewerProps {
+  type ModelViewerProps = ({ url: string; file?: never } | { file: File; url?: never }) & {
     compact?: boolean;
     fallback?: import('svelte').Snippet;
-    url: string;
     fileType?: string;
     buildVolume?: BuildVolume;
     showBuildPlate?: boolean;
@@ -28,11 +27,12 @@
     selectedPlateId?: number | null;
     centerOnBed?: boolean;
     className?: string;
-  }
+  };
   let {
     compact = false,
     fallback,
     url,
+    file,
     fileType,
     buildVolume = DEFAULT_BUILD_VOLUME,
     showBuildPlate = true,
@@ -79,7 +79,8 @@
     draw?.();
   }
   $effect(() => {
-    if (!containerRef) return;
+    const target = file ?? url;
+    if (!containerRef || target == null) return;
 
     const container = containerRef;
     const width = container.clientWidth;
@@ -185,19 +186,23 @@
     stlGeometry = null;
     const controller = new AbortController();
     const { signal } = controller;
-    const normalizedType = (fileType || url.split('?')[0].split('.').pop() || '').toLowerCase();
-    const target = url;
-    async function loadModel() {
+    const name = typeof target === 'string' ? target.split('?')[0] : target.name;
+    const normalizedType = (fileType || name.split('.').pop() || '').toLowerCase();
+    async function readModel(source: File | string) {
+      if (typeof source !== 'string') return source.arrayBuffer();
+      const token = getAuthToken();
+      const response = await fetch(source, {
+        signal,
+        headers: token && !source.startsWith('blob:') ? { Authorization: 'Bearer ' + token } : {},
+      });
+      if (!response.ok) throw new Error($t('modelViewer.errors.failedToLoad'));
+      return response.arrayBuffer();
+    }
+    async function loadModel(source: File | string) {
       try {
         if (!['stl', '3mf', 'gcode.3mf'].includes(normalizedType))
           throw new Error($t('modelViewer.errors.unsupportedFormat'));
-        const token = getAuthToken();
-        const response = await fetch(target, {
-          signal,
-          headers: token && !target.startsWith('blob:') ? { Authorization: 'Bearer ' + token } : {},
-        });
-        if (!response.ok) throw new Error($t('modelViewer.errors.failedToLoad'));
-        const buffer = await response.arrayBuffer();
+        const buffer = await readModel(source);
         if (signal.aborted) return;
         if (normalizedType === 'stl') {
           const geometry = new STLLoader().parse(buffer);
@@ -217,7 +222,7 @@
         }
       }
     }
-    void loadModel();
+    void loadModel(target);
     // Handle resize (window + container)
     const handleResize = () => {
       if (!container) return;

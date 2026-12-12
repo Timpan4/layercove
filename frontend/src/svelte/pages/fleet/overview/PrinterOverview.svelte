@@ -25,7 +25,6 @@
   let searching = $state(false);
   let picker = $state(false);
   let file = $state<File | null>(null);
-  let objectUrl = $state('');
   let cameras = $state.raw<number[]>([]);
   let search = $state<HTMLInputElement>();
   let input: HTMLInputElement;
@@ -55,12 +54,6 @@
     const card = document.getElementById('overview-printer-' + props.initialSelectedPrinterId);
     card?.scrollIntoView({ block: 'nearest' });
     card?.querySelector<HTMLButtonElement>('h2 button')?.focus({ preventScroll: true });
-  });
-  $effect(() => {
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    objectUrl = url;
-    return () => URL.revokeObjectURL(url);
   });
   function clear() {
     props.onSearchChange('');
@@ -213,8 +206,8 @@
     </OverviewDialog>
   {/if}
   {#if file}
-    <OverviewDialog title={file.name} close={() => { file = null; objectUrl = ''; }} wide>
-      {#if objectUrl}<ModelViewer url={objectUrl} fileType={file.name.split('.').pop()} centerOnBed className="po-local-model" />{/if}
+    <OverviewDialog title={file.name} close={() => file = null} wide>
+      <ModelViewer {file} centerOnBed className="po-local-model" />
     </OverviewDialog>
   {/if}
 </div>
