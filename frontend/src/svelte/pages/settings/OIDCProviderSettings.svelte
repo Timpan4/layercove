@@ -58,12 +58,20 @@
     onError: (e: Error) => showToast(e.message, 'error'),
   });
 
+  let iconRevisions = $state<Record<number, number>>({});
+  function refreshAvatar(id: number) {
+    iconRevisions[id] = Date.now();
+  }
+
   const updateMutation = mutation({
     mutationFn: ({ id, data }: { id: number; data: Partial<OIDCProviderCreate> }) =>
       api.updateOIDCProvider(id, data),
-    onSuccess: () => {
+    onSuccess: (_, { id, data }) => {
       queryClient.invalidateQueries({ queryKey: ['oidc-providers-all'] });
-      editingId = null;
+      if ('name' in data) {
+        refreshAvatar(id);
+        if (editingId === id) editingId = null;
+      }
       showToast($t('settings.oidc.updated'), 'success');
     },
     onError: (e: Error) => showToast(e.message, 'error'),
@@ -83,7 +91,8 @@
   // icon_url; remove clears the cached bytes but keeps icon_url.
   const refreshIconMutation = mutation({
     mutationFn: (id: number) => api.refreshOIDCProviderIcon(id),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      refreshAvatar(id);
       queryClient.invalidateQueries({ queryKey: ['oidc-providers-all'] });
       queryClient.invalidateQueries({ queryKey: ['oidc-providers'] });
       showToast($t('settings.oidc.iconRefreshed'), 'success');
@@ -93,7 +102,8 @@
 
   const removeIconMutation = mutation({
     mutationFn: (id: number) => api.deleteOIDCProviderIcon(id),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      refreshAvatar(id);
       queryClient.invalidateQueries({ queryKey: ['oidc-providers-all'] });
       queryClient.invalidateQueries({ queryKey: ['oidc-providers'] });
       showToast($t('settings.oidc.iconRemoved'), 'success');
@@ -168,7 +178,7 @@
       <Card>
         <CardHeader>
           <div class="flex items-center gap-3">
-            <ProviderIconAvatar {provider} />
+            <ProviderIconAvatar {provider} revision={iconRevisions[provider.id]} />
             <div class="flex-1">
               <div class="flex items-center gap-2">
                 <h4 class="text-white font-medium">{provider.name}</h4>
@@ -211,6 +221,7 @@
                   <ImageOff class="w-4 h-4" />
                 </Button>{/if}
               <Toggle
+                ariaLabel={`${$t('settings.oidc.form.enabled')}: ${provider.name}`}
                 checked={provider.is_enabled}
                 onChange={() => toggleEnabled(provider)}
                 disabled={updateMutation.isPending}

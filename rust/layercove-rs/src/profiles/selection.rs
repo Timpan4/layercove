@@ -145,7 +145,7 @@ fn selected<'c>(
 /// Rejects unavailable bindings, inaccessible revisions, incompatible enforced
 /// profiles and missing acknowledgements.
 pub async fn select_profiles(app: &App, actor: &Actor, request: &Value) -> ApiResult<Value> {
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.read().await?;
     if request["catalog_binding_id"].is_null() {
         let preset = &request["printer_preset"];
         if let (Some(key), Some(source)) = (scalar(&preset["id"]), preset["source"].as_str()) {
@@ -176,7 +176,10 @@ pub async fn select_profiles(app: &App, actor: &Actor, request: &Value) -> ApiRe
     let bid = positive(&request["catalog_binding_id"])?;
     let pid = positive(&request["catalog_printer_id"])?;
     actor.printer(pid)?;
-    let c = Catalog::load(&mut tx).await?;
+    let mut c = Catalog::load(&mut tx).await?;
+    if !request["revision_ids"].is_null() {
+        c.include_history(&mut tx, &request["revision_ids"]).await?;
+    }
     tx.commit().await?;
     let b = c
         .bindings
@@ -240,18 +243,16 @@ pub async fn select_profiles(app: &App, actor: &Actor, request: &Value) -> ApiRe
             json!({"code":"historical_tombstone_acknowledgement_required","reason_codes":["profile_tombstoned"]}),
         ));
     }
-    let bound = if b["profile_id"] == printer.p["id"] {
-        printer
-    } else {
-        selected(&c, actor, &b["profile_id"], "printer", false)?
-    };
+    if b["profile_id"] != printer.p["id"] {
+        return Err(error("binding_profile_mismatch", 409));
+    }
     let mut n = c.nozzle(b);
     n["observed_at"] = json!(now());
     let mut blocked = BTreeSet::new();
     let mut warnings = BTreeSet::new();
     let mut classifications = Vec::new();
     for e in std::iter::once(process).chain(filaments.iter().copied()) {
-        let mut class = c.classify(b, e, Some(bound), &n, true);
+        let mut class = c.classify(b, e, Some(printer), &n, true);
         remove(&mut class, "reason_details");
         let reasons = names(&class["reason_codes"]).into_iter().map(str::to_owned);
         if class["selectable"] != true {

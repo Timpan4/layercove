@@ -98,6 +98,9 @@
   let subnet = $state.raw('');
   let customSubnet = $state.raw('');
   let useCustomSubnet = $state.raw(false);
+  const wantsSubnetScan = $derived(
+    useCustomSubnet || (!!subnet.trim() && (isDocker || detectedSubnets.length !== 1)),
+  );
   let scanProgress = $state.raw({
     scanned: 0,
     total: 0,
@@ -168,6 +171,7 @@
   };
   const handleAddSubmit = async (e: SubmitEvent) => {
     e.preventDefault();
+    if (destroyed || checkingSave) return;
     if (selectedNetworkSite && !networkHost) {
       networkSiteError = $t('networkSites.invalidPrinterIp');
       return;
@@ -185,6 +189,7 @@
         serial_number: form.serial_number?.trim() || undefined,
         access_code: form.access_code || undefined,
       });
+      if (destroyed) return;
       if (result.checks.some((c) => c.status === 'fail')) {
         saveWarning = result;
         return;
@@ -193,7 +198,7 @@
     } finally {
       checkingSave = false;
     }
-    onAdd(data);
+    if (!destroyed) onAdd(data);
   };
   let scanTimer: number | undefined;
   let activeScan: 'subnet' | 'discovery' | undefined;
@@ -220,7 +225,6 @@
     hasScanned = false;
     scanProgress = { scanned: 0, total: 0 };
     const scanCidr = useCustomSubnet ? customSubnet.trim() : subnet;
-    const wantsSubnetScan = isDocker || useCustomSubnet;
     if (useCustomSubnet) {
       try {
         localStorage.setItem('bambuddy.discovery.customSubnet', scanCidr);
@@ -240,26 +244,36 @@
       hasScanned = true;
       return;
     }
-    const deadline = Date.now() + 10_000;
+    // Allow for the worker's bounded pickup delay as well as the listening window.
+    const deadline = Date.now() + 45_000;
     const delay = wantsSubnetScan ? 500 : 1000;
+    let failures = 0;
     async function poll() {
       if (destroyed) return;
       let done = false;
       try {
-        if (wantsSubnetScan) {
-          const status = await discoveryApi.getScanStatus();
-          if (destroyed) return;
-          scanProgress = { scanned: status.scanned, total: status.total };
-          done = !status.running;
-          if (done) activeScan = undefined;
-        } else if (Date.now() >= deadline) {
-          done = true;
-          await stopScan();
+        const status = wantsSubnetScan
+          ? await discoveryApi.getScanStatus()
+          : await discoveryApi.getStatus();
+        if (destroyed) return;
+        if ('scanned' in status && 'total' in status) {
+          scanProgress = { scanned: Number(status.scanned), total: Number(status.total) };
         }
-        if (!destroyed) discovered = await discoveryApi.getDiscoveredPrinters();
+        done = !status.running;
+        if (done) activeScan = undefined;
+        if (status.error) throw new Error(status.error);
+        if (!done && Date.now() >= deadline) {
+          done = true;
+          throw new Error($t('printers.discovery.failedToStart'));
+        }
+        discovered = await discoveryApi.getDiscoveredPrinters();
+        failures = 0;
       } catch (error) {
-        if (done)
+        if (done || ++failures >= 3) {
+          done = true;
           discoveryError = error instanceof Error ? error.message : $t('printers.discovery.failedToStart');
+          await stopScan()?.catch(() => {});
+        }
       }
       if (destroyed) return;
       if (done) {
@@ -287,7 +301,7 @@
     void [onClose];
     return untrack(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
+        if (e.key === 'Escape' && !showDiagnostic) onClose();
       };
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
@@ -362,7 +376,7 @@
           >
             {#if discovering}
               <Loader2 class="w-4 h-4 animate-spin" />
-              {(isDocker || useCustomSubnet) && scanProgress.total > 0
+              {wantsSubnetScan && scanProgress.total > 0
                 ? $t('printers.discovery.scanProgress', {
                     scanned: scanProgress.scanned,
                     total: scanProgress.total,
@@ -370,7 +384,7 @@
                 : $t('printers.discovery.scanning')}
             {:else}
               <Search class="w-4 h-4" />
-              {isDocker || useCustomSubnet
+              {wantsSubnetScan
                 ? $t('printers.discovery.scanSubnet')
                 : $t('printers.discovery.discoverNetwork')}
             {/if}
@@ -404,15 +418,15 @@
             </div>{/if}
 
           {#if discovering}<p class="mt-2 text-sm text-bambu-gray text-center">
-              {isDocker || useCustomSubnet
+              {wantsSubnetScan
                 ? $t('printers.discovery.scanningSubnet')
                 : $t('printers.discovery.scanningNetwork')}
             </p>{/if}
 
-          {#if hasScanned && !discovering && discovered.length === 0}<p
+          {#if hasScanned && !discovering && !discoveryError && discovered.length === 0}<p
               class="mt-2 text-sm text-bambu-gray text-center"
             >
-              {isDocker || useCustomSubnet
+              {wantsSubnetScan
                 ? $t('printers.discovery.noPrintersFoundSubnet')
                 : $t('printers.discovery.noPrintersFoundNetwork')}
             </p>{/if}

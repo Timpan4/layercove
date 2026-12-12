@@ -12,7 +12,8 @@ const backendUrl = process.env.BACKEND_URL || `http://localhost:${backendPort}`
 // The local API compares the browser's Origin with the forwarded Host on
 // writes. Preserve both, including the dev server's port. A remote virtual
 // host still needs its own Host header for routing.
-const changeOrigin = !['localhost', '127.0.0.1', '[::1]'].includes(new URL(backendUrl).hostname)
+const remote = new URL(backendUrl)
+const changeOrigin = !['localhost', '127.0.0.1', '[::1]'].includes(remote.hostname)
 
 // Absolute path to the gcode_viewer directory at the repo root
 const gcodeViewerDir = path.resolve(__dirname, '../gcode_viewer')
@@ -56,19 +57,37 @@ export function resolveGcodeViewerPath(url: string, dir: string): string | null 
 function serveGcodeViewer() {
   function configure(server: { middlewares: Connect.Server }) {
     server.middlewares.use((req, res, next) => {
+      // Check the browser-facing authority before translating a same-origin
+      // request for a remote virtual host. Never bless a foreign Origin.
+      if (changeOrigin && req.headers.origin && /^\/api(?:\/|\?|$)/.test(req.url ?? '')) {
+        const protocol = 'encrypted' in req.socket && req.socket.encrypted ? 'https' : 'http'
+        if (req.headers.origin !== `${protocol}://${req.headers.host}`) {
+          res.writeHead(403).end()
+          return
+        }
+        req.headers.origin = remote.origin
+      }
+      if (req.url && /^\/docs\/?(?:\?|$)/.test(req.url)) {
+        req.url = req.url.replace(/^\/docs\/?/, '/docs.html')
+        return next()
+      }
       if (!req.url?.startsWith('/gcode-viewer/')) return next()
       const absPath = resolveGcodeViewerPath(req.url, gcodeViewerDir)
       if (!absPath) return next()
 
-      const file = fs.statSync(absPath, { throwIfNoEntry: false })?.isFile()
-        ? absPath : path.join(gcodeViewerDir, 'index.html')
+      let file = path.join(gcodeViewerDir, 'index.html')
+      try {
+        if (!absPath.includes('\0') && fs.statSync(absPath, { throwIfNoEntry: false })?.isFile()) file = absPath
+      } catch {
+        // A malformed or unavailable viewer path falls back to the entry page.
+      }
       if (!fs.existsSync(file)) return next()
       res.setHeader('Content-Type', MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream')
       fs.createReadStream(file).on('error', next).pipe(res)
     })
   }
   return {
-    name: 'serve-gcode-viewer',
+    name: 'serve-standalone-pages',
     configureServer: configure,
     configurePreviewServer: configure,
   }

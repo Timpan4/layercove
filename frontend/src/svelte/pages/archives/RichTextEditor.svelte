@@ -33,6 +33,7 @@
   } = $props();
 
   let editor = $state.raw<Editor>();
+  let empty = $state(false);
   let active = $state<string[]>([]);
 
   function edit(element: HTMLDivElement) {
@@ -75,16 +76,18 @@
       ],
       content: DOMPurify.sanitize(content),
       onUpdate: ({ editor }) => {
+        empty = editor.isEmpty;
         onChange(editor.getHTML());
       },
       editorProps: {
         attributes: {
           class: 'prose prose-invert prose-sm max-w-none focus:outline-none min-h-[120px] px-3 py-2',
-          placeholder: placeholder || '',
+          'aria-label': placeholder || '',
         },
       },
     });
     editor = instance;
+    empty = instance.isEmpty;
     return { destroy: () => instance.destroy() };
   }
 
@@ -197,5 +200,10 @@
       {/if}
     </div>
   {/if}
-  <div use:edit></div>
+  <div class="relative">
+    <div use:edit></div>
+    {#if empty && placeholder}
+      <span class="absolute top-2 left-3 text-sm text-bambu-gray pointer-events-none" aria-hidden="true">{placeholder}</span>
+    {/if}
+  </div>
 </div>

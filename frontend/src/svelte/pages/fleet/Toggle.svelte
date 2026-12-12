@@ -3,7 +3,7 @@
     checked: boolean;
     onChange: (checked: boolean) => void;
     disabled?: boolean;
-    ariaLabel?: string;
+    ariaLabel: string;
   }
   let { checked, onChange, disabled, ariaLabel }: ToggleProps = $props();
   const handleClick = (e: MouseEvent) => {

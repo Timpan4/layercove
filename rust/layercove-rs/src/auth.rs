@@ -28,10 +28,14 @@ mod permissions;
 mod sessions;
 mod tokens;
 
+pub(crate) use accounts::{queue_calibration_cleanup, retry_calibration_cleanup};
 pub use credentials::{hash_password, verify_password};
 pub use keys::bootstrap_kiosk;
+pub(crate) use keys::is_kiosk;
 pub use mail::send_email;
 pub use permissions::seed;
+pub(crate) use sessions::fingerprint as key_fingerprint;
+pub(crate) use sessions::{https, set_cookie};
 pub use sessions::{login_response, oidc_login_response, verified_login_response};
 pub use tokens::{camera_stream_token, consume_slicer_download, slicer_download_token};
 
@@ -226,7 +230,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .then_some(token.trim())
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -286,10 +290,6 @@ pub async fn authenticate(
     if public(method, parts) {
         return Ok(anonymous(active));
     }
-    if !active && !webhook && parts != ["auth", "me"] && parts != ["users", "me", "change-password"]
-    {
-        return Ok(anonymous(false));
-    }
     if let Some(raw) = raw_key {
         if matches!(
             parts,
@@ -303,6 +303,10 @@ pub async fn authenticate(
         }
         let actor = keys::authenticate(app, raw).await?;
         return check_printer(actor, parts);
+    }
+    if !active && !webhook && parts != ["auth", "me"] && parts != ["users", "me", "change-password"]
+    {
+        return Ok(anonymous(false));
     }
     if webhook {
         return Err(ApiError::unauthorized("API key required"));

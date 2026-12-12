@@ -146,7 +146,7 @@ fn stage(
     let mut summary = if raw {
         project::Summary::default()
     } else {
-        project::inspect(
+        project::inspect_output(
             output.file.reopen()?,
             request["plate"].as_u64().unwrap_or(1),
         )
@@ -366,12 +366,6 @@ pub(super) async fn persist(
         jobs::authority(app, job).await?;
     }
     let mut tx = app.db.begin().await?;
-    let current = tx.get("slice_jobs", key).await?;
-    if current["status"] != "running"
-        || current["request_fingerprint"] != job["request_fingerprint"]
-    {
-        return Err(ApiError::conflict("Slice job no longer running"));
-    }
     let run = pipelines::linked(&mut tx, job).await?;
     if pipeline && run.is_none() {
         return Err(ApiError::conflict("Pipeline run disappeared"));
@@ -388,8 +382,18 @@ pub(super) async fn persist(
     let artifact = id(&tx.insert(table, row).await?)?;
     result[format!("{kind}_id")] = json!(artifact);
     let expires = jobs::expiry(&mut tx, key).await?;
-    tx.update("slice_jobs",key,json!({"status":"completed","result":result,"result_artifact_kind":kind,"result_artifact_id":artifact,
-        "progress":{"stage":"Completed","total_percent":100},"completed_at":now(),"expires_at":expires})).await?;
+    // A competing cancellation must also roll back the staged artifact.
+    let running = json!({
+        "id":key, "status":"running", "request_fingerprint":job["request_fingerprint"]
+    });
+    let completed = json!({
+        "status":"completed", "result":result, "result_artifact_kind":kind,
+        "result_artifact_id":artifact, "progress":{"stage":"Completed","total_percent":100},
+        "completed_at":now(), "expires_at":expires
+    });
+    if tx.update_where("slice_jobs", running, completed).await? != 1 {
+        return Err(ApiError::conflict("Slice job no longer running"));
+    }
     if let Some(run) = &run {
         pipelines::dispatch(&mut tx, id(run)?, artifact).await?;
     }

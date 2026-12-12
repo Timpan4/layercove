@@ -191,6 +191,7 @@ pub(super) async fn invalidate_challenges(tx: &mut Tx, username: &str) -> ApiRes
         "oidc_exchange",
         "websocket",
         "email_otp_setup",
+        "totp_setup",
     ] {
         tx.delete_where(
             "auth_ephemeral_tokens",
@@ -199,4 +200,36 @@ pub(super) async fn invalidate_challenges(tx: &mut Tx, username: &str) -> ApiRes
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn setup_waiting_for_a_hash_worker_does_not_block_writes() {
+    use tokio::time::{Duration, timeout};
+    let server = crate::testing::Server::start().await;
+    let workers = HASH_WORKERS.acquire_many(8).await.unwrap();
+    let request = server
+        .client
+        .post(server.url("/api/v1/auth/setup"))
+        .json(&json!({
+            "auth_enabled":true,"admin_username":"Owner","admin_password":"Demo-123a"
+        }));
+    let response = tokio::spawn(request.send());
+    timeout(Duration::from_secs(5), async {
+        while HASH_ADMISSION.available_permits() == 64 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    timeout(
+        Duration::from_secs(2),
+        server.app.db.set_setting("auth_enabled", "true"),
+    )
+    .await
+    .expect("unrelated writer blocked during password hashing")
+    .unwrap();
+    drop(workers);
+    assert_eq!(response.await.unwrap().unwrap().status(), 403);
+    assert!(server.app.db.list("users").await.unwrap().is_empty());
 }

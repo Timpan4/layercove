@@ -15,8 +15,11 @@
 <input
   type="text"
   {value}
-  oninput={(e) => onChange(e.currentTarget.value.toUpperCase().replace(/\s/g, ''))}
-  maxlength={maxLength}
+  oninput={(e) => {
+    const field = e.currentTarget;
+    field.value = field.value.toUpperCase().replace(/\s/g, '').slice(0, maxLength);
+    onChange(field.value);
+  }}
   class="w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors font-mono tracking-widest text-center"
   {placeholder}
   autocomplete="one-time-code"

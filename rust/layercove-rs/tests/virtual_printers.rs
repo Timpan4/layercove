@@ -119,8 +119,18 @@ async fn settings_reader_can_inspect_but_cannot_change_listeners() {
 
 #[tokio::test]
 async fn shared_config_aliases_redaction_and_validation() {
-    let s = Server::start().await;
-    let other = Server::with_app(s.app.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let database = format!("sqlite://{}", dir.path().join("shared.db").display());
+    let open = async || {
+        Server::with_app(
+            layercove_rs::App::open(dir.path(), &database)
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let s = open().await;
+    let other = open().await;
     let create = |body: Value| s.client.post(url(&s)).json(&body);
     for input in [
         json!({"mode":"send"}),

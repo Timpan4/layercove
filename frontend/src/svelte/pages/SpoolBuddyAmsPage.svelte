@@ -208,11 +208,11 @@
   // Build Spoolman fill-level override map for regular AMS cards
   const spoolmanFillOverrides = $derived.by(() => {
     const map: Record<string, number> = {};
-    if (!linkedSpools || !printerSerial) return map;
+    if (!spoolmanEnabled) return map;
     for (const unit of regularAms) {
-      for (let i = 0; i < (unit.tray?.length ?? 0); i++) {
-        const tray = unit.tray![i];
-        const fill = getSpoolmanFillForSlot(unit.id, i, isTrayEmpty(tray) ? null : tray);
+      for (let i = 0; i < 4; i++) {
+        const tray = unit.tray?.find((slot) => slot.id === i);
+        const fill = getSpoolmanFillForSlot(unit.id, i, tray && !isTrayEmpty(tray) ? tray : null);
         if (fill !== null) map[`${unit.id}-${i}`] = fill;
       }
     }
@@ -221,17 +221,16 @@
   // Cache tray_now to prevent flickering when undefined values come in
   // Valid tray IDs: 0-253 for AMS, 254 for external spool
   // tray_now=255 means "no tray loaded" (Bambu protocol sentinel) — never active
-  let cachedTrayNow = $state.raw<number | undefined>(undefined);
+  const traysByPrinter = new Map<number, number>();
   const currentTrayNow = $derived(status?.tray_now);
   $effect.pre(() => {
-    if (currentTrayNow !== undefined && currentTrayNow !== 255) {
-      cachedTrayNow = currentTrayNow;
-    } else if (currentTrayNow === 255) {
-      cachedTrayNow = undefined;
-    }
+    if (selectedPrinterId === null || currentTrayNow === undefined) return;
+    if (currentTrayNow === 255) traysByPrinter.delete(selectedPrinterId);
+    else traysByPrinter.set(selectedPrinterId, currentTrayNow);
   });
   const effectiveTrayNow = $derived(
-    currentTrayNow !== undefined && currentTrayNow !== 255 ? currentTrayNow : cachedTrayNow,
+    selectedPrinterId === null || currentTrayNow === 255 ? undefined
+      : currentTrayNow ?? traysByPrinter.get(selectedPrinterId),
   );
   const isDualNozzle = $derived(printer?.nozzle_count === 2 || status?.temperatures?.nozzle_2 !== undefined);
   const vtTrays = $derived.by(() =>
@@ -248,16 +247,16 @@
       : undefined,
   );
   // Cache ams_extruder_map to prevent L/R indicators bouncing on updates
-  let cachedAmsExtruderMap: Record<string, number> = {};
-  $effect(() => {
-    if (status?.ams_extruder_map && Object.keys(status.ams_extruder_map).length > 0) {
-      cachedAmsExtruderMap = status.ams_extruder_map;
+  const extrudersByPrinter = new Map<number, Record<string, number>>();
+  const liveMap = $derived(status?.ams_extruder_map);
+  $effect.pre(() => {
+    if (selectedPrinterId !== null && liveMap && Object.keys(liveMap).length) {
+      extrudersByPrinter.set(selectedPrinterId, liveMap);
     }
   });
   const amsExtruderMap = $derived(
-    status?.ams_extruder_map && Object.keys(status.ams_extruder_map).length > 0
-      ? status.ams_extruder_map
-      : cachedAmsExtruderMap,
+    liveMap && Object.keys(liveMap).length ? liveMap :
+      (selectedPrinterId !== null ? extrudersByPrinter.get(selectedPrinterId) : undefined) ?? {},
   );
   const getNozzleSide = (amsId: number): 'L' | 'R' | null => {
     if (!isDualNozzle) return null;
@@ -309,6 +308,13 @@
     amsId: number;
     trayId: number;
   } | null>(null);
+  $effect.pre(() => {
+    void selectedPrinterId;
+    slotActionPicker = null;
+    configureSlotModal = null;
+    assignSpoolModal = null;
+    linkSpoolModal = null;
+  });
   const getAssignment = (amsId: number, trayId: number): SpoolAssignment | undefined => {
     return assignments?.find((a) => a.ams_id === Number(amsId) && a.tray_id === Number(trayId));
   };
@@ -495,7 +501,7 @@
         if (tray.remain !== null && tray.remain >= 0 && tray.remain < 15 && tray.tray_type) {
           const isExternal = unit.id === 254 || unit.id === 255;
           const isHt = !isExternal && unit.id >= 128;
-          const slot = formatSlotLabel(unit.id, i, isHt, isExternal);
+          const slot = formatSlotLabel(unit.id, tray.id, isHt, isExternal);
           setAlert({
             type: 'warning',
             message: `Low Filament: ${tray.tray_type} (${slot}) - ${tray.remain}% remaining`,
@@ -764,7 +770,7 @@
               </div>
             </div>{/if}
 
-          {#if spoolmanEnabled && linked && !spoolmanAssignedSpool}<div
+          {#if spoolmanEnabled && linked && !spoolmanAssign}<div
               class="p-2.5 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary mb-3"
             >
               <p class="text-xs text-bambu-gray mb-1">{t('spoolman.linkedSpool', 'Linked spool')}</p>
@@ -830,7 +836,7 @@
                 </div>
               </button>{/if}{/if}
 
-          {#if spoolmanEnabled}{#if linked?.id}<button
+          {#if spoolmanEnabled}{#if !spoolmanAssign && linked?.id}<button
                 onclick={() => unlinkSpoolMutation.mutate(linked.id)}
                 disabled={unlinkSpoolMutation.isPending}
                 class="w-full flex items-center gap-3 p-3 rounded-lg bg-bambu-dark border border-bambu-dark-tertiary hover:border-amber-500 transition-colors text-left active:opacity-50"
@@ -842,8 +848,8 @@
                     {t('spoolbuddy.ams.unlinkDesc', 'Remove Spoolman link from this slot')}
                   </p>
                 </div>
-              </button>{:else if spoolmanAssignedSpool}<button
-                onclick={() => unassignSpoolmanSlotMutation.mutate(spoolmanAssignedSpool.id)}
+              </button>{:else if spoolmanAssign}<button
+                onclick={() => unassignSpoolmanSlotMutation.mutate(spoolmanAssign.spoolman_spool_id)}
                 disabled={unassignSpoolmanSlotMutation.isPending}
                 class="w-full flex items-center gap-3 p-3 rounded-lg bg-bambu-dark border border-bambu-dark-tertiary hover:border-amber-500 transition-colors text-left active:opacity-50"
               >

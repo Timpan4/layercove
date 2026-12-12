@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { History, CheckCircle, XCircle, Loader2, Trash2, RefreshCw } from '@lucide/svelte';
   import { api } from '../../../api/client';
   import { parseUTCDate, formatTimeOnly, formatDateTime, type TimeFormat } from '../../../utils/date';
@@ -40,13 +41,18 @@
         success: showFailedOnly ? false : undefined,
       }),
   }));
-  const { data: logs, isLoading, refetch, isRefetching } = $derived(logsRequest.current);
+  const { data: logs, isLoading, refetch } = $derived(logsRequest.current);
 
   const statsRequest = createQuery(() => ({
     queryKey: ['notification-log-stats', days],
     queryFn: () => api.getNotificationLogStats(days),
   }));
   const { data: stats } = $derived(statsRequest.current);
+  const isRefetching = $derived(logsRequest.current.isFetching || statsRequest.current.isFetching);
+  function refresh() {
+    void refetch();
+    void statsRequest.current.refetch();
+  }
 
   const clearMutation = mutation({
     mutationFn: () => api.clearNotificationLogs(30),
@@ -75,10 +81,7 @@
   };
 </script>
 
-<div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-  <div
-    class="bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col"
-  >
+{#if !showClearConfirm}\n<Modal label={$t('notifications.notificationLog')} close={onClose} class="max-w-3xl flex flex-col">
     <!-- Header -->
     <div class="p-4 border-b border-bambu-dark-tertiary flex items-center justify-between">
       <div class="flex items-center gap-3">
@@ -139,7 +142,7 @@
 
       <div class="flex-1"></div>
 
-      <Button size="sm" variant="secondary" onclick={() => refetch()} disabled={isRefetching}>
+      <Button size="sm" variant="secondary" onclick={refresh} disabled={isRefetching}>
         {#if isRefetching}<Loader2 class="w-4 h-4 animate-spin" />{:else}<RefreshCw class="w-4 h-4" />{/if}
         {$t('notifications.refresh')}
       </Button>
@@ -160,7 +163,12 @@
 
     <!-- Log List -->
     <div class="flex-1 overflow-y-auto p-4">
-      {#if isLoading}<div class="flex justify-center py-12">
+      {#if logsRequest.current.isError && !logsRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {logsRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => logsRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading}<div class="flex justify-center py-12">
           <Loader2 class="w-6 h-6 text-bambu-green animate-spin" />
         </div>{:else}{#if logs && logs.length > 0}<div class="space-y-2">
             {#each logs as log (log.id)}
@@ -181,8 +189,8 @@
             </p>
           </div>{/if}{/if}
     </div>
-  </div>
-  {#if showClearConfirm}<ConfirmModal
+</Modal>
+{:else}<ConfirmModal
       title={$t('settings.clearNotificationLogs')}
       message={$t('settings.clearLogsMessage')}
       confirmText={$t('settings.clearLogs')}
@@ -191,4 +199,3 @@
       onConfirm={() => clearMutation.mutate()}
       onCancel={() => (showClearConfirm = false)}
     />{/if}
-</div>

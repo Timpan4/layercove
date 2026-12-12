@@ -181,6 +181,36 @@ fn dedicated(app: &App, dir: &std::path::Path) -> bool {
     }
 }
 
+// Reacquire the writer lock after commit. A failed delete must leave all
+// files intact, and no writer may add references between checking and rename.
+async fn cleanup(app: &App, dir: &std::path::Path) -> ApiResult<()> {
+    let mut tx = app.db.begin().await?;
+    if !dedicated(app, dir) {
+        return Ok(());
+    }
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(absent)?;
+    for path in tx.archive_artifact_paths(name).await? {
+        let path = std::path::Path::new(&path);
+        let relative = path
+            .strip_prefix(&app.data_dir)
+            .or_else(|_| path.strip_prefix("/app/data"))
+            .unwrap_or(path);
+        if app.data_dir.join(relative).starts_with(dir) {
+            return Ok(());
+        }
+    }
+    // Move the tree atomically while the lock is held. Deleting its old
+    // pathname asynchronously could race a writer reusing that directory.
+    let trash = tempfile::tempdir_in(dir.parent().ok_or_else(absent)?)?;
+    std::fs::rename(dir, trash.path().join("removed"))?;
+    drop(tx);
+    fs::remove_dir_all(trash.keep()).await?;
+    Ok(())
+}
+
 // Selection is advisory. Recheck both the timestamps and the live queue
 // inside the same serialized write as the row and history changes.
 async fn remove(
@@ -236,14 +266,10 @@ async fn remove(
         tx.update(ARCHIVES, i, json!({"deleted_at":now()})).await?;
     }
     tx.commit().await?;
-    // Never recursively delete a shared printer directory or a legacy path
-    // outside the per-print layout, even for an inconsistent imported row.
     if let Some(dir) = dir
-        && dedicated(app, &dir)
-        && let Err(e) = fs::remove_dir_all(&dir).await
-        && e.kind() != std::io::ErrorKind::NotFound
+        && let Err(e) = cleanup(app, &dir).await
     {
-        tracing::warn!(archive_id=i,error=%e,"Archive directory cleanup failed");
+        tracing::warn!(archive_id=i,error=?e,"Archive directory cleanup failed");
     }
     Ok(true)
 }

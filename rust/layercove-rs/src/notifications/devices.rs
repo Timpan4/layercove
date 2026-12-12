@@ -1,6 +1,6 @@
 use super::*;
 use reqwest::{
-    Client, Method, RequestBuilder,
+    Method, RequestBuilder,
     header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
 };
 use std::{collections::HashMap, net::Ipv4Addr};
@@ -18,7 +18,7 @@ pub(super) fn url(raw: &str) -> ApiResult<Url> {
     Ok(parsed)
 }
 
-pub(super) async fn client(raw: &str) -> ApiResult<Client> {
+pub(super) async fn client(raw: &str) -> ApiResult<crate::network::Client> {
     crate::network::client(&url(raw)?).await
 }
 
@@ -97,7 +97,7 @@ async fn rest_request(
         _ => return Err(ApiError::invalid("Invalid REST method")),
     };
     let mut h = headers(custom)?;
-    let mut req = client(raw).await?.request(method, raw);
+    let mut req = client(raw).await?.request(method, raw)?;
     if let Some(body) = body {
         if !h.contains_key(CONTENT_TYPE) && serde_json::from_str::<Value>(body).is_ok() {
             h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -187,6 +187,7 @@ async fn rest_status(p: &Value) -> ApiResult<Value> {
         state = state_from(extract(&status, path), on);
         data.insert(shared, status);
     }
+    let mut reachable = !data.is_empty();
     let mut energy = json!({});
     for (name, k) in [("power", "power"), ("energy", "today")] {
         let url_key = format!("rest_{name}_url");
@@ -199,13 +200,15 @@ async fn rest_status(p: &Value) -> ApiResult<Value> {
             continue;
         }
         if !data.contains_key(raw) {
-            data.insert(raw, rest_data(raw, h).await.unwrap_or_default());
+            let sample = rest_data(raw, h).await;
+            reachable |= sample.is_ok();
+            data.insert(raw, sample.unwrap_or_default());
         }
         if let Some(value) = number(extract(&data[raw], path.as_str().unwrap_or_default())) {
             energy[k] = json!(value * p[format!("rest_{name}_multiplier")].as_f64().unwrap_or(1.0));
         }
     }
-    Ok(reading(state, true, Value::Null, energy))
+    Ok(reading(state, reachable, Value::Null, energy))
 }
 
 pub(super) async fn tasmota(p: &Value, command: &str) -> ApiResult<Value> {
@@ -213,7 +216,7 @@ pub(super) async fn tasmota(p: &Value, command: &str) -> ApiResult<Value> {
         .parse::<Ipv4Addr>()
         .map_err(|_| ApiError::invalid("Invalid ip_address"))?;
     let raw = format!("http://{ip}/cm");
-    let mut req = client(&raw).await?.get(&raw).query(&[("cmnd", command)]);
+    let mut req = client(&raw).await?.get(&raw)?.query(&[("cmnd", command)]);
     let user = string(p, "username");
     let pass = string(p, "password");
     if !user.is_empty() && !pass.is_empty() {
@@ -255,12 +258,13 @@ pub(super) async fn ha_settings(app: &App) -> ApiResult<(String, String)> {
 async fn ha_status(app: &App, p: &Value) -> ApiResult<Value> {
     let (base, token) = ha_settings(app).await?;
     let client = client(&base).await?;
-    let fetch = |id: &str| {
+    let fetch = async |id: &str| {
         json_response(
             client
-                .get(format!("{base}/api/states/{id}"))
+                .get(format!("{base}/api/states/{id}"))?
                 .bearer_auth(&token),
         )
+        .await
     };
     let data = fetch(string(p, "ha_entity_id")).await?;
     let attrs = &data["attributes"];
@@ -328,7 +332,7 @@ pub(super) async fn switch(app: &App, p: &Value, action: &str) -> ApiResult<Opti
             };
             let req = client(&base)
                 .await?
-                .post(format!("{base}/api/services/{domain}/{method}"))
+                .post(format!("{base}/api/services/{domain}/{method}"))?
                 .bearer_auth(token)
                 .json(&json!({"entity_id":entity}));
             checked(req).await?;
@@ -380,37 +384,53 @@ pub(super) async fn test_rest(
     Json(input): Json<Value>,
 ) -> Response {
     actor.require("smart_plugs:control")?;
-    let raw = required(&input, "url")?;
-    let result = async {
-        checked(
-            rest_request(
-                raw,
-                nonempty(&input, "method", "GET"),
-                string(&input, "headers"),
-                None,
-            )
-            .await?,
-        )
-        .await
+    let raw = required(&input, "status_url")?;
+    if input.get("method").is_some_and(|method| method != "GET") {
+        return Err(ApiError::invalid("Status checks require GET"));
     }
-    .await;
+    let endpoint = |address: &str| -> ApiResult<Url> {
+        let mut target = url(address)?;
+        target.set_fragment(None);
+        Ok(target)
+    };
+    let status = endpoint(raw)?;
+    for action in ["on_url", "off_url"] {
+        let control = string(&input, action).trim();
+        if !control.is_empty() && endpoint(control)? == status {
+            return Err(ApiError::invalid("Use a separate read-only status URL"));
+        }
+    }
+    let result =
+        async { checked(rest_request(raw, "GET", string(&input, "headers"), None).await?).await }
+            .await;
     Ok(Json(
         json!({"success":result.is_ok(),"error":result.err().map(|e|if e.status==422{"Invalid URL or request".to_owned()}else{format!("HTTP {}",e.status.as_u16())})}),
     ))
 }
 
 pub(super) async fn test_ha(
+    Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
     Json(input): Json<Value>,
 ) -> Response {
     actor.require("smart_plugs:control")?;
     let base = required(&input, "url")?.trim_end_matches('/');
-    let token = required(&input, "token")?;
+    let token = if let Some(value) = input["token"].as_str().filter(|v| !v.is_empty()) {
+        value.to_owned()
+    } else {
+        let (saved, token) = ha_settings(&app).await?;
+        if saved != base {
+            return Err(ApiError::invalid(
+                "Supply a new token when testing a different server",
+            ));
+        }
+        token
+    };
     let result = async {
         json_response(
             client(base)
                 .await?
-                .get(format!("{base}/api/"))
+                .get(format!("{base}/api/"))?
                 .bearer_auth(token),
         )
         .await
@@ -454,7 +474,7 @@ async fn ha_entities(app: &App, search: Option<&str>, sensors: bool) -> Response
         json_response(
             client(&base)
                 .await?
-                .get(format!("{base}/api/states"))
+                .get(format!("{base}/api/states"))?
                 .bearer_auth(token),
         )
         .await

@@ -16,17 +16,18 @@ fn member(zip: &mut ZipArchive<std::fs::File>, name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn parse(file: std::fs::File, plate: Option<u64>) -> Option<Value> {
+fn parse(file: std::fs::File, plate: u64) -> Option<Value> {
     let mut zip = ZipArchive::new(file).ok()?;
     let xml = member(&mut zip, "Metadata/slice_info.config")?;
     let mut reader = Reader::from_reader(xml.as_slice());
+    reader.config_mut().expand_empty_elements = true;
     let mut selected = false;
     let mut index = 1;
     let mut objects = vec![];
     loop {
         match reader.read_event().ok()? {
-            Event::Eof => break,
-            Event::Start(e) | Event::Empty(e) => {
+            Event::Eof => return None,
+            Event::Start(e) => {
                 let attr = |field: &str| {
                     e.try_get_attribute(field)
                         .ok()
@@ -37,32 +38,28 @@ fn parse(file: std::fs::File, plate: Option<u64>) -> Option<Value> {
                 };
                 match e.name().as_ref() {
                     "plate" => {
-                        index = attr("plate_idx")
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(index);
+                        if let Some(value) = attr("plate_idx") {
+                            index = value.parse().ok()?;
+                        }
                         selected = true;
                     }
                     "metadata" if selected && attr("key").as_deref() == Some("index") => {
-                        index = attr("value").and_then(|v| v.parse().ok()).unwrap_or(index);
+                        index = attr("value")?.parse().ok()?;
                     }
                     "object"
                         if selected
                             && !attr("skipped").is_some_and(|s| s.eq_ignore_ascii_case("true")) =>
                     {
-                        if let (Some(id), Some(name)) = (
-                            attr("identify_id").and_then(|s| s.parse::<u32>().ok()),
-                            attr("name"),
-                        ) {
-                            objects.push(
-                                json!({"id":id,"name":name,"x":null,"y":null,"skipped":false}),
-                            );
-                        }
+                        let id = attr("identify_id")?.parse::<u32>().ok()?;
+                        let name = attr("name")?;
+                        objects
+                            .push(json!({"id":id,"name":name,"x":null,"y":null,"skipped":false}));
                     }
                     _ => {}
                 }
             }
             Event::End(e) if e.name().as_ref() == "plate" => {
-                if plate.is_none_or(|n| n == index) {
+                if selected && plate == index {
                     break;
                 }
                 selected = false;
@@ -71,9 +68,6 @@ fn parse(file: std::fs::File, plate: Option<u64>) -> Option<Value> {
             }
             _ => {}
         }
-    }
-    if objects.is_empty() {
-        return None;
     }
     let metadata = member(&mut zip, &format!("Metadata/plate_{index}.json"))
         .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
@@ -114,35 +108,54 @@ pub(super) async fn load(app: &App, d: &Device, status: &Value, port: u16) -> Ap
     if !running || subtask.is_empty() {
         return Ok(empty);
     }
-    let name = ftp::filename(subtask)?;
-    let mut candidates = vec![];
-    for stem in [name.to_string(), name.replace(' ', "_")] {
-        if stem.ends_with(".3mf") {
-            candidates.push(stem);
-        } else {
-            candidates.extend([format!("{stem}.gcode.3mf"), format!("{stem}.3mf")]);
+    let Some(plate) = status["current_plate_id"].as_u64().filter(|n| *n > 0) else {
+        return Ok(empty);
+    };
+    let correlation = text(&status["provider_correlation_id"]);
+    let candidates = if let Some(remote) = dispatch::remote_name(correlation)
+        && dispatch::job_id(correlation).as_deref() == status["provider_job_id"].as_str()
+    {
+        vec![remote]
+    } else {
+        let name = ftp::filename(subtask)?;
+        let mut candidates = vec![];
+        for stem in [name.to_string(), name.replace(' ', "_")] {
+            if stem.ends_with(".3mf") {
+                candidates.push(stem);
+            } else {
+                candidates.extend([format!("{stem}.gcode.3mf"), format!("{stem}.3mf")]);
+            }
+            if !name.contains(' ') {
+                break;
+            }
         }
-        if !name.contains(' ') {
-            break;
-        }
-    }
+        candidates
+    };
     let mut ftp = ftp::Ftp::connect(d, port).await?;
-    let plate = status["current_plate_id"].as_u64();
     for name in candidates {
         for dir in ["", "/cache", "/model"] {
-            let file = tempfile::tempfile_in(&app.data_dir)?;
-            let target = File::from_std(file.try_clone()?);
+            let root = app.data_dir.clone();
+            let (file, target) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+                let file = tempfile::tempfile_in(root)?;
+                let target = File::from_std(file.try_clone()?);
+                Ok((file, target))
+            })
+            .await
+            .map_err(|_| ApiError::internal("Cannot stage plate metadata"))??;
             match ftp.download(&format!("{dir}/{name}"), target).await {
                 Ok(()) => {}
                 Err(e) if e.status.as_u16() == 404 => continue,
                 Err(e) => return Err(e),
             }
-            let mut out = tokio::task::spawn_blocking(move || parse(file, plate))
+            let Some(mut out) = tokio::task::spawn_blocking(move || parse(file, plate))
                 .await
                 .map_err(|_| ApiError::internal("Cannot read plate metadata"))?
-                .unwrap_or_else(|| empty.clone());
+            else {
+                continue;
+            };
             let current = app.status(d.id).await?;
             if current["provider_correlation_id"] != status["provider_correlation_id"]
+                || current["current_plate_id"] != plate
                 || current["subtask_name"] != status["subtask_name"]
                 || !matches!(text(&current["state"]), "RUNNING" | "PAUSE")
             {

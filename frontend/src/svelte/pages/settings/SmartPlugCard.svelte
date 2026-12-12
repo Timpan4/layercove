@@ -21,7 +21,8 @@
     Globe,
   } from '@lucide/svelte';
   import { api } from '../../../api/client';
-  import { type SmartPlug, type SmartPlugUpdate } from '../../../api/client';
+  import { untrack } from 'svelte';
+  import { type SmartPlug, type SmartPlugStatus, type SmartPlugUpdate } from '../../../api/client';
   import Card from './Card.svelte';
   import CardContent from './CardContent.svelte';
   import Button from '../../Button.svelte';
@@ -31,11 +32,12 @@
   import { queryClient, createQuery, createMutation as mutation } from '../inventory/query.svelte';
 
   interface SmartPlugCardProps {
+    onStatus?: (id: number, status: SmartPlugStatus | undefined) => void;
     plug: SmartPlug;
     onEdit: (plug: SmartPlug) => void;
   }
 
-  let { plug, onEdit }: SmartPlugCardProps = $props();
+  let { plug, onEdit, onStatus }: SmartPlugCardProps = $props();
 
   let showDeleteConfirm = $state(false);
 
@@ -49,9 +51,13 @@
   const statusRequest = createQuery(() => ({
     queryKey: ['smart-plug-status', plug.id],
     queryFn: () => api.getSmartPlugStatus(plug.id),
-    refetchInterval: 30000, // Refresh every 30 seconds
+    refetchInterval: plug.enabled ? 10_000 : 30_000,
   }));
   const { data: status, isLoading: statusLoading } = $derived(statusRequest.current);
+
+  $effect(() => {
+    onStatus?.(plug.id, status);
+  });
 
   // Fetch printers for linking
   const printersRequest = createQuery(() => ({
@@ -98,8 +104,9 @@
     },
   });
 
-  // Update mutation
+  // Serialize automation changes for this plug.
   const updateMutation = mutation({
+    scope: { id: untrack(() => `smart-plug-${plug.id}`) },
     mutationFn: (data: SmartPlugUpdate) => api.updateSmartPlug(plug.id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
@@ -116,7 +123,7 @@
     mutationFn: () => api.deleteSmartPlug(plug.id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
-      // Also invalidate printer card HA entity queries
+      queryClient.invalidateQueries({ queryKey: ['smartPlugByPrinter', plug.printer_id] });
       if (plug.printer_id) {
         queryClient.invalidateQueries({ queryKey: ['scriptPlugsByPrinter', plug.printer_id] });
       }
@@ -134,16 +141,16 @@
 
   const isPending = $derived(controlMutation.isPending);
 
-  // Generate admin URL with auto-login credentials (Tasmota only)
-  const getAdminUrl = () => {
-    if (plug.plug_type !== 'tasmota' || !plug.ip_address) return null;
-    const ip = plug.ip_address;
-    if (plug.username && plug.password) {
-      // Use HTTP Basic Auth in URL for auto-login
-      return `http://${encodeURIComponent(plug.username)}:${encodeURIComponent(plug.password)}@${ip}/`;
+  const getAdminUrl = () =>
+    plug.plug_type === 'tasmota' && plug.ip_address ? `http://${plug.ip_address}/` : null;
+
+  function commitNumber(input: HTMLInputElement, key: 'off_delay_minutes' | 'off_temp_threshold' | 'off_delay_after_drying_minutes') {
+    if (!input.validity.valid || !Number.isInteger(input.valueAsNumber)) {
+      input.value = String(plug[key]);
+      return;
     }
-    return `http://${ip}/`;
-  };
+    if (input.valueAsNumber !== plug[key]) updateMutation.mutate({ [key]: input.valueAsNumber });
+  }
 
   const adminUrl = $derived(getAdminUrl());
 </script>
@@ -489,8 +496,7 @@
                     min="1"
                     max="60"
                     value={plug.off_delay_minutes}
-                    oninput={(e) =>
-                      updateMutation.mutate({ off_delay_minutes: parseInt(e.currentTarget.value) || 5 })}
+                  onchange={(e) => commitNumber(e.currentTarget, 'off_delay_minutes')}
                     class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
                   />
                 </div>{:else}<div>
@@ -506,8 +512,7 @@
                     min="30"
                     max="100"
                     value={plug.off_temp_threshold}
-                    oninput={(e) =>
-                      updateMutation.mutate({ off_temp_threshold: parseInt(e.currentTarget.value) || 70 })}
+                  onchange={(e) => commitNumber(e.currentTarget, 'off_temp_threshold')}
                     class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
                   />
                   <p class="text-xs text-bambu-gray mt-1">{$t('smartPlugs.tempThresholdDescription')}</p>
@@ -551,10 +556,7 @@
                 min="0"
                 max="120"
                 value={plug.off_delay_after_drying_minutes}
-                oninput={(e) =>
-                  updateMutation.mutate({
-                    off_delay_after_drying_minutes: parseInt(e.currentTarget.value) || 10,
-                  })}
+                onchange={(e) => commitNumber(e.currentTarget, 'off_delay_after_drying_minutes')}
                 class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
               />
             </div>{/if}

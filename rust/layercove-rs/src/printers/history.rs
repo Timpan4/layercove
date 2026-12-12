@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use chrono::{Duration, Utc};
 
 pub(super) fn routes(r: &mut Router) {
     r.get("/ams-history/{printer_id}/{ams_id}", ams);
@@ -9,29 +9,15 @@ pub(super) fn routes(r: &mut Router) {
 }
 const AMS: &str = "ams_sensor_history";
 const HEATERS: &str = "printer_sensor_history";
-fn time(row: &Value) -> ApiResult<DateTime<Utc>> {
-    let value = row["recorded_at"].as_str().unwrap_or_default();
-    DateTime::parse_from_rfc3339(value)
-        .map(|v| v.to_utc())
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f").map(|v| v.and_utc())
-        })
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").map(|v| v.and_utc())
-        })
-        .map_err(|_| ApiError::internal("Invalid sensor timestamp"))
-}
 async fn recent(app: &App, table: &str, filter: Value, q: &Params) -> ApiResult<Vec<Value>> {
     let since = Utc::now() - Duration::hours(number(q, "hours", Some(24), 1, 168)?);
-    let mut rows = Vec::new();
-    for row in app.db.find(table, filter).await? {
-        let at = time(&row)?;
-        if at >= since {
-            rows.push((at, row));
-        }
-    }
-    rows.sort_by_key(|(at, _)| *at);
-    Ok(rows.into_iter().map(|(_, r)| r).collect())
+    let mut tx = app.db.read().await?;
+    let mut query = tx.select(table, &filter)?;
+    query.at_or_after("recorded_at", &since.to_rfc3339())?;
+    query.order("recorded_at", false)?;
+    let rows = query.rows(&mut tx).await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 fn stats(out: &mut Value, points: &[Value], key: &str) {
     let mut min = f64::INFINITY;
@@ -107,7 +93,7 @@ async fn delete_ams(
     Path(printer): Path<i64>,
     Query(q): Query<Params>,
 ) -> Reply {
-    authorize(&actor, printer, "ams_history:read")?;
+    authorize(&actor, printer, "settings:update")?;
     purge(&app, printer, AMS, &q).await
 }
 async fn delete_heaters(
@@ -123,13 +109,14 @@ async fn purge(app: &App, printer: i64, table: &str, q: &Params) -> Reply {
     let days = number(q, "days", Some(30), 1, 365)?;
     let cutoff = Utc::now() - Duration::days(days);
     let mut tx = app.db.begin().await?;
-    let mut count = 0;
-    for row in tx.find(table, json!({"printer_id":printer})).await? {
-        if time(&row)? < cutoff {
-            tx.delete(table, id(&row)?).await?;
-            count += 1;
-        }
-    }
+    let count = tx
+        .delete_before(
+            table,
+            &json!({"printer_id":printer}),
+            "recorded_at",
+            &cutoff.to_rfc3339(),
+        )
+        .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"deleted":count,"message":format!("Deleted {count} records older than {days} days")}),

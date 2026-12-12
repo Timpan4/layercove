@@ -56,6 +56,7 @@ pub(super) async fn acquire(app: &App) -> ApiResult<Option<Lease>> {
 
 impl Lease {
     pub(super) async fn lead(mut self, app: &App) -> ApiResult<()> {
+        let _storage = crate::settings::storage_guard(app)?;
         let Self::Postgres(connection) = &mut self else {
             // The kernel retains this lock until the owning file is dropped.
             return super::group(app.clone()).await;

@@ -44,7 +44,12 @@
 
 {#if isLoading}<div class="flex justify-center py-4">
     <Loader2 class="w-5 h-5 animate-spin text-bambu-green" />
-  </div>{:else if !history || history.length === 0}<div class="text-center py-4 text-bambu-gray text-sm">
+  </div>{:else if historyQuery.current.isError}
+    <div role="alert" class="text-center py-4">
+      {historyQuery.current.error.message}
+      <Button variant="secondary" onclick={() => void historyQuery.current.refetch()}>{t('common.retry')}</Button>
+    </div>
+  {:else if !history || history.length === 0}<div class="text-center py-4 text-bambu-gray text-sm">
     <Clock class="w-5 h-5 mx-auto mb-2 opacity-50" />
     {t('inventory.noUsageHistory')}
   </div>{:else}<div class="space-y-2">

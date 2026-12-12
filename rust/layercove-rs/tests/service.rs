@@ -68,7 +68,67 @@ async fn kiosk_install_provisions_one_scoped_key_and_requires_explicit_rotation(
             .status()
     };
     assert_eq!(use_key(&raw).await, 200);
+    let me = server
+        .client
+        .get(server.url("/api/v1/auth/me"))
+        .bearer_auth(&raw)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(me["is_kiosk"], true);
+    assert_eq!(me["is_admin"], false);
+    assert!(
+        !me["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "users:update")
+    );
+    server
+        .app
+        .db
+        .insert(
+            "spoolbuddy_devices",
+            json!({
+                "device_id":"test-station","hostname":"desk","ip_address":"192.168.3.22"
+            }),
+        )
+        .await
+        .unwrap();
+    let kid = server.app.db.list("api_keys").await.unwrap()[0]["id"].to_string();
+    let bind = async |device: &str| {
+        let response = Command::new(env!("CARGO_BIN_EXE_layercove-rs"))
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .env_clear()
+            .env("DATA_DIR", dir.path())
+            .args(["kiosk-bind", "--device-id", device, "--key-id", &kid])
+            .output()
+            .await
+            .unwrap();
+        assert!(response.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&response.stderr).contains("bb_"));
+        response.status.success()
+    };
+    let heartbeat = async |key: &str| {
+        server
+            .client
+            .post(server.url("/api/v1/spoolbuddy/devices/test-station/heartbeat"))
+            .header("x-api-key", key)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert!(!bind("missing-station").await);
+    assert!(bind("test-station").await);
+    assert_eq!(heartbeat(&raw).await, 200);
     let rotated = bootstrap(&["--force"]).await.unwrap();
+    assert_eq!(heartbeat(&rotated).await, 200);
     assert_eq!(use_key(&raw).await, 401);
     assert_eq!(use_key(&rotated).await, 200);
     let keys = server.app.db.list("api_keys").await.unwrap();
@@ -85,6 +145,7 @@ async fn kiosk_install_provisions_one_scoped_key_and_requires_explicit_rotation(
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn binary_serves_deep_links_api_and_viewer_then_drains() {
     let dir = tempfile::tempdir().unwrap();
@@ -136,6 +197,7 @@ async fn binary_serves_deep_links_api_and_viewer_then_drains() {
     stop(child).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn configured_https_origin_can_sign_in_behind_a_tls_terminator() {
     let dir = tempfile::tempdir().unwrap();
@@ -239,11 +301,18 @@ async fn configured_https_origin_can_sign_in_behind_a_tls_terminator() {
     stop(child).await;
 }
 
+#[cfg(unix)]
+struct Running {
+    child: tokio::process::Child,
+    output: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+#[cfg(unix)]
 async fn start(
     root: &std::path::Path,
     assets: &std::path::Path,
     shared: bool,
-) -> (tokio::process::Child, String) {
+) -> (Running, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_layercove-rs"))
         .kill_on_drop(true)
         .current_dir(root)
@@ -277,10 +346,18 @@ async fn start(
     .await
     .unwrap();
 
-    (child, base)
+    let output = tokio::spawn(async move {
+        while let Some(line) = lines.next_line().await? {
+            eprintln!("{line}");
+        }
+        Ok(())
+    });
+    (Running { child, output }, base)
 }
 
-async fn stop(mut child: tokio::process::Child) {
+#[cfg(unix)]
+async fn stop(process: Running) {
+    let Running { mut child, output } = process;
     assert!(
         Command::new("kill")
             .args(["-TERM", &child.id().unwrap().to_string()])
@@ -296,8 +373,14 @@ async fn stop(mut child: tokio::process::Child) {
             .unwrap()
             .success()
     );
+    timeout(Duration::from_secs(5), output)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn rolling_releases_can_serve_either_versions_lazy_chunks() {
     let dir = tempfile::tempdir().unwrap();

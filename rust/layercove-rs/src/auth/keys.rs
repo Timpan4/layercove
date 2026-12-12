@@ -205,6 +205,28 @@ async fn generate(row: &mut Value) -> ApiResult<String> {
     Ok(raw)
 }
 
+/// Only credentials designated for a SpoolBuddy station with exactly the
+/// two installer scopes can be installed from a kiosk link.
+pub(crate) async fn is_kiosk(app: &App, key: &Value) -> ApiResult<bool> {
+    if key["can_update_energy_cost"] == true
+        || !permissions::SCOPES.iter().all(|&(scope, _)| {
+            (key[scope] == true) == matches!(scope, "can_read_status" | "can_manage_inventory")
+        })
+    {
+        return Ok(false);
+    }
+    if key["name"] == "spoolbuddy-kiosk" {
+        return Ok(true);
+    }
+    let marker = json!({"key":format!("kiosk.key.{}",id(key)?)});
+    let digest = sessions::fingerprint(key)?;
+    Ok(app
+        .db
+        .one("app_metadata", marker)
+        .await?
+        .is_some_and(|row| row["value"] == digest))
+}
+
 /// Provision the local touchscreen without starting a web or printer worker.
 /// The installer captures the only copy of the plaintext key on stdout.
 pub async fn bootstrap_kiosk(app: &App, name: &str, force: bool) -> ApiResult<String> {
@@ -219,8 +241,18 @@ pub async fn bootstrap_kiosk(app: &App, name: &str, force: bool) -> ApiResult<St
     match matches.as_slice() {
         [] => {}
         [old] if force => {
+            // The installed station follows a deliberate local rotation.
+            // Matching the fingerprint avoids reusing bindings after ID recycling.
+            tx.update_where(
+                "app_metadata",
+                json!({"value":format!("spoolbuddy.key.{}",sessions::fingerprint(old)?)}),
+                json!({"value":format!("spoolbuddy.key.{}",sessions::fingerprint(&row)?)}),
+            )
+            .await?;
             let kid = id(old)?;
             tokens::clear_key(&mut tx, kid).await?;
+            tx.delete_where("app_metadata", json!({"key":format!("kiosk.key.{kid}")}))
+                .await?;
             tx.delete("api_keys", kid).await?;
         }
         [_] => {
@@ -234,7 +266,13 @@ pub async fn bootstrap_kiosk(app: &App, name: &str, force: bool) -> ApiResult<St
             ));
         }
     }
-    tx.insert("api_keys", row).await?;
+    let key = tx.insert("api_keys", row).await?;
+    tx.upsert(
+        "app_metadata",
+        json!({"key":format!("kiosk.key.{}",id(&key)?)}),
+        json!({"value":sessions::fingerprint(&key)?}),
+    )
+    .await?;
     tx.set_setting("setup_completed", "true").await?;
     tx.commit().await?;
     Ok(raw)
@@ -271,7 +309,15 @@ async fn delete(
 ) -> ApiResult<Json<Value>> {
     actor.require("api_keys:delete")?;
     let mut tx = app.db.begin().await?;
+    let key = tx.get("api_keys", kid).await?;
+    tx.delete_where(
+        "app_metadata",
+        json!({"value":format!("spoolbuddy.key.{}",sessions::fingerprint(&key)?)}),
+    )
+    .await?;
     tokens::clear_key(&mut tx, kid).await?;
+    tx.delete_where("app_metadata", json!({"key":format!("kiosk.key.{kid}")}))
+        .await?;
     tx.delete("api_keys", kid).await?;
     tx.commit().await?;
     Ok(Json(json!({"message":"API key deleted"})))

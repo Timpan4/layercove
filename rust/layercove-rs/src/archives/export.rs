@@ -223,7 +223,7 @@ fn workbook(rows: Rows, name: &str) -> ApiResult<Vec<u8>> {
             } else {
                 let s = display(&v)
                     .chars()
-                    .filter(|&ch| ch >= ' ' || matches!(ch, '\t' | '\n' | '\r'))
+                    .filter(|&ch| matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
                     .take(32767)
                     .collect::<String>();
                 write!(

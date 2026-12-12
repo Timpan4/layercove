@@ -1,5 +1,12 @@
 import { type KProfile, type Permission } from '../../../api/client';
 
+export function formatK(value: unknown): string | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && !/^(?:\d+\.?\d*|\.\d+)$/.test(value.trim())) return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number.toFixed(6) : null;
+}
+
 export interface KProfileCardProps {
   profile: KProfile;
   onEdit: () => void;
@@ -53,6 +60,7 @@ export const extractFilamentName = (profileName: string) => {
 
 export interface KProfileModalProps {
   profile?: KProfile;
+  copyFrom?: KProfile;
   printerId: number;
   nozzleDiameter: string;
   existingProfiles?: KProfile[]; // Existing profiles for filament selection

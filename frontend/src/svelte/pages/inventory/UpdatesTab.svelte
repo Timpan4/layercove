@@ -13,10 +13,15 @@
   let copied = $state.raw(false);
   const copyTimer = createTimer();
   const isUpdating = $derived(device.update_status === 'pending' || device.update_status === 'updating');
-  // When applying succeeds and device picks up the update, keep showing busy
+  const acknowledgment = createTimer();
+  let requested = $state.raw<{ status: string | null; message: string | null; version: string | null } | null>(null);
   $effect(() => {
-    if (isUpdating && busy === 'applying') {
-      busy = null; // device has picked it up, isUpdating takes over the UI
+    if (!requested) return;
+    if (isUpdating || device.update_status !== requested.status ||
+        device.update_message !== requested.message || device.firmware_version !== requested.version) {
+      acknowledgment.cancel();
+      requested = null;
+      busy = null;
     }
   });
   // Reload the page when daemon comes back online after an update
@@ -55,9 +60,15 @@
   const applyUpdate = async () => {
     busy = 'applying';
     error = null;
+    const snapshot = { status: device.update_status, message: device.update_message, version: device.firmware_version };
     try {
       await spoolbuddyApi.triggerUpdate(device.device_id);
-      // Don't clear busy — keep showing spinner until isUpdating takes over or timeout
+      requested = snapshot;
+      acknowledgment.schedule(() => {
+        requested = null;
+        busy = null;
+        error = t('spoolbuddy.settings.updateFailed');
+      }, 15000);
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to trigger update';
       busy = null;

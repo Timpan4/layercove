@@ -19,12 +19,13 @@ pub(super) struct Session {
     events: EventLoop,
     request: String,
     report: String,
-    seen_report: bool,
+    resume_job: Option<String>,
+    resumed: bool,
 }
 
 impl Session {
     pub async fn connect(device: &Device, port: u16) -> ApiResult<Self> {
-        let config = tls::config(false)?;
+        let config = tls::config(&device.serial, false)?;
         let peers = crate::network::peers(&device.host, port).await?;
         for addr in peers {
             // Only a vetted numeric address reaches the MQTT library.
@@ -50,7 +51,8 @@ impl Session {
                     events,
                     request: format!("device/{}/request", device.serial),
                     report: format!("device/{}/report", device.serial),
-                    seen_report: false,
+                    resume_job: None,
+                    resumed: false,
                 });
             }
         }
@@ -101,12 +103,12 @@ impl Session {
                     Event::Outgoing(Outgoing::Publish(pkid)) => sent = Some(pkid),
                     Event::Incoming(Incoming::Publish(p))
                         if sent.is_some()
+                            && self.resume_job.is_some()
                             && p.topic == self.report
                             && !p.retain
-                            && serde_json::from_slice::<Value>(&p.payload)
-                                .is_ok_and(|v| v.is_object()) =>
+                            && let Ok(report) = serde_json::from_slice::<Value>(&p.payload) =>
                     {
-                        self.seen_report = true
+                        self.resumed |= self.matches_resume(&report);
                     }
                     Event::Incoming(Incoming::PubAck(ack)) if sent == Some(ack.pkid) => {
                         return Ok(());
@@ -119,17 +121,32 @@ impl Session {
         .map_err(|_| ApiError::unavailable("Printer did not acknowledge command"))?
     }
 
-    pub async fn require_report(&mut self) -> ApiResult<()> {
-        if !self.seen_report
-            && !matches!(
-                timeout(Duration::from_millis(2500), self.next_report()).await,
-                Ok(Ok(_))
-            )
-        {
-            return Err(ApiError::new(
-                502,
-                "Printer did not acknowledge HMS action within 2.5s",
-            ));
+    pub async fn expect_resume(&mut self, job: &str) -> ApiResult<()> {
+        self.resume_job = Some(job.to_owned());
+        self.subscribe().await
+    }
+
+    fn matches_resume(&self, report: &Value) -> bool {
+        let print = &report["print"];
+        print["gcode_state"] == "RUNNING"
+            && self.resume_job.as_deref().is_some_and(|id| {
+                print["subtask_id"] == id
+                    || print["subtask_id"]
+                        .as_u64()
+                        .is_some_and(|n| n.to_string() == id)
+            })
+    }
+
+    pub async fn require_resume(&mut self) -> ApiResult<()> {
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while !self.resumed {
+            let Ok(Ok(report)) = timeout_at(deadline, self.next_report()).await else {
+                return Err(ApiError::new(
+                    502,
+                    "Printer did not confirm job resume within 2.5s",
+                ));
+            };
+            self.resumed = self.matches_resume(&report);
         }
         Ok(())
     }

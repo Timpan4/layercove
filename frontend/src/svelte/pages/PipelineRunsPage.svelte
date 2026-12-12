@@ -85,6 +85,11 @@
   });
   const runs = $derived(runsList?.runs ?? []);
   const total = $derived(runsList?.total ?? 0);
+  $effect(() => {
+    if (runsList && !isLoading && !runsListRequest.error && offset > 0 && offset >= total) {
+      offset = Math.max(0, Math.ceil(total / PAGE_LIMIT) - 1) * PAGE_LIMIT;
+    }
+  });
   const pipelinesById: Record<number, SlicerPipeline> = $derived(
     Object.fromEntries((pipelines?.pipelines ?? []).map((pipeline) => [pipeline.id, pipeline])),
   );

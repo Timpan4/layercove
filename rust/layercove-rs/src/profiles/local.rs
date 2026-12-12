@@ -156,7 +156,7 @@ async fn base(app: &App, kind: &str, key: &str, refresh: bool) -> ApiResult<Opti
     if key.chars().count() > 300 || key.trim().is_empty() {
         return Ok(None);
     }
-    let keys = json!({"name":key});
+    let keys = json!({"name":key,"profile_type":kind});
     if !refresh
         && let Some(row) = app.db.one(BASE, keys.clone()).await?
         && fresh(&row)
@@ -198,7 +198,7 @@ async fn base(app: &App, kind: &str, key: &str, refresh: bool) -> ApiResult<Opti
                 .upsert(
                     BASE,
                     keys,
-                    json!({"profile_type":kind,"setting":data.to_string(),"fetched_at":now()}),
+                    json!({"setting":data.to_string(),"fetched_at":now()}),
                 )
                 .await?;
             return Ok(Some(data));

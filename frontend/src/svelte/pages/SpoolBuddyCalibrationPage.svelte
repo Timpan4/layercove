@@ -14,9 +14,9 @@
     refetchInterval: 10000,
   }));
   const { data: devices = [] } = $derived(devicesQuery.current);
-  const device = $derived(
-    sbState.deviceId ? (devices.find((d) => d.device_id === sbState.deviceId) ?? devices[0]) : devices[0],
-  );
+  const device = $derived(sbState.weightDeviceId && sbState.weightDeviceId === sbState.deviceId
+    ? devices.find((d) => d.device_id === sbState.weightDeviceId)
+    : undefined);
 </script>
 
 <div class="h-full flex flex-col p-4">
@@ -39,11 +39,11 @@
         <div class="text-center text-zinc-500">
           <p class="text-sm">{t('spoolbuddy.settings.noDevice', 'No SpoolBuddy device found')}</p>
         </div>
-      </div>{:else}<ScaleCalibration
+      </div>{:else}{#key device.device_id}<ScaleCalibration
         {device}
         weight={sbState.weight}
         weightStable={sbState.weightStable}
         rawAdc={sbState.rawAdc}
-      />{/if}
+      />{/key}{/if}
   </div>
 </div>

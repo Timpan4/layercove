@@ -72,14 +72,9 @@
     type UserResponse,
     type StorageUsageResponse,
   } from '../../api/client';
-  import {
-    normalizeSettingsDraft,
-    settingsDraftPersistence,
-    hasSettingsDraftChanges,
-    updateSettingsDraft,
-  } from '../../domain/settingsDraft';
+  import { normalizeSettingsDraft } from '../../domain/settingsDraft';
   import { virtualPrinterApi, spoolbuddyApi } from '../../api/client';
-  import { defaultNavItems, getDefaultView, setDefaultView } from './settings/navigation';
+  import { defaultNavItems, getDefaultView, setDefaultView, notificationsAvailable } from './settings/navigation';
   import i18n, { availableLanguages } from '../../i18n';
   import { Palette } from '@lucide/svelte';
   import { getSettingsSearchEntries } from '../../lib/settingsSearch';
@@ -202,7 +197,9 @@
     lightAccent,
   } = $derived(theme);
 
-  let localSettings = $state.raw<AppSettings | null>(null);
+  let pending = $state.raw<Partial<AppSettings>>({});
+  let submitting = $state.raw<Partial<AppSettings>>({});
+  let pendingGcodeSnippets = $state<string | null>(null);
 
   // Transient typed strings for the per-filament humidity threshold inputs
   // (#1605). Committed back to localSettings.ams_humidity_thresholds on blur
@@ -391,24 +388,14 @@
   }));
   const { data: smartPlugs, isLoading: plugsLoading } = $derived(smartPlugsRequest.current);
 
-  // Fetch energy data for all smart plugs when on the plugs tab
-  const plugEnergySummaryRequest = createQuery(() => ({
-    queryKey: ['smart-plugs-energy', smartPlugs?.map((p) => p.id)],
-    queryFn: async () => {
-      if (!smartPlugs || smartPlugs.length === 0) return null;
-      const statuses = await Promise.all(
-        smartPlugs
-          .filter((p) => p.enabled)
-          .map(async (plug) => {
-            try {
-              const status = await api.getSmartPlugStatus(plug.id);
-              return { plug, status };
-            } catch {
-              return { plug, status: null as SmartPlugStatus | null };
-            }
-          }),
-      );
-
+  // Cards own polling. The summary follows their current query results.
+  const plugStatuses = $state<Record<number, SmartPlugStatus | undefined>>({});
+  const energyLoading = $derived(smartPlugs?.some((plug) => plug.enabled && !(plug.id in plugStatuses)));
+  const plugEnergySummary = $derived.by(() => {
+      if (!smartPlugs?.length) return null;
+      const statuses = smartPlugs.filter((plug) => plug.enabled).map((plug) => ({
+        plug, status: plugStatuses[plug.id],
+      }));
       // Aggregate energy data
       let totalPower = 0;
       let totalToday = 0;
@@ -438,11 +425,7 @@
         reachableCount,
         totalPlugs: smartPlugs.filter((p) => p.enabled).length,
       };
-    },
-    enabled: activeTab === 'plugs' && !!smartPlugs && smartPlugs.length > 0,
-    refetchInterval: activeTab === 'plugs' ? 10000 : false, // Refresh every 10s when on plugs tab
-  }));
-  const { data: plugEnergySummary, isLoading: energyLoading } = $derived(plugEnergySummaryRequest.current);
+  });
 
   const notificationProvidersRequest = createQuery(() => ({
     queryKey: ['notification-providers'],
@@ -567,36 +550,19 @@
   const { data: trashSettings } = $derived(trashSettingsRequest.current);
 
   const updateTrashSettingsMutation = mutation({
-    mutationFn: (body: {
-      retention_days: number;
-      auto_purge_enabled: boolean;
-      auto_purge_days: number;
-      auto_purge_include_never_printed: boolean;
-    }) => api.updateLibraryTrashSettings(body),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['library-trash-settings'] });
+    scope: { id: 'library-trash-settings' },
+    mutationFn: (patch: Partial<NonNullable<typeof trashSettings>>) => {
+      const current = queryClient.getQueryData<typeof trashSettings>(['library-trash-settings']);
+      if (!current) throw new Error($t('libraryAutoPurge.saveFailed'));
+      return api.updateLibraryTrashSettings({ ...current, ...patch });
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['library-trash-settings'], saved);
       showToast($t('settings.toast.settingsSaved'), 'success');
     },
     onError: (e: Error) => showToast(e.message || $t('libraryAutoPurge.saveFailed'), 'error'),
   });
-
-  const saveTrashSettings = (
-    patch: Partial<{
-      retention_days: number;
-      auto_purge_enabled: boolean;
-      auto_purge_days: number;
-      auto_purge_include_never_printed: boolean;
-    }>,
-  ) => {
-    if (!trashSettings) return;
-    updateTrashSettingsMutation.mutate({
-      retention_days: trashSettings.retention_days,
-      auto_purge_enabled: trashSettings.auto_purge_enabled,
-      auto_purge_days: trashSettings.auto_purge_days,
-      auto_purge_include_never_printed: trashSettings.auto_purge_include_never_printed,
-      ...patch,
-    });
-  };
+  const saveTrashSettings = updateTrashSettingsMutation.mutate;
 
   // Archive auto-purge (#1008 follow-up). Gated on the dedicated archives:purge
   // permission so admins can delegate bulk-delete to a role without granting
@@ -611,26 +577,27 @@
   const { data: archivePurgeSettings } = $derived(archivePurgeSettingsRequest.current);
 
   const updateArchivePurgeSettingsMutation = mutation({
-    mutationFn: (body: { enabled: boolean; days: number; purge_stats: boolean }) =>
-      api.updateArchivePurgeSettings(body),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['archive-purge-settings'] });
+    scope: { id: 'archive-purge-settings' },
+    mutationFn: (patch: Partial<NonNullable<typeof archivePurgeSettings>>) => {
+      const current = queryClient.getQueryData<typeof archivePurgeSettings>(['archive-purge-settings']);
+      if (!current) throw new Error($t('archiveAutoPurge.saveFailed'));
+      return api.updateArchivePurgeSettings({ ...current, ...patch });
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['archive-purge-settings'], saved);
       showToast($t('settings.toast.settingsSaved'), 'success');
     },
     onError: (e: Error) => showToast(e.message || $t('archiveAutoPurge.saveFailed'), 'error'),
   });
+  const saveArchivePurgeSettings = updateArchivePurgeSettingsMutation.mutate;
 
-  const saveArchivePurgeSettings = (
-    patch: Partial<{ enabled: boolean; days: number; purge_stats: boolean }>,
-  ) => {
-    if (!archivePurgeSettings) return;
-    updateArchivePurgeSettingsMutation.mutate({
-      enabled: archivePurgeSettings.enabled,
-      days: archivePurgeSettings.days,
-      purge_stats: archivePurgeSettings.purge_stats,
-      ...patch,
-    });
-  };
+  function commitAge(field: HTMLInputElement, current: number, save: (days: number) => void) {
+    if (!field.validity.valid || !Number.isInteger(field.valueAsNumber)) {
+      field.value = String(current);
+    } else if (field.valueAsNumber !== current) {
+      save(field.valueAsNumber);
+    }
+  }
 
   const updateCheckRequest = createQuery(() => ({
     queryKey: ['updateCheck'],
@@ -881,7 +848,7 @@
     const updateData: UserUpdate = {
       username: userFormData.username || undefined,
       password: userFormData.password || undefined,
-      email: userFormData.email || undefined,
+      email: userFormData.email || null,
       role: userFormData.role,
       group_ids: userFormData.group_ids,
     };
@@ -968,7 +935,7 @@
     },
     onSuccess: (data, action) => {
       queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
-      queryClient.invalidateQueries({ queryKey: ['smart-plugs-energy'] });
+      queryClient.invalidateQueries({ queryKey: ['smart-plug-status'] });
       if (data.failed === 0) {
         showToast(`All ${data.success} plugs turned ${action}`, 'success');
       } else {
@@ -980,17 +947,22 @@
     },
   });
 
-  let pendingGcodeSnippets: string | null = null;
   const canUpdate = $derived(!authEnabled || hasPermission('settings:update'));
+  const localSettings = $derived(settings ? {
+    ...normalizeSettingsDraft(settings, window.location.origin),
+    ...submitting,
+    ...pending,
+    ...(pendingGcodeSnippets === null ? {} : { gcode_snippets: pendingGcodeSnippets }),
+  } : null);
 
-  // Sync local state when settings load
-  $effect(() => {
-    if (settings && !localSettings) {
-      localSettings = normalizeSettingsDraft(settings, window.location.origin);
-    }
-  });
+  const availableViews = $derived(defaultNavItems.filter((item) =>
+    item.id !== 'notifications' || notificationsAvailable(authEnabled,
+      advancedAuthStatus.advanced_auth_enabled, settings?.user_notifications_enabled,
+      hasPermission('notifications:user_email')),
+  ));
 
   const updateMutation = mutation({
+    scope: { id: 'app-settings' },
     mutationFn: api.updateSettings,
     onSuccess: (data) => {
       queryClient.setQueryData(['settings'], data);
@@ -1026,32 +998,40 @@
     },
   });
 
-  // Keep the in-flight snapshot separate from the editable draft. A response
-  // updates the server baseline, leaving any subsequent keystrokes intact.
-  let savingDraft = $state(false);
-  let failedDraft: AppSettings | null = null;
-  $effect(() => {
-    const draft = localSettings;
-    if (!draft || !settings || !canUpdate || savingDraft || draft === failedDraft) return;
-    const saved = normalizeSettingsDraft(settings, window.location.origin);
-    const copiesChanged = draft.pipeline_max_copies !== saved.pipeline_max_copies;
-    if (!copiesChanged && !hasSettingsDraftChanges(saved, draft)) return;
-    const timer = setTimeout(async () => {
-      savingDraft = true;
-      try {
-        // The shared settings draft excludes the workflow copy limit.
-        const fields = settingsDraftPersistence(draft);
-        if (copiesChanged) fields.pipeline_max_copies = draft.pipeline_max_copies;
-        await updateMutation.mutateAsync(fields);
-        failedDraft = null;
-      } catch {
-        // The mutation displays the error. Retry only after another edit.
-        failedDraft = draft;
-      } finally {
-        savingDraft = false;
+  // This queue is owned by the edit handlers, so an outstanding mutation can
+  // drain the final edits even after the page's query observer is destroyed.
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saving = false;
+  let flushRequested = false;
+
+  async function flushSettings() {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    if (!Object.keys(pending).length || !canUpdate) return;
+    if (saving) {
+      flushRequested = true;
+      return;
+    }
+    saving = true;
+    submitting = pending;
+    pending = {};
+    try {
+      await updateMutation.mutateAsync(submitting);
+    } catch {
+      // Preserve failed edits for the next user-initiated retry.
+      pending = { ...submitting, ...pending };
+    } finally {
+      submitting = {};
+      saving = false;
+      if (flushRequested) {
+        flushRequested = false;
+        void flushSettings();
       }
-    }, 500);
-    return () => clearTimeout(timer);
+    }
+  }
+
+  onDestroy(() => {
+    if (saveTimer !== undefined) void flushSettings();
   });
 
   function updateSetting<K extends keyof AppSettings>(
@@ -1069,7 +1049,10 @@
       showToast($t('settings.toast.noPermissionUpdate'), 'error');
       return;
     }
-    localSettings = updateSettingsDraft(localSettings, key, value);
+    if (localSettings[key] === value) return;
+    pending = { ...pending, [key]: value };
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushSettings, 500);
   }
 
   const handleTestExternalCamera = async (printerId: number, url: string, cameraType: string) => {
@@ -1515,11 +1498,11 @@
                     <div class="relative">
                       <select
                         id="settings-default-view"
-                        value={defaultView}
+                        value={availableViews.some((item) => item.to === defaultView) ? defaultView : '/'}
                         onchange={(e) => handleDefaultViewChange(e.currentTarget.value)}
                         class="w-full px-3 py-2 pr-10 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none cursor-pointer"
                       >
-                        {#each defaultNavItems as item (item.id)}
+                        {#each availableViews as item (item.id)}
                           <option value={item.to}>
                             {$t(item.labelKey)}
                           </option>
@@ -1965,13 +1948,8 @@
                             max={3650}
                             disabled={!archivePurgeSettings.enabled}
                             value={archivePurgeSettings.days}
-                            oninput={(e) =>
-                              saveArchivePurgeSettings({
-                                days: Math.max(
-                                  7,
-                                  Math.min(3650, parseInt(e.currentTarget.value || '0', 10) || 0),
-                                ),
-                              })}
+                            onchange={(e) => commitAge(e.currentTarget, archivePurgeSettings.days,
+                              (days) => saveArchivePurgeSettings({ days }))}
                             class="w-24 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none disabled:opacity-50"
                           />
                           <span class="text-bambu-gray">{$t('archiveAutoPurge.days')}</span>
@@ -2404,13 +2382,8 @@
                             max={3650}
                             disabled={!trashSettings.auto_purge_enabled}
                             value={trashSettings.auto_purge_days}
-                            oninput={(e) =>
-                              saveTrashSettings({
-                                auto_purge_days: Math.max(
-                                  7,
-                                  Math.min(3650, parseInt(e.currentTarget.value || '0', 10) || 0),
-                                ),
-                              })}
+                            onchange={(e) => commitAge(e.currentTarget, trashSettings.auto_purge_days,
+                              (auto_purge_days) => saveTrashSettings({ auto_purge_days }))}
                             class="w-24 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none disabled:opacity-50"
                           />
                           <span class="text-bambu-gray">{$t('libraryAutoPurge.days')}</span>
@@ -2991,7 +2964,7 @@
                           type="password"
                           value={draft.ha_token ?? ''}
                           oninput={(e) => updateSetting('ha_token', e.currentTarget.value, e.currentTarget)}
-                          placeholder="eyJ0eXAiOiJKV1QiLC..."
+                          placeholder={draft.ha_token_set ? '••••••••' : 'eyJ0eXAiOiJKV1QiLC...'}
                           disabled={draft.ha_token_from_env}
                           class={`w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none ${
                             draft.ha_token_from_env ? 'opacity-60 cursor-not-allowed' : ''
@@ -3008,7 +2981,7 @@
                         </p>{/if}
                     </div>
 
-                    {#if draft.ha_url && draft.ha_token}<div class="pt-2 border-t border-bambu-dark-tertiary">
+                    {#if draft.ha_url && (draft.ha_token || (draft.ha_token_set && draft.ha_url === settings?.ha_url))}<div class="pt-2 border-t border-bambu-dark-tertiary">
                         <Button
                           variant="secondary"
                           size="sm"
@@ -3017,7 +2990,7 @@
                             haTestLoading = true;
                             haTestResult = null;
                             try {
-                              const result = await api.testHAConnection(draft.ha_url!, draft.ha_token!);
+                              const result = await api.testHAConnection(draft.ha_url!, draft.ha_token || undefined);
                               haTestResult = result;
                             } catch (e) {
                               haTestResult = {
@@ -3173,7 +3146,7 @@
                           value={draft.mqtt_password ?? ''}
                           oninput={(e) =>
                             updateSetting('mqtt_password', e.currentTarget.value, e.currentTarget)}
-                          placeholder={$t('settings.leaveEmptyForAnonymous')}
+                          placeholder={draft.mqtt_password_set ? '••••••••' : $t('settings.leaveEmptyForAnonymous')}
                           class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                         />
                       </div>
@@ -3264,7 +3237,7 @@
                           value={draft.prometheus_token ?? ''}
                           oninput={(e) =>
                             updateSetting('prometheus_token', e.currentTarget.value, e.currentTarget)}
-                          placeholder={$t('settings.leaveEmptyForNoAuth')}
+                          placeholder={draft.prometheus_token_set ? '••••••••' : $t('settings.leaveEmptyForNoAuth')}
                           class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                         />
                         <p class="text-xs text-bambu-gray mt-1">
@@ -3497,6 +3470,7 @@
                 >
                   {#each smartPlugs as plug (plug.id)}
                     <SmartPlugCard
+                      onStatus={(id, status) => { plugStatuses[id] = status; }}
                       {plug}
                       onEdit={(p) => {
                         editingPlug = p;
@@ -4823,15 +4797,13 @@
                             }
                             const newValue = Object.keys(updated).length > 0 ? JSON.stringify(updated) : '';
                             // Update local state for immediate UI feedback, save on blur
-                            localSettings = localSettings
-                              ? updateSettingsDraft(localSettings, 'gcode_snippets', newValue)
-                              : null;
                             pendingGcodeSnippets = newValue;
                           }}
                           {@const saveGcodeSnippets = () => {
                             if (pendingGcodeSnippets !== null) {
-                              updateMutation.mutate({ gcode_snippets: pendingGcodeSnippets });
+                              pending = { ...pending, gcode_snippets: pendingGcodeSnippets };
                               pendingGcodeSnippets = null;
+                              void flushSettings();
                             }
                           }}
                           {#if printerModels.length === 0}<p class="text-sm text-bambu-gray italic">
@@ -6184,7 +6156,7 @@
                             <Users class="w-5 h-5 text-bambu-green" />
                             {$t('settings.users')}
                           </h3>
-                          {#if hasPermission('users:create')}<Button
+                          {#if isAdmin && hasPermission('users:create')}<Button
                               size="sm"
                               onclick={() => {
                                 showCreateUserModal = true;
@@ -6244,7 +6216,7 @@
                                     </div>
                                   </div>
                                   <div class="flex items-center gap-1 ml-4">
-                                    {#if hasPermission('users:update')}<Button
+                                    {#if isAdmin && hasPermission('users:update')}<Button
                                         size="sm"
                                         variant="ghost"
                                         aria-label={$t('common.edit') + ' ' + userItem.username}
@@ -6252,7 +6224,7 @@
                                       >
                                         <Edit2 class="w-4 h-4" />
                                       </Button>{/if}
-                                    {#if hasPermission('users:delete') && userItem.id !== user?.id}<Button
+                                    {#if isAdmin && hasPermission('users:delete') && userItem.id !== user?.id}<Button
                                         size="sm"
                                         variant="ghost"
                                         aria-label={$t('common.delete') + ' ' + userItem.username}

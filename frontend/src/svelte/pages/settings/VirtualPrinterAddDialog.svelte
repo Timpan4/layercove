@@ -1,7 +1,7 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { Loader2, ChevronDown, ArrowRightLeft } from '@lucide/svelte';
   import { api, multiVirtualPrinterApi } from '../../../api/client';
-  import Card from './Card.svelte';
   import CardContent from './CardContent.svelte';
   import Button from '../../Button.svelte';
   import { t } from '../../i18n';
@@ -51,17 +51,10 @@
       showToast(error.message || $t('virtualPrinter.toast.failedToCreate'), 'error');
     },
   });
-  function focusName(field: HTMLInputElement) {
-    field.focus();
-  }
+
 </script>
 
-<div
-  role="presentation"
-  class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-  onclick={onClose}
->
-  <Card className="w-full max-w-md" onclick={(e: MouseEvent) => e.stopPropagation()}>
+<Modal label={$t('virtualPrinter.addDialog.title')} close={onClose} class="">
     <CardContent className="p-6 space-y-4">
       <h3 class="text-lg font-semibold text-white">{$t('virtualPrinter.addDialog.title')}</h3>
 
@@ -77,7 +70,6 @@
           oninput={(e) => (name = e.currentTarget.value)}
           placeholder="Bambuddy"
           class="w-full bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-md px-3 py-2 text-white text-sm placeholder-bambu-gray"
-          use:focusName
         />
       </div>
 
@@ -155,5 +147,4 @@
         </Button>
       </div>
     </CardContent>
-  </Card>
-</div>
+  </Modal>

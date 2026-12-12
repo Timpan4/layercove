@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
+
+type PrinterLocks = Arc<Mutex<std::collections::HashMap<i64, std::sync::Weak<Mutex<()>>>>>;
 
 /// Clones contain handles to shared resources. Durable state belongs in the
 /// database and the configured storage directory, never in an HTTP process.
@@ -19,9 +22,26 @@ pub struct App {
     pub encryption_key: Arc<str>,
     pub shutdown: CancellationToken,
     pub events: events::Bus,
+    pub notification_delivery: crate::notifications::DeliveryQueue,
+    printer_locks: PrinterLocks,
 }
 
 impl App {
+    /// The elected worker owns all automatic power and dispatch paths.
+    /// Always acquire this guard before a DB transaction, never while holding one.
+    pub async fn printer_interlock(&self, pid: i64) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut active = self.printer_locks.lock().await;
+            active.retain(|_, lock| lock.strong_count() > 0);
+            let slot = active.entry(pid).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *slot = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
+    }
     pub async fn open(directory: &Path, url: &str) -> ApiResult<Self> {
         let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
         tokio::fs::create_dir_all(directory).await?;
@@ -63,7 +83,10 @@ impl App {
                 .build()?,
             shutdown: CancellationToken::new(),
             events: events::Bus::new(),
+            notification_delivery: Default::default(),
+            printer_locks: Default::default(),
         };
+        crate::settings::recover_restore(&app).await?;
         auth::seed(&app).await?;
         let mut tx = app.db.begin().await?;
         if tx

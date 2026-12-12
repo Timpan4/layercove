@@ -31,12 +31,11 @@ impl Bus {
     }
 
     async fn subscribe(&self, db: &Db) -> ApiResult<(broadcast::Receiver<Batch>, i64)> {
-        // Subscribe before reading the boundary. Events already committed at
-        // that point belong to the initial snapshot, never to the live feed.
+        // No socket may advertise a boundary earlier than the pump's cursor.
+        // Register for live batches before taking this socket's own boundary.
+        self.start.get_or_try_init(|| latest(db)).await?;
         let receiver = self.sender.subscribe();
         let after = latest(db).await?;
-        // A server can accept a connection before its pump is first scheduled.
-        self.start.get_or_init(|| async { after }).await;
         Ok((receiver, after))
     }
 }
@@ -58,6 +57,43 @@ impl App {
         let mut row = json!({});
         row["event"] = event;
         self.db.insert("app_events", row).await?;
+        Ok(())
+    }
+}
+
+impl crate::Tx {
+    /// The outbox id is the revision for this printer. Persist both sides of
+    /// the change in one transaction so a snapshot cannot race publication.
+    pub(crate) async fn store_status(
+        &mut self,
+        pid: i64,
+        status: &Value,
+        changed: bool,
+    ) -> ApiResult<()> {
+        let filter = json!({"printer_id":pid});
+        let mut saved = status.clone();
+        let mut revision = None;
+        if !changed && let Some(previous) = self.one("printer_snapshots", filter.clone()).await? {
+            revision = previous["status"]["_event_id"].as_i64();
+        }
+        if changed {
+            let row = self
+                .insert(
+                    "app_events",
+                    json!({"event":{"type":"printer_status","printer_id":pid,"data":status}}),
+                )
+                .await?;
+            revision = Some(crate::id(&row)?);
+        }
+        if let Some(revision) = revision {
+            saved["_event_id"] = json!(revision);
+        }
+        self.upsert(
+            "printer_snapshots",
+            filter,
+            json!({"status":saved,"updated_at":crate::now()}),
+        )
+        .await?;
         Ok(())
     }
 }
@@ -193,5 +229,41 @@ pub async fn deliver(app: App) -> ApiResult<()> {
                 tracing::warn!(id, status=?error.status, "Event notification failed");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn first_subscriber_cannot_observe_a_boundary_behind_the_pump() {
+        let app = crate::testing::Server::start().await;
+        let bus = Bus::new();
+        let release = tokio::sync::Notify::new();
+        let setup = bus.start.get_or_init(|| async {
+            release.notified().await;
+            latest(&app.app.db).await.unwrap()
+        });
+        tokio::pin!(setup);
+        assert!(futures_util::poll!(&mut setup).is_pending());
+        let subscribe = bus.subscribe(&app.app.db);
+        tokio::pin!(subscribe);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut subscribe)
+                .await
+                .is_err()
+        );
+        app.app
+            .publish(json!({"type":"inventory_changed"}))
+            .await
+            .unwrap();
+        release.notify_one();
+        let cursor = *setup.await;
+        let (_, boundary) = subscribe.await.unwrap();
+        assert!(
+            boundary >= cursor,
+            "a commit between startup reads could be skipped"
+        );
     }
 }

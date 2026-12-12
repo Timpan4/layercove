@@ -1,6 +1,10 @@
 //! Typed column conversion over the original LayerCove relational schema.
 //! PostgreSQL and SQLite expose identical values to controllers. Multi-row writes
 //! lock before reading so a second replica cannot act on a stale decision.
+mod archives;
+mod notifications;
+mod pipelines;
+mod profiles;
 mod schema;
 mod statement;
 use crate::{ApiError, ApiResult};
@@ -118,10 +122,18 @@ impl Db {
                     sqlx::raw_sql(include_str!("../migrations/sqlite.sql"))
                         .execute(&mut **c)
                         .await?;
-                    sqlx::query("INSERT INTO archive_fts(archive_fts) VALUES('rebuild')")
+                    sqlx::query("INSERT INTO layercove_migrations VALUES(1)")
                         .execute(&mut **c)
                         .await?;
-                    sqlx::query("INSERT INTO layercove_migrations VALUES(1)")
+                }
+                if version.unwrap_or(0) < 2 {
+                    sqlx::raw_sql(include_str!("../migrations/002-sqlite.sql"))
+                        .execute(&mut **c)
+                        .await?;
+                    sqlx::raw_sql(include_str!("../migrations/002-common.sql"))
+                        .execute(&mut **c)
+                        .await?;
+                    sqlx::query("INSERT INTO layercove_migrations VALUES(2)")
                         .execute(&mut **c)
                         .await?;
                 }
@@ -141,6 +153,17 @@ impl Db {
                         .execute(&mut **c)
                         .await?;
                     sqlx::query("INSERT INTO layercove_migrations VALUES(1)")
+                        .execute(&mut **c)
+                        .await?;
+                }
+                if version.unwrap_or(0) < 2 {
+                    sqlx::raw_sql(include_str!("../migrations/002-postgresql.sql"))
+                        .execute(&mut **c)
+                        .await?;
+                    sqlx::raw_sql(include_str!("../migrations/002-common.sql"))
+                        .execute(&mut **c)
+                        .await?;
+                    sqlx::query("INSERT INTO layercove_migrations VALUES(2)")
                         .execute(&mut **c)
                         .await?;
                 }
@@ -202,7 +225,7 @@ impl Db {
         Ok(count)
     }
 
-    async fn read(&self) -> ApiResult<Tx> {
+    pub(crate) async fn read(&self) -> ApiResult<Tx> {
         Ok(match self {
             Self::Sqlite(p) => Tx::Sqlite(p.begin().await?),
             Self::Postgres(p) => Tx::Postgres(p.begin().await?),
@@ -367,7 +390,7 @@ impl Tx {
         let q = self.select(table, &filters)?;
         q.rows(self).await
     }
-    fn select(&self, table: &str, filters: &Value) -> ApiResult<Statement> {
+    pub(crate) fn select(&self, table: &str, filters: &Value) -> ApiResult<Statement> {
         let mut q = Statement::new(self, table)?;
         q.sql = format!("SELECT {} FROM \"{}\"", q.projection(), q.table.name);
         q.filter(filters)?;
@@ -450,6 +473,19 @@ impl Tx {
             return Err(ApiError::not_found("Record not found"));
         }
         Ok(())
+    }
+    pub(crate) async fn delete_before(
+        &mut self,
+        table: &str,
+        filters: &Value,
+        field: &str,
+        time: &str,
+    ) -> ApiResult<u64> {
+        let mut q = Statement::new(self, table)?;
+        q.sql = format!("DELETE FROM \"{}\"", q.table.name);
+        q.filter(filters)?;
+        q.before(field, time)?;
+        q.execute(self).await
     }
     pub async fn delete_where(&mut self, table: &str, filters: Value) -> ApiResult<u64> {
         let mut q = Statement::new(self, table)?;

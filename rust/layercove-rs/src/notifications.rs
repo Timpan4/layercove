@@ -22,7 +22,7 @@ mod webhook;
 
 pub use automation::{turn_off, worker};
 pub(crate) use devices::status as plug_status;
-pub use events::on_event;
+pub use events::{DeliveryQueue, on_event};
 pub(crate) use plugs::{script as plug_script, switch as switch_plug};
 
 const PLUGS: &str = "smart_plugs";
@@ -64,13 +64,17 @@ fn parse_time(v: &Value) -> Option<DateTime<Utc>> {
 }
 
 fn local_time() -> DateTime<chrono::FixedOffset> {
+    local_at(Utc::now())
+}
+
+fn local_at(time: DateTime<Utc>) -> DateTime<chrono::FixedOffset> {
     if let Some(tz) = std::env::var("TZ")
         .ok()
         .and_then(|s| s.parse::<chrono_tz::Tz>().ok())
     {
-        Utc::now().with_timezone(&tz).fixed_offset()
+        time.with_timezone(&tz).fixed_offset()
     } else {
-        chrono::Local::now().fixed_offset()
+        time.with_timezone(&chrono::Local).fixed_offset()
     }
 }
 

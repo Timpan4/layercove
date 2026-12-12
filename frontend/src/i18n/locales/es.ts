@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "No se pudo preparar el laminado histórico.",
+    enqueueError: "No se pudo añadir el laminado histórico a la cola.",
+    unknown: "Se desconoce el origen del laminado",
+    legacy: "Este trabajo antiguo no conserva las revisiones exactas. No se puede repetir el laminado exacto.",
+    pinned: "Revisiones fijadas del catálogo",
+    revisions: "Impresora {{printer}} · Proceso {{process}} · Filamento {{filaments}}",
+    none: "ninguna",
+    exact: "Repetir exactamente",
+    upgrade: "Actualizar catálogo",
+    safetyTitle: "Confirmar impresora de destino y boquilla",
+    safety: "Los datos actuales del destino o la boquilla requieren confirmación. Se volverá a comprobar la seguridad al añadir el trabajo a la cola. No se puede ignorar una incompatibilidad confirmada.",
+    tombstoneTitle: "Revisiones históricas retiradas",
+    tombstone: "Algunas revisiones fijadas se han retirado. Continúa solo si aceptas esas revisiones conservadas. No se actualizará el laminado.",
+    acknowledge: "Aceptar y previsualizar",
+    confirmExact: "Confirmar laminado histórico exacto",
+    confirmUpgrade: "Confirmar actualización del catálogo",
+    preview: "Vista previa de las revisiones que se añadirán a la cola. Impresora {{printer}}, proceso {{process}}, filamentos {{filaments}}.",
+    confirm: "Confirmar nuevo laminado",
+    saved: "Resultado del laminado guardado",
+    progress: "Laminando",
+    failed: "Error al laminar",
+    cancelled: "Laminado cancelado",
+    back: "Volver al origen",
+    print: "Imprimir resultado guardado",
+    settingsHint: "Estos ajustes pertenecen a este trabajo. Vuelve a laminar para cambiar el resultado.",
+    unverified: "No se pudieron verificar los ajustes guardados. Vuelve al origen y lamina de nuevo.",
+    settings: "Ajustes de laminado guardados",
+    printer: "Perfil de impresora",
+    process: "Perfil de proceso",
+    filaments: "Perfiles de filamento",
+    unavailable: "No disponible",
+    plate: "Placa",
+    allPlates: "Todas las placas",
+    bed: "Tipo de cama",
+    arrange: "Organizar",
+    on: "Activado",
+    off: "Desactivado",
+    overrides: "Ajustes de proceso modificados",
+    objects: "Objetos guardados",
+    position: "Posición",
+    rotation: "Rotación",
+    scale: "Escala",
+    hidden: "Oculto",
+    flat: "Colocar en plano",
+    toolpath: "Vista previa de la trayectoria guardada",
+    noToolpath: "La trayectoria guardada no está disponible.",
+    nonRectangular: "La placa no es rectangular. La vista previa no puede comprobar si la trayectoria cabe en ella.",
+    estimates: "Estimaciones de laminado",
+    time: "Tiempo estimado",
+    material: "Filamento estimado",
+    output: "Archivo laminado guardado",
+    savedLibrary: "Guardado en el gestor de archivos",
+    savedArchive: "Guardado en el archivo de impresiones",
+    openLibrary: "Abrir el gestor de archivos",
+    openArchive: "Abrir el archivo de impresiones",
+    download: "Descargar laminado",
+    stale: "Este es el laminado anterior. Vuelve a laminar para guardar los cambios.",
+    downloadError: "No se pudo descargar el laminado. Inténtalo de nuevo.",
+    storageError: "No se pudieron guardar las plantillas en este navegador.",
+  },
   slicerCatalog: {
     savedMappings: "Asignaciones de compatibilidad guardadas",
     profileUnavailable: "Perfil no disponible",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} objetos",
   },
   printerSlicerBindings: {
+    mixedBatch: 'Este lote incluye otros perfiles. Revisa todo el lote en Perfiles.',
     title: "Perfil del slicer",
     subtitle: "Qué perfil de impresora del slicer corresponde a esta impresora. Es necesario para que LayerCove pueda laminar para ella.",
     permissionRequired: "Los cambios de vinculación requieren PRINTERS_UPDATE.",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: 'Primera página',
+    lastPage: 'Última página',
     save: 'Guardar',
     saving: 'Guardando...',
     cancel: 'Cancelar',
@@ -692,7 +756,7 @@ export default {
       manualEntry: 'Entrada manual',
       addFromCloud: 'Añadir desde la nube',
       subnetToScan: 'Subred a escanear',
-      dockerNote: 'Docker detectado. Introduzca la subred de su impresora en notación CIDR. Requiere network_mode: host en docker-compose.yml.',
+      dockerNote: 'La detección requiere que el contenedor reciba los anuncios de las impresoras locales. Si no los recibe, añade la impresora por su dirección.',
       scanSubnet: 'Escanear subred en busca de impresoras',
       discoverNetwork: 'Detectar impresoras en la red',
       scanningSubnet: 'Escaneando la subred en busca de impresoras Bambu...',
@@ -702,7 +766,7 @@ export default {
       failedToStart: 'Error al iniciar la detección',
       customSubnetOption: 'Subred personalizada...',
       customSubnetLabel: 'Subred personalizada (CIDR)',
-      customSubnetNote: 'Usa una subred personalizada si tu impresora está en una red distinta a la de este servidor. Los puertos FTP (990) y MQTT (8883) deben ser accesibles a través del límite de enrutamiento.',
+      customSubnetNote: 'Selecciona una subred local. Si la impresora está en otra red, introduce la dirección manualmente.',
     },
     // AMS Drying
     drying: {
@@ -1921,6 +1985,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: 'Probar la configuración SMTP guardada',
       smtpSettings: 'Configuración SMTP',
       smtpHost: 'Servidor SMTP',
       smtpPort: 'Puerto SMTP',
@@ -3089,6 +3154,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: '¿Reemplazar tu sesión actual por esta sesión de quiosco de SpoolBuddy?',
     title: 'Inicio de sesión en LayerCove',
     subtitle: 'Inicie sesión en su cuenta',
     username: 'Nombre de usuario',
@@ -3207,7 +3273,7 @@ export default {
       setupCompleted: 'Configuración completada',
       enterBothCredentials: 'Introduzca el nombre de usuario y la contraseña del administrador, o deje ambos vacíos para usar los usuarios administradores existentes',
       passwordsDoNotMatch: 'Las contraseñas no coinciden',
-      passwordTooShort: 'La contraseña debe tener al menos 6 caracteres',
+      passwordTooShort: 'La contraseña debe tener al menos 8 caracteres',
     },
   },
 
@@ -3217,11 +3283,11 @@ export default {
     currentPassword: 'Contraseña actual',
     currentPasswordPlaceholder: 'Introduzca la contraseña actual',
     newPassword: 'Nueva contraseña',
-    newPasswordPlaceholder: 'Introduzca la nueva contraseña (mín. 6 caracteres)',
+    newPasswordPlaceholder: 'Introduzca la nueva contraseña (mín. 8 caracteres)',
     confirmPassword: 'Confirmar nueva contraseña',
     confirmPasswordPlaceholder: 'Confirme la nueva contraseña',
     passwordsDoNotMatch: 'Las contraseñas no coinciden',
-    passwordTooShort: 'La contraseña debe tener al menos 6 caracteres',
+    passwordTooShort: 'La contraseña debe tener al menos 8 caracteres',
     changing: 'Cambiando...',
     success: 'Contraseña cambiada correctamente',
     failed: 'Error al cambiar la contraseña',
@@ -5453,6 +5519,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: 'Vuelve a introducir las URL y cabeceras ocultas para probar la conexión.',
+    reenterPassword: 'Vuelve a introducir la contraseña para probar la conexión.',
     offline: 'Desconectado',
     admin: 'Administración',
     openPlugAdminPage: 'Abrir la página de administración del enchufe',
@@ -5613,6 +5681,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: 'Vuelve a introducir las credenciales para probar la configuración modificada.',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5904,6 +5973,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: 'Ir a {{name}}',
+    open: 'Abrir {{name}}',
+    rightClick: 'Clic derecho',
     title: 'Atajos de teclado',
     navigation: 'Navegación',
     archivesSection: 'Archivos',

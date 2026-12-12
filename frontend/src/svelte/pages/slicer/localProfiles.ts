@@ -29,26 +29,16 @@ export const FILAMENT_TYPE_COLORS: Record<string, string> = {
   PP: 'ECF0F1',
   PET: '3498DB',
 };
-// Extract material type from preset name as fallback
+const materialToken = new RegExp(`\\b(?:${MATERIAL_TYPES.join('|')})\\b`, 'i');
+
 export function parseMaterialFromName(name: string): string | null {
-  const upper = name.toUpperCase();
-  for (const mat of MATERIAL_TYPES) {
-    if (new RegExp(`\\b${mat}\\b`).test(upper)) return mat;
-  }
-  return null;
+  return name.match(materialToken)?.[0].toUpperCase() ?? null;
 }
-// Extract vendor from preset name (text before the material type)
+
 export function parseVendorFromName(name: string): string | null {
-  // Strip printer/nozzle suffix first (e.g. "@BBL X1C")
   const clean = name.replace(/@.+$/, '').trim();
-  const upper = clean.toUpperCase();
-  for (const mat of MATERIAL_TYPES) {
-    const idx = upper.indexOf(mat);
-    if (idx > 0) {
-      const vendor = clean.slice(0, idx).trim();
-      // Skip if vendor looks like a generic prefix (e.g., "Generic", "Bambu")
-      if (vendor && vendor.length > 1) return vendor;
-    }
-  }
-  return null;
+  const index = clean.search(materialToken);
+  if (index <= 0) return null;
+  const vendor = clean.slice(0, index).trim();
+  return vendor.length > 1 ? vendor : null;
 }

@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import {
   api,
   getAuthToken,
@@ -44,10 +45,16 @@ function saveKiosk(token: string | null) {
 function readKiosk() {
   const target = new URL(location.href);
   const token = target.searchParams.get('token');
-  if (token) {
-    saveKiosk(token);
+  if (token !== null) {
     target.searchParams.delete('token');
     history.replaceState(history.state, '', target);
+  }
+  if (!/^\/spoolbuddy\/?$/.test(target.pathname)) {
+    saveKiosk(null);
+    return null;
+  }
+  if (token !== null) {
+    saveKiosk(/^bb_[a-zA-Z0-9_-]+$/.test(token) ? token : null);
   } else if (!pendingKiosk) {
     try {
       pendingKiosk = sessionStorage.getItem(kioskKey);
@@ -56,6 +63,21 @@ function readKiosk() {
     }
   }
   return pendingKiosk;
+}
+
+async function verifyUser(token: string, check: number) {
+  for (let attempt = 1; check === revision; attempt++) {
+    try {
+      const user = await api.getCurrentUser(token);
+      if (typeof user?.id !== 'number') throw new Error('Invalid current user');
+      return user;
+    } catch (error) {
+      if (check !== revision || isInvalidTokenError(error)) return null;
+      if (attempt === 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+    }
+  }
+  return null;
 }
 
 export async function refreshAuth() {
@@ -69,36 +91,27 @@ export async function refreshAuth() {
     if (typeof status?.auth_enabled !== 'boolean') throw new Error('Invalid authentication status');
     auth.authEnabled = status.auth_enabled;
     auth.requiresSetup = status.requires_setup;
-    const token = candidate ?? getAuthToken();
-    if (!auth.authEnabled || !token) {
+    const saved = getAuthToken();
+    if (!auth.authEnabled) {
+      saveKiosk(null);
       auth.user = null;
       return;
     }
-
-    // Only definitive rejections clear a saved login. A kiosk link stays
-    // separate from that login until its own credential has been verified.
-    for (let attempt = 1; attempt <= 3 && check === revision; attempt++) {
-      try {
-        const user = await api.getCurrentUser(token);
-        if (check !== revision) return;
-        if (typeof user?.id !== 'number') throw new Error('Invalid current user');
+    // A link is a separate candidate until the server confirms the kiosk
+    // designation. Declining or rejecting it leaves the existing login intact.
+    if (candidate && candidate !== saved) {
+      const user = await verifyUser(candidate, check);
+      if (check !== revision) return;
+      saveKiosk(null);
+      if (user?.is_kiosk === true && (!saved || window.confirm(i18n.t('login.replaceWithKiosk')))) {
+        setAuthToken(candidate, 'persistent');
         auth.user = user;
-        if (candidate) {
-          setAuthToken(candidate, 'persistent');
-          saveKiosk(null);
-        }
         return;
-      } catch (error) {
-        if (check !== revision) return;
-        if (isInvalidTokenError(error)) {
-          saveKiosk(null);
-          auth.user = null;
-          return;
-        }
-        if (attempt === 3) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
     }
+    saveKiosk(null);
+    const user = saved ? await verifyUser(saved, check) : null;
+    if (check === revision) auth.user = user;
   } catch {
     if (check === revision) auth.authUnavailable = true;
   } finally {
@@ -133,17 +146,6 @@ export async function logout() {
     await api.logout(previous);
   } catch {
     // The local session has already been closed.
-  }
-}
-
-export async function refreshUser() {
-  if (!auth.authEnabled || !getAuthToken()) return;
-  const check = ++revision;
-  try {
-    const user = await api.getCurrentUser();
-    if (check === revision) auth.user = user;
-  } catch {
-    if (check === revision) auth.authUnavailable = true;
   }
 }
 

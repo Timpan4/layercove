@@ -179,7 +179,7 @@ export function getSpoolmanFillLevel(
 export function computeInventoryFill(
   spool: { label_weight: number; weight_used: number | null } | null | undefined,
 ): number | null {
-  if (!spool || !(spool.label_weight > 0) || spool.weight_used == null) return null;
+  if (!spool || !(spool.label_weight > 0) || spool.weight_used === null || spool.weight_used === undefined) return null;
   return Math.round((Math.max(0, spool.label_weight - spool.weight_used) / spool.label_weight) * 100);
 }
 
@@ -188,7 +188,7 @@ export function computeEffectiveFill(
   remain: number | null | undefined,
   inventory?: number | null,
 ): number | null {
-  const ams = remain != null && remain >= 0 ? remain : null;
+  const ams = remain !== null && remain !== undefined && remain >= 0 ? remain : null;
   // A positive reading supersedes an exhausted inventory estimate (#676).
   const estimate = inventory === 0 && ams !== null && ams > 0 ? null : inventory;
   return spoolman ?? estimate ?? ams;
@@ -257,7 +257,7 @@ export function isPlaceholderDate(scheduledTime: string | null | undefined): boo
  * beat AMS slot 0 — backend clamps to 10_000.
  */
 function slotPriority(amsId: number | undefined, trayId: number | undefined): number {
-  if (amsId == null || amsId < 0) return 10_000;
+  if (amsId === null || amsId === undefined || amsId < 0) return 10_000;
   if (amsId >= 128) return 1_000 + (amsId - 128) * 4 + (trayId ?? 0);
   return amsId * 4 + (trayId ?? 0);
 }
@@ -367,7 +367,7 @@ export function filterFilamentsByNozzle<T extends { extruderId?: number }>(
   nozzleId: number | undefined | null,
 ): T[] {
   return loadedFilaments.filter(
-    (f) => nozzleId == null || f.extruderId === nozzleId
+    (f) => nozzleId === null || nozzleId === undefined || f.extruderId === nozzleId
   );
 }
 

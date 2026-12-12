@@ -11,6 +11,7 @@ WORKDIR /app/rust
 # Use the image toolchain. The development rust-toolchain.toml would fetch
 # another channel and development components during the build.
 COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/.cargo/config.toml ./.cargo/config.toml
 COPY rust/layercove-rs/Cargo.toml rust/layercove-rs/openapi.json ./layercove-rs/
 COPY rust/layercove-rs/migrations/ ./layercove-rs/migrations/
 COPY rust/layercove-rs/src/ ./layercove-rs/src/
@@ -43,6 +44,7 @@ COPY --from=frontend-builder /app/static/ ./static/
 COPY gcode_viewer/ ./gcode_viewer/
 COPY --from=rust-builder /app/rust/target/release/layercove-rs ./layercove-rs
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=755 deploy/layercove-probe.sh /usr/local/bin/layercove-probe
 # Virtual printers can bind 322 and 990 after the entrypoint drops privileges.
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
     && setcap cap_net_bind_service=+ep /app/layercove-rs
@@ -54,6 +56,6 @@ USER 1000:1000
 EXPOSE 322 990 3000 3002 6000 8000 8883 50000-50100
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD curl -fsS --noproxy '*' "http://127.0.0.1:${PORT}/health" >/dev/null || exit 1
+    CMD ["/usr/local/bin/layercove-probe", "health"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["/app/layercove-rs"]

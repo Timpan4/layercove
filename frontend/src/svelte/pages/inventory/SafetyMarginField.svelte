@@ -44,7 +44,7 @@
         })
       : t('forecast.safetyMarginHintG', {
           approx:
-            dailyRateG !== null
+            dailyRateG !== null && dailyRateG > 0
               ? t('forecast.safetyMarginHintGApprox', { days: Math.round(value / dailyRateG) })
               : '',
         }),
@@ -108,7 +108,7 @@
       {#if displayG !== null && unit === 'days'}<span class="text-lg font-semibold text-white"
           >≈ {displayG}g</span
         >{/if}
-      {#if unit === 'g' && dailyRateG !== null}<span class="text-lg font-semibold text-white"
+      {#if unit === 'g' && dailyRateG !== null && dailyRateG > 0}<span class="text-lg font-semibold text-white"
           >≈ {Math.round(value / dailyRateG)}d</span
         >{/if}
       <button onclick={onEdit} class="p-1 text-bambu-gray hover:text-white rounded transition-colors"

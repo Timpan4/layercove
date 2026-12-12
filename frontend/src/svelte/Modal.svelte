@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { containFocus } from './focus';
   import { onMount, type Snippet } from 'svelte';
 
   let {
@@ -16,38 +17,7 @@
 
   onMount(() => {
     if (!panel) return;
-    const dialog = panel;
-    const focusable = () =>
-      Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'a[href],button:not(:disabled),input:not(:disabled):not([hidden]),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]',
-        ),
-      );
-    const previous = document.activeElement;
-    (focusable()[0] ?? dialog).focus();
-    function keydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        close();
-      } else if (event.key === 'Tab') {
-        const elements = focusable();
-        const first = elements[0] ?? dialog;
-        const last = elements.at(-1) ?? dialog;
-        if (
-          document.activeElement === (event.shiftKey ? first : last) ||
-          !dialog.contains(document.activeElement)
-        ) {
-          event.preventDefault();
-          (event.shiftKey ? last : first).focus();
-        }
-      }
-    }
-    window.addEventListener('keydown', keydown, true);
-    return () => {
-      window.removeEventListener('keydown', keydown, true);
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
+    return containFocus(panel, close);
   });
 </script>
 

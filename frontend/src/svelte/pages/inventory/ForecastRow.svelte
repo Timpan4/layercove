@@ -243,7 +243,7 @@
               onSave={() => {
                 const v = parseInt(leadInput, 10);
                 if (!isNaN(v) && v >= 0) {
-                  upsert(v, f.settings?.safety_margin_value ?? 14, marginUnit);
+                  upsert(v, f.settings?.safety_margin_value ?? 14, f.settings?.safety_margin_unit ?? 'days');
                   editingLead = false;
                 }
               }}

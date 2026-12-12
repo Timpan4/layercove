@@ -55,8 +55,7 @@
       // If exactly one match, auto-select it
       if (matches.length === 1) {
         onCatalogIdChange(matches[0].id);
-      } else if (matches.length === 0) {
-        // No matches, clear selection to prevent stale catalog ID
+      } else {
         if (catalogId !== null) {
           onCatalogIdChange(null);
         }

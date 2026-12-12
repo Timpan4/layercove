@@ -83,12 +83,7 @@
     return { points, lt, maxDays: clampedMax, arrivalG, peakG, stockAtArrival };
   });
   // Determine break scenario: stock hits zero before arrival
-  const stockBreaksAt = $derived.by(() => {
-    if (!f || f.dailyRateG === null || f.dailyRateG <= 0) return null;
-    const zeroDay = Math.floor(f.totalRemainingG / f.dailyRateG);
-    if (zeroDay < f.effectiveLeadTimeDays) return zeroDay;
-    return null;
-  });
+  const stockBreaksAt = $derived(f?.stockBreakAlert ? f.daysRemaining : null);
   const hasBreak = $derived(stockBreaksAt !== null);
 </script>
 

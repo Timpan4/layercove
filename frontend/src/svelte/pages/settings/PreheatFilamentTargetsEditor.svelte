@@ -46,7 +46,12 @@
           max={60}
           step={1}
           value={current}
-          oninput={(e) => updateOne(key, parseInt(e.currentTarget.value, 10) || 0)}
+          oninput={(e) => {
+            if (e.currentTarget.value !== '') updateOne(key, e.currentTarget.valueAsNumber);
+          }}
+          onblur={(e) => {
+            if (e.currentTarget.value === '') e.currentTarget.value = String(current);
+          }}
           {disabled}
           class="w-16 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-xs text-right focus:outline-none focus:border-bambu-green disabled:opacity-50"
         />

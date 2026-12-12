@@ -603,3 +603,293 @@ async fn diagnostics_and_invalid_camera_routes_are_safe_without_devices() {
         .unwrap();
     assert!(matches!(invalid.status().as_u16(), 400 | 422));
 }
+
+#[tokio::test]
+async fn same_url_different_capture_modes_have_independent_streams() {
+    let server = Server::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fake = Fake::start(Router::new().route(
+        "/video",
+        get(move || {
+            let second = calls.fetch_add(1, Ordering::SeqCst) != 0;
+            async move { frame(second) }
+        }),
+    ))
+    .await;
+    let db = &server.app.db;
+    db.insert(
+        "printers",
+        json!({"id":1,"name":"Test","provider":"moonraker"}),
+    )
+    .await
+    .unwrap();
+    for (id, kind, field) in [(1, "snapshot", "snapshot_url"), (2, "mjpeg", "stream_url")] {
+        db.insert("printer_cameras",json!({"id":id,"printer_id":1,"name":kind,"source":"manual","source_uid":kind,"camera_type":kind,field:format!("{}/video",fake.url)})).await.unwrap();
+    }
+    let stream = |id| {
+        server
+            .client
+            .get(server.url(&format!("/api/v1/printers/1/cameras/{id}/stream?fps=1")))
+    };
+    let mut snapshot = send(stream(1), 200).await;
+    assert_eq!(first_frame(&mut snapshot).await, frame(false));
+    let mut video = send(stream(2), 200).await;
+    assert!(first_frame(&mut video).await == frame(true));
+}
+
+#[tokio::test]
+async fn saved_http_camera_authenticates_without_exposing_userinfo() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let server = Server::start().await;
+    let fake = Fake::start(Router::new().route(
+        "/still",
+        get(|headers: axum::http::HeaderMap| async move {
+            if headers
+                .get("authorization")
+                .is_some_and(|h| *h == format!("Basic {}", STANDARD.encode("fixture:synthetic+@")))
+            {
+                Ok(frame(false))
+            } else {
+                Err(axum::http::StatusCode::UNAUTHORIZED)
+            }
+        }),
+    ))
+    .await;
+    let url = format!(
+        "{}/still",
+        fake.url.replace("://", "://fixture:synthetic+%40@")
+    );
+    server.app.db.insert("printers",json!({"id":1,"name":"Test","external_camera_type":"snapshot","external_camera_enabled":true,"external_camera_url":url})).await.unwrap();
+    let result = send(
+        server
+            .client
+            .get(server.url("/api/v1/printers/1/camera/snapshot")),
+        200,
+    )
+    .await;
+    assert!(result.bytes().await.unwrap().as_ref() == frame(false));
+}
+
+#[tokio::test]
+async fn saved_rtsp_userinfo_only_reaches_upstream_as_basic_auth() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use tokio::io::AsyncReadExt;
+    let server = Server::start().await;
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let url = format!("rtsp://fixture:synthetic+%40@{addr}/video");
+    server.app.db.insert("printers",json!({"id":1,"name":"Test","external_camera_type":"rtsp","external_camera_enabled":true,"external_camera_url":url})).await.unwrap();
+    let upstream = async {
+        let (mut client, _) = socket.accept().await.unwrap();
+        let mut buf = Vec::new();
+        while !buf.ends_with(b"\r\n\r\n") {
+            assert!(buf.len() < 8192);
+            buf.push(client.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(buf).unwrap();
+        assert!(request.starts_with(&format!("OPTIONS rtsp://{addr}/video RTSP/1.0")));
+        assert!(!request.contains("synthetic"));
+        request.lines().any(|line| {
+            line == format!(
+                "Authorization: Basic {}",
+                STANDARD.encode("fixture:synthetic+@")
+            )
+        })
+    };
+    let photo = server
+        .client
+        .get(server.url("/api/v1/printers/1/camera/snapshot"))
+        .send();
+    let (authenticated, response) = timeout(Duration::from_secs(8), async {
+        tokio::join!(upstream, photo)
+    })
+    .await
+    .unwrap();
+    assert!(
+        !response
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("synthetic")
+    );
+    assert!(authenticated);
+}
+
+#[tokio::test]
+async fn discovery_matches_only_the_configured_origin_and_its_local_aliases() {
+    let server = Server::start().await;
+    let fake=Fake::start(Router::new()
+        .route("/server/webcams/list",get(||async{Json(json!({"result":{"webcams":[
+            {"uid":"other-host","service":"mjpegstreamer","stream_url":"http://camera.invalid:8080/video"},
+            {"uid":"other-port","service":"mjpegstreamer","stream_url":"http://localhost:8081/video"},
+            {"uid":"match","service":"mjpegstreamer","stream_url":"http://localhost:8080/video"}
+        ]}}))}))
+        .route("/server/webcams/test",post(||async{Json(json!({"result":{}}))}))).await;
+    let db = &server.app.db;
+    db.insert("printers",json!({"id":1,"name":"Test","provider":"moonraker","external_camera_url":"http://localhost:8080/video","external_camera_enabled":true,"camera_rotation":90})).await.unwrap();
+    db.insert(
+        "moonraker_printer_configs",
+        json!({"printer_id":1,"base_url":fake.url}),
+    )
+    .await
+    .unwrap();
+    let rows = value(
+        server
+            .client
+            .post(server.url("/api/v1/printers/1/cameras/sync")),
+    )
+    .await;
+    assert_eq!(rows[0]["source_uid"], "match");
+    assert_eq!(rows[0]["rotation"], 90);
+}
+
+#[tokio::test]
+async fn camera_lease_transfers_between_processes() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    const VOLUME: &str = "LAYERCOVE_CAMERA_TEST_VOLUME";
+    const PORT: &str = "LAYERCOVE_CAMERA_TEST_PORT";
+    async fn viewer(server: &Server, port: u16) -> Response {
+        server.app.db.insert("printers",json!({"id":1,"name":"Test","external_camera_enabled":true,"external_camera_type":"mjpeg","external_camera_url":format!("http://127.0.0.1:{port}/video")})).await.unwrap();
+        send(
+            server
+                .client
+                .get(server.url("/api/v1/printers/1/camera/stream")),
+            200,
+        )
+        .await
+    }
+    if let Some(volume) = std::env::var_os(VOLUME) {
+        let isolated = Server::start().await;
+        let mut app = isolated.app.clone();
+        app.data_dir = volume.into();
+        let server = Server::with_app(app).await;
+        let mut producer = viewer(&server, std::env::var(PORT).unwrap().parse().unwrap()).await;
+        assert!(first_frame(&mut producer).await == frame(false));
+        println!("producer ready");
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        return;
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let calls = opens.clone();
+    let fake = Fake::start(Router::new().route(
+        "/video",
+        get(move || {
+            let takeover = calls.fetch_add(1, Ordering::SeqCst) > 0;
+            async move {
+                Body::from_stream(async_stream::stream! {
+                    yield Ok::<_,std::io::Error>(frame(takeover));
+                    std::future::pending::<()>().await;
+                })
+            }
+        }),
+    ))
+    .await;
+    let port = url::Url::parse(&fake.url).unwrap().port().unwrap();
+    let server = Server::start().await;
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "camera_lease_transfers_between_processes",
+            "--nocapture",
+        ])
+        .env(VOLUME, &server.app.data_dir)
+        .env(PORT, port.to_string())
+        .env_remove("LAYERCOVE_TEST_PG_SCHEMAS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    timeout(Duration::from_secs(10), async {
+        while !lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("producer exited")
+            .ends_with("producer ready")
+        {}
+    })
+    .await
+    .unwrap();
+    let mut follower = viewer(&server, port).await;
+    assert!(first_frame(&mut follower).await == frame(false));
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    drop(child.stdin.take());
+    assert!(
+        timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert!(first_frame(&mut follower).await == frame(true));
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn discovery_keeps_existing_private_camera_configuration() {
+    let server = Server::start().await;
+    let fake=Fake::start(Router::new()
+        .route("/server/webcams/list",get(||async{Json(json!({"result":{"webcams":[
+            {"uid":"public","service":"mjpegstreamer","stream_url":"http://camera.invalid/video"}
+        ]}}))}))
+        .route("/server/webcams/test",post(||async{Json(json!({"result":{}}))}))).await;
+    let db = &server.app.db;
+    let original = "http://fixture:synthetic@camera.invalid/video";
+    db.insert("printers",json!({"id":1,"name":"Test","provider":"moonraker","external_camera_url":original,"external_camera_enabled":true})).await.unwrap();
+    db.insert(
+        "moonraker_printer_configs",
+        json!({"printer_id":1,"base_url":fake.url}),
+    )
+    .await
+    .unwrap();
+    let rows = value(
+        server
+            .client
+            .post(server.url("/api/v1/printers/1/cameras/sync")),
+    )
+    .await;
+    assert!(!rows.to_string().contains("synthetic"));
+    assert!(db.get("printers", 1).await.unwrap()["external_camera_url"] == original);
+}
+
+#[tokio::test]
+async fn restore_does_not_reuse_another_host_with_the_same_path() {
+    let server = Server::start().await;
+    let db = &server.app.db;
+    db.insert(
+        "printers",
+        json!({"id":1,"name":"Test","provider":"moonraker"}),
+    )
+    .await
+    .unwrap();
+    // Use real generated IDs so the restore insert advances the same sequence.
+    let camera = |source: &str, host: &str, missing: Option<&str>| {
+        db.insert("printer_cameras",json!({
+            "printer_id":1,"source":source,"source_uid":host,"name":host,
+            "camera_type":"mjpeg","stream_url":format!("http://{host}/video"),"missing_since":missing
+        }))
+    };
+    let other = camera("manual", "one.invalid", None).await.unwrap();
+    let removed = camera("moonraker", "two.invalid", Some("2020-01-01T00:00:00Z"))
+        .await
+        .unwrap();
+    let path = format!(
+        "/api/v1/printers/1/cameras/{}/restore-as-manual",
+        removed["id"]
+    );
+    let restore = || server.client.post(server.url(&path));
+    let manual = value(restore()).await;
+    assert_ne!(manual["id"], other["id"]);
+    assert!(manual.get("stream_url").is_none());
+    let saved = db
+        .one("printer_cameras", json!({"id":manual["id"]}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved["stream_url"], "http://two.invalid/video");
+    assert_eq!(manual["id"], value(restore()).await["id"]);
+}

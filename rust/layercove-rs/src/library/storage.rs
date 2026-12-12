@@ -36,19 +36,39 @@ pub(super) async fn directory(app: &App, relative: &str) -> ApiResult<PathBuf> {
 
 /// Resolve an authorized library row, including an operator-approved external
 /// mount. Callers must check visibility and active status before opening it.
-pub async fn source(app: &App, row: &Value) -> ApiResult<PathBuf> {
+pub(super) async fn source(app: &App, row: &Value) -> ApiResult<std::fs::File> {
     if external(row) {
         let fid = row["folder_id"]
             .as_i64()
             .ok_or_else(|| ApiError::bad("Missing external folder"))?;
         let folder = app.db.get(FOLDERS, fid).await?;
-        return external::source(app, &folder, string(row, "file_path")).await;
+        return Ok(external::source(app, &folder, string(row, "file_path"))
+            .await?
+            .2);
     }
     let path = app.file(required(row, "file_path")?)?;
     if !fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
         return Err(ApiError::not_found("File not found on disk"));
     }
-    Ok(path)
+    Ok(fs::File::open(path).await?.into_std().await)
+}
+
+/// Keep a private copy for queue consumers that require a stable pathname.
+pub async fn snapshot(app: &App, row: &Value) -> ApiResult<TempPath> {
+    let file = source(app, row).await?;
+    let dir = directory(app, FILE_DIR).await?;
+    let ext = classify(required(row, "filename")?);
+    check_name(&ext)?;
+    blocking(move || {
+        let mut out = tempfile::Builder::new()
+            .suffix(&format!(".{ext}"))
+            .tempfile_in(dir)?;
+        if std::io::copy(&mut file.take(MAX_BYTES + 1), &mut out)? > MAX_BYTES {
+            return Err(ApiError::new(413, "File too large"));
+        }
+        Ok(out.into_temp_path())
+    })
+    .await
 }
 
 // Destructive operations are restricted to managed storage. External originals
@@ -120,8 +140,7 @@ impl Writer {
     }
 }
 
-pub(super) async fn stage_copy(path: &DiskPath, dir: &DiskPath) -> ApiResult<Staged> {
-    let mut reader = fs::File::open(path).await?;
+pub(super) async fn stage_copy(mut reader: fs::File, dir: &DiskPath) -> ApiResult<Staged> {
     let mut writer = Writer::at(dir, MAX_BYTES)?;
     let mut buf = vec![0; 128 * 1024];
     loop {
@@ -208,6 +227,35 @@ pub(super) async fn folder(app: &App, folder_id: Option<i64>) -> ApiResult<Value
     Ok(row)
 }
 
+enum Publication {
+    Managed(TempPath, PathBuf),
+    External(external::Upload),
+}
+
+impl Publication {
+    async fn prepare(path: TempPath, dest: PathBuf, external: bool) -> ApiResult<Self> {
+        if !external {
+            return Ok(Self::Managed(path, dest));
+        }
+        blocking(move || {
+            let parent = dest
+                .parent()
+                .ok_or_else(|| ApiError::bad("Invalid target"))?;
+            Ok(Self::External(external::Upload::stage(
+                parent,
+                std::fs::File::open(path)?,
+            )?))
+        })
+        .await
+    }
+    fn finish(self, name: &str) -> ApiResult<()> {
+        match self {
+            Self::Managed(path, dest) => keep(publish(path, &dest)?),
+            Self::External(upload) => upload.publish(name),
+        }
+    }
+}
+
 pub(super) struct Import<'a> {
     pub name: &'a str,
     pub folder_id: Option<i64>,
@@ -218,22 +266,21 @@ pub(super) struct Import<'a> {
 pub(super) async fn save(
     app: &App,
     actor: &Actor,
-    mut file: Staged,
+    file: Staged,
     input: Import<'_>,
 ) -> ApiResult<(Value, bool)> {
     let name = input.name;
     let kind = classify(name);
     let target = folder(app, input.folder_id).await?;
     let (dest, stored) = destination(app, &target, name).await?;
-    let (metadata, thumb) = media::inspect(file.path.to_path_buf(), &kind, input.stl).await?;
+    let (metadata, thumb) = media::inspect(
+        fs::File::open(&file.path).await?.into_std().await,
+        &kind,
+        input.stl,
+    )
+    .await?;
     let thumbnail = thumbnail_file(app, thumb).await?;
-    if external(&target) {
-        file = stage_copy(
-            &file.path,
-            dest.parent().ok_or_else(|| ApiError::bad("Invalid path"))?,
-        )
-        .await?;
-    }
+    let publication = Publication::prepare(file.path, dest, external(&target)).await?;
     let mut tx = app.db.begin().await?;
     if folders::target(&mut tx, input.folder_id).await? != target {
         return Err(ApiError::conflict("Folder changed during upload"));
@@ -259,12 +306,13 @@ pub(super) async fn save(
         "thumbnail_path":thumbnail.as_ref().map(|(name,_)|name),"file_metadata":metadata,
         "source_type":input.makerworld.map(|_|"makerworld"),"source_url":input.makerworld});
     let mut row = tx.insert(FILES, row).await?;
-    let saved = publish(file.path, &dest)?;
-    tx.commit().await?;
-    keep(saved)?;
+    publication.finish(name)?;
+    // After COMMIT is submitted even cancellation or a lost response may
+    // mean success. Retain published files on that ambiguous boundary.
     if let Some((_, thumb)) = thumbnail {
         keep(thumb)?;
     }
+    tx.commit().await?;
     row["duplicate_of"] = json!(duplicate);
     Ok((row, false))
 }
@@ -339,9 +387,8 @@ pub(super) async fn upload(
 }
 
 pub(super) type Archive = zip::ZipArchive<std::fs::File>;
-pub(super) fn archive(path: &DiskPath) -> ApiResult<Archive> {
-    let zip = Archive::new(std::fs::File::open(path)?)
-        .map_err(|_| ApiError::bad("Invalid or corrupted ZIP file"))?;
+pub(super) fn archive(file: std::fs::File) -> ApiResult<Archive> {
+    let zip = Archive::new(file).map_err(|_| ApiError::bad("Invalid or corrupted ZIP file"))?;
     crate::package::check_size(&zip, MAX_BYTES)?;
     Ok(zip)
 }
@@ -351,7 +398,7 @@ struct Entry {
     file: Staged,
 }
 fn unpack(file: Staged, dir: PathBuf) -> ApiResult<(Vec<Entry>, Vec<Value>)> {
-    let mut zip = archive(&file.path)?;
+    let mut zip = archive(std::fs::File::open(&file.path)?)?;
     let (mut entries, mut errors) = (Vec::new(), Vec::new());
     let mut remaining = MAX_BYTES;
     let mut buf = vec![0; 128 * 1024];
@@ -370,7 +417,10 @@ fn unpack(file: Staged, dir: PathBuf) -> ApiResult<(Vec<Entry>, Vec<Value>)> {
             continue;
         }
         let names: Vec<_> = name.split('/').map(str::to_owned).collect();
-        if item.is_symlink() || names.len() > 64 || names.iter().any(|s| check_name(s).is_err()) {
+        if item.is_symlink()
+            || names.len() > folders::MAX_DEPTH
+            || names.iter().any(|s| check_name(s).is_err())
+        {
             errors.push(json!({"filename":name,"error":"Unsafe ZIP entry"}));
             continue;
         }
@@ -425,6 +475,21 @@ pub(super) async fn extract(
     let mut created = 0;
     let mut folders = HashMap::new();
     let mut files = Vec::new();
+    let height = entries
+        .iter()
+        .map(|e| {
+            if opts.preserve_structure {
+                e.names.len() - 1
+            } else {
+                0
+            }
+        })
+        .max()
+        .unwrap_or(0)
+        + usize::from(opts.create_folder_from_zip && !entries.is_empty());
+    let mut tx = app.db.begin().await?;
+    folders::check_height(&mut tx, opts.folder_id, height).await?;
+    let mut prepared = Vec::new();
     for mut entry in entries {
         let filename = entry
             .names
@@ -443,22 +508,24 @@ pub(super) async fn extract(
                 parent = Some(*child);
                 continue;
             }
-            let mut tx = app.db.begin().await?;
             let (child, new) = folders::get_or_create(&mut tx, parent, &key.1).await?;
-            tx.commit().await?;
             folders.insert(key, child);
             if new {
                 created += 1
             }
             parent = Some(child);
         }
+        prepared.push((filename, parent, entry.file));
+    }
+    tx.commit().await?;
+    for (filename, parent, file) in prepared {
         let input = Import {
             name: &filename,
             folder_id: parent,
             stl: opts.generate_stl_thumbnails,
             makerworld: None,
         };
-        match save(&app, &actor, entry.file, input).await {
+        match save(&app, &actor, file, input).await {
             Ok((row, _)) => {
                 files.push(json!({"filename":filename,"file_id":row["id"],"folder_id":parent}))
             }
@@ -490,8 +557,17 @@ pub(super) async fn relocate(
     } else {
         None
     };
-    let Ok(src) = source(app, row).await else {
-        return Ok(Err(("source_missing", "Source file missing on disk")));
+    let (src, original) = if let Some(folder) = &from {
+        let Ok((dir, leaf, file)) = external::source(app, folder, string(row, "file_path")).await
+        else {
+            return Ok(Err(("source_missing", "Source file missing on disk")));
+        };
+        (file.try_clone()?, Some((dir, leaf, file)))
+    } else {
+        let Ok(file) = source(app, row).await else {
+            return Ok(Err(("source_missing", "Source file missing on disk")));
+        };
+        (file, None)
     };
     let name = string(row, "filename");
     if check_name(name).is_err() {
@@ -500,11 +576,12 @@ pub(super) async fn relocate(
     let Ok((dest, stored)) = destination(app, target, name).await else {
         return Ok(Err(("target_inaccessible", "Target is unavailable")));
     };
-    let dir = dest
-        .parent()
-        .ok_or_else(|| ApiError::bad("Invalid target"))?;
-    let Ok(copy) = stage_copy(&src, dir).await else {
+    let dir = directory(app, FILE_DIR).await?;
+    let Ok(copy) = stage_copy(fs::File::from_std(src), &dir).await else {
         return Ok(Err(("copy_failed", "Copy failed")));
+    };
+    let Ok(publication) = Publication::prepare(copy.path, dest, external(target)).await else {
+        return Ok(Err(("copy_failed", "Cannot stage destination file")));
     };
     let mut tx = app.db.begin().await?;
     let fid = id(row)?;
@@ -518,8 +595,9 @@ pub(super) async fn relocate(
     {
         return Ok(Err(("changed", "Source changed during move")));
     }
-    let copy_path = match publish(copy.path, &dest) {
-        Ok(path) => path,
+    tx.update(FILES,fid,json!({"folder_id":target["id"],"is_external":external(target),"file_path":stored,"file_size":copy.size,"file_hash":copy.hash})).await?;
+    match publication.finish(name) {
+        Ok(()) => (),
         Err(e) if e.status == StatusCode::CONFLICT => {
             return Ok(Err((
                 "name_collision",
@@ -528,25 +606,27 @@ pub(super) async fn relocate(
         }
         Err(_) => return Ok(Err(("copy_failed", "Cannot write destination file"))),
     };
-    tx.update(FILES,fid,json!({"folder_id":target["id"],"is_external":external(target),"file_path":stored,"file_size":copy.size,"file_hash":copy.hash})).await?;
+
     tx.commit().await?;
-    keep(copy_path)?;
-    if let Err(e) = fs::remove_file(src).await
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
+    let removed = if let Some((dir, leaf, file)) = original {
+        blocking(move || Ok(dir.remove(&leaf, &file)?)).await
+    } else {
+        fs::remove_file(app.file(required(row, "file_path")?)?)
+            .await
+            .map_err(ApiError::from)
+    };
+    if removed.is_err() {
         tracing::warn!(fid, "Could not remove source after file move");
     }
     Ok(Ok(()))
 }
 
 pub(super) async fn stream(
-    path: &DiskPath,
+    file: std::fs::File,
     mime: &str,
     download_name: Option<&str>,
 ) -> ApiResult<Response> {
-    let file = fs::File::open(path)
-        .await
-        .map_err(|_| ApiError::not_found("File not found on disk"))?;
+    let file = fs::File::from_std(file);
     let length = file.metadata().await?.len();
     let mut response = Response::builder()
         .header(header::CONTENT_TYPE, mime)
@@ -574,7 +654,7 @@ pub(super) async fn stream(
 
 async fn send(app: &App, row: &Value) -> ApiResult<Response> {
     stream(
-        &source(app, row).await?,
+        source(app, row).await?,
         "application/octet-stream",
         Some(string(row, "filename")),
     )
@@ -632,5 +712,106 @@ pub(super) async fn thumbnail(
         "webp" => "image/webp",
         _ => "image/png",
     };
-    stream(&path, mime, None).await
+    let file = fs::File::open(path)
+        .await
+        .map_err(|_| ApiError::not_found("File not found on disk"))?;
+    stream(file.into_std().await, mime, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Server;
+    use futures_util::task::{ArcWake, waker};
+    use std::{sync::Arc, task::Context};
+
+    struct Signal(tokio::sync::Notify);
+    impl ArcWake for Signal {
+        fn wake_by_ref(this: &Arc<Self>) {
+            this.0.notify_one();
+        }
+    }
+
+    // Stop polling the request as soon as another connection sees the commit.
+    // The database worker can finish while the caller has yet to resume.
+    async fn cancel_at_commit<T>(
+        app: &App,
+        request: impl Future<Output = ApiResult<T>>,
+        column: &str,
+    ) -> Value {
+        let signal = Arc::new(Signal(tokio::sync::Notify::new()));
+        let waker = waker(signal.clone());
+        let mut request = Box::pin(request);
+        loop {
+            let poll = request.as_mut().poll(&mut Context::from_waker(&waker));
+            let done = poll.is_ready();
+            if let std::task::Poll::Ready(result) = poll {
+                result.unwrap();
+            } else {
+                signal.0.notified().await;
+            }
+            if let Some(row) = app
+                .db
+                .list(FILES)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|r| !r[column].is_null())
+            {
+                return row;
+            }
+            assert!(!done, "request completed without publishing {column}");
+        }
+    }
+
+    async fn upload(app: &App, stl: bool) -> ApiResult<(Value, bool)> {
+        let actor = Actor {
+            user_id: None,
+            username: None,
+            api_key_id: None,
+            printer_ids: None,
+            is_admin: true,
+            auth_enabled: false,
+            permissions: HashSet::new(),
+        };
+        let mut writer = Writer::new(app, MAX_BYTES).await?;
+        writer.push(b"solid cube\nfacet normal 0 0 1\n outer loop\n  vertex 0 0 0\n  vertex 1 0 0\n  vertex 1 1 0\n endloop\nendfacet\nendsolid cube\n").await?;
+        save(
+            app,
+            &actor,
+            writer.finish().await?,
+            Import {
+                name: "part.stl",
+                folder_id: None,
+                stl,
+                makerworld: None,
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn cancelled_upload_keeps_committed_files() {
+        let s = Server::start().await;
+        let row = cancel_at_commit(&s.app, upload(&s.app, true), "file_path").await;
+        for column in ["file_path", "thumbnail_path"] {
+            assert!(
+                s.app.file(row[column].as_str().unwrap()).unwrap().is_file(),
+                "{column}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_regeneration_keeps_committed_thumbnail() {
+        let s = Server::start().await;
+        let (row, _) = upload(&s.app, false).await.unwrap();
+        let saved = cancel_at_commit(&s.app, stl::regenerate(&s.app, &row), "thumbnail_path").await;
+        assert!(
+            s.app
+                .file(saved["thumbnail_path"].as_str().unwrap())
+                .unwrap()
+                .is_file()
+        );
+    }
 }

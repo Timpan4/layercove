@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { backdrop } from './dom';
+  import { backdrop, dismissOnEscape } from './dom';
 
   import { type Snippet } from 'svelte';
 
@@ -12,14 +12,21 @@
     icon: Snippet;
     children: Snippet;
   } = $props();
+  let trigger = $state<HTMLButtonElement>();
+  function dismiss() {
+    isOpen = false;
+    trigger?.focus();
+  }
   let isOpen = $state.raw(false);
 </script>
 
-<div class="relative">
+<div use:dismissOnEscape={isOpen ? dismiss : undefined} class="relative">
   <button
+    bind:this={trigger}
     type="button"
     onclick={() => (isOpen = !isOpen)}
     class="h-8 w-8 rounded-lg border bg-bambu-dark border-bambu-dark-tertiary text-white hover:bg-bambu-dark-tertiary transition-colors flex items-center justify-center"
+    aria-expanded={isOpen}
     aria-label={label}
     title={label}
   >

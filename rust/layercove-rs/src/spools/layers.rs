@@ -92,6 +92,11 @@ fn read(path: PathBuf, plate: Option<i64>) -> Option<(Value, Value)> {
         let mut words = line.split_ascii_whitespace();
         let Some(cmd) = words.next() else { continue };
         let arg = |letter: char| words.clone().find_map(|s| s.strip_prefix(letter));
+        // Absolute E (including G92 resets) needs a position-aware parser.
+        // Discard the whole partial map and let accounting use job progress.
+        if cmd.eq_ignore_ascii_case("M82") {
+            return None;
+        }
         match cmd {
             "M73" => {
                 let Some(layer) = arg('L').and_then(|v| v.parse::<u32>().ok()) else {

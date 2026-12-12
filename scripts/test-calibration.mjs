@@ -18,6 +18,7 @@ const env = { ...process.env, HOST: '127.0.0.1', PORT: '0', DATA_DIR: directory,
   SLICER_API_URL: sidecar.origin, STATIC_DIR: join(root, 'static'), NO_COLOR: '1', RUST_LOG: 'info' }
 for (const name of ['DATABASE_URL','MFA_ENCRYPTION_KEY','JWT_SECRET_KEY','LAYERCOVE_SECRET_ENCRYPTION_KEY']) delete env[name]
 let server
+let logs
 try {
   const migrate = Bun.spawn([executable], { cwd: root, env: {...env, LAYERCOVE_ROLE:'migrate'}, stderr:'inherit' })
   assert.equal(await migrate.exited, 0, 'Migration failed')
@@ -43,6 +44,12 @@ try {
       address = text.match(/address=(127\.0\.0\.1:\d+)\s/)?.[1]
     }
     reader.releaseLock()
+    // Keep the pipe flowing during setup and Playwright without retaining logs.
+    logs = server.stdout.pipeTo(new WritableStream()).catch(error => {
+      console.error('Could not drain calibration logs', error)
+      server.kill()
+      process.exitCode = 1
+    })
   } finally { clearTimeout(startup) }
   const base = 'http://' + address
   async function post(path, payload) {
@@ -58,7 +65,7 @@ try {
     const setting={...preset.content}
     // Bundled profiles are already fully resolved by the sidecar.
     delete setting.inherits
-    if(kind!=='printer')setting.compatible_printers=[names.printer]
+    if (kind !== 'printer') setting.compatible_printers = [names.printer]
     if(kind==='filament') {
       setting.nozzle_temperature=['210']
       setting.nozzle_temperature_initial_layer=['210']
@@ -71,5 +78,6 @@ try {
   assert.equal(await browser.exited,0,'Calibration preview failed')
 } finally {
   if (server) {server.kill('SIGTERM');await server.exited}
+  await logs
   await rm(directory,{recursive:true,force:true})
 }

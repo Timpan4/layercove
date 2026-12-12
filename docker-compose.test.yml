@@ -19,8 +19,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    ports:
-      - "127.0.0.1:${LAYERCOVE_TEST_PORT:-8001}:8000"
     environment:
       DATA_DIR: /data
       PORT: "8000"

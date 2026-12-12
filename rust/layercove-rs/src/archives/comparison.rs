@@ -1,21 +1,5 @@
 use super::*;
 
-pub(super) fn mark_duplicates(rows: &mut [Value]) {
-    let mut groups = HashMap::<String, Vec<usize>>::new();
-    for (n, row) in rows.iter().enumerate().rev() {
-        if let Some(hash) = row["content_hash"].as_str().filter(|s| !s.is_empty()) {
-            groups.entry(hash.into()).or_default().push(n);
-        }
-    }
-    for positions in groups.values().filter(|g| g.len() > 1) {
-        let first = rows[positions[0]]["id"].clone();
-        for (sequence, &pos) in positions.iter().enumerate() {
-            rows[pos]["duplicate_count"] = json!(positions.len() - 1);
-            rows[pos]["duplicate_sequence"] = json!(sequence);
-            rows[pos]["original_archive_id"] = first.clone();
-        }
-    }
-}
 fn same(a: &Value, b: &Value, key: &str) -> bool {
     !string(a, key).is_empty() && a[key] == b[key]
 }

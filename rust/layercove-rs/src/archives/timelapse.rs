@@ -367,7 +367,7 @@ pub(super) async fn process(
     }
     let dir = path.parent().ok_or_else(absent)?;
     let target = if replace {
-        path.clone()
+        path.with_extension("mp4")
     } else {
         dir.join(&filename)
     };
@@ -422,10 +422,18 @@ pub(super) async fn process(
         return Err(ApiError::conflict("Timelapse changed during processing"));
     }
     let (message, output) = if replace {
-        (
-            "Timelapse replaced successfully".to_owned(),
-            row["timelapse_path"].clone(),
-        )
+        let mut output = row["timelapse_path"].clone();
+        if target != path {
+            if target.exists() {
+                return Err(ApiError::conflict(
+                    "A different file already uses this name",
+                ));
+            }
+            output = json!(files::relative(&app, &target)?);
+            tx.update(ARCHIVES, i, json!({"timelapse_path":output}))
+                .await?;
+        }
+        ("Timelapse replaced successfully".to_owned(), output)
     } else {
         let rel = target
             .strip_prefix(app.data_dir.canonicalize()?)

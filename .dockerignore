@@ -7,6 +7,7 @@
 !deploy/
 deploy/*
 !deploy/docker-entrypoint.sh
+!deploy/layercove-probe.sh
 !deploy/smoke-test.mjs
 
 **/.env

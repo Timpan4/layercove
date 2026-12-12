@@ -8,6 +8,12 @@ LayerCove does not open Bambuddy or BambuTrack databases implicitly. If `bambudd
 
 The Rust migration targets the current LayerCove 0.2.5 schema. There is no general migration chain for older Bambuddy databases. Rehearse the upgrade with a disposable copy and disconnected devices first.
 
+The image starts as UID and GID 1000 by default. Check the owner and permissions of existing data, log and backup mounts before replacing the image. When those mounts already belong to a different service account, pass its numeric IDs to Docker, for example `--user 1004:1004`, or set `user: "1004:1004"` in Compose. A non-root entrypoint cannot change ownership and does not apply `PUID` or `PGID`.
+
+If a local volume needs initialization, run the migration with `--user 0:0 -e PUID=1004 -e PGID=1004` using your chosen IDs. The shipped Compose file uses this mode. The entrypoint checks access as the service account, repairs inaccessible directories if permitted and drops privileges. For root-squashed network storage, grant access on the storage server before startup.
+
+The Bambu connector verifies the manufacturer's certificate chain and the serial number stored on each printer. Check the serial numbers before upgrading. An unrecognized certificate or a different serial stops the connection before credentials are sent. The [manufacturer certificate bundle](https://github.com/bambulab/BambuStudio/blob/master/resources/cert/printer.cer) is dedicated to these printer connections.
+
 1. Let active jobs finish, pause dispatch and record any pending commands. Stop every Python instance and the old internal Rust pilot before starting a Rust worker. The old scheduler does not participate in worker election.
 2. Keep the original data and log volumes. The new image mounts them at `/data` and `/data/logs`. Stored paths starting with `/app/data/` resolve within the current data directory. Preserve external library mounts at their original absolute paths.
 3. Preserve `DATABASE_URL`, `JWT_SECRET_KEY` and `LAYERCOVE_SECRET_ENCRYPTION_KEY` if set. File-backed installs need the original `.jwt_secret` and `.mfa_encryption_key`. Do not replace these files or point different replicas at different keys. Review `APP_URL` and the additional names in `LAYERCOVE_TRUSTED_HOSTS`.

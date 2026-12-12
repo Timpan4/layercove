@@ -52,8 +52,17 @@ pub(in crate::slicer) async fn started(tx: &mut Tx, job: &Value) -> ApiResult<Op
     if run["status"] != "queued" {
         return Err(ApiError::conflict("Run no longer queued"));
     }
-    tx.update(RUN, rid, json!({"status":"slicing","started_at":now()}))
-        .await?;
+    if tx
+        .update_where(
+            RUN,
+            json!({"id":rid,"status":"queued"}),
+            json!({"status":"slicing","started_at":now()}),
+        )
+        .await?
+        != 1
+    {
+        return Err(ApiError::conflict("Run no longer queued"));
+    }
     Ok(Some(rid))
 }
 pub(in crate::slicer) async fn failed(
@@ -69,7 +78,17 @@ pub(in crate::slicer) async fn failed(
     }
     let rid = id(&run)?;
     let fields = json!({"status":"failed","error_message":format!("Slice failed: {message}"),"completed_at":now()});
-    tx.update(RUN, rid, fields.clone()).await?;
+    if tx
+        .update_where(
+            RUN,
+            json!({"id":rid,"status":run["status"]}),
+            fields.clone(),
+        )
+        .await?
+        != 1
+    {
+        return Err(ApiError::conflict("Run changed during failure"));
+    }
     tx.update_where(
         JOB,
         json!({"pipeline_run_id":rid,"status":"pending"}),
@@ -81,6 +100,17 @@ pub(in crate::slicer) async fn failed(
 pub(in crate::slicer) async fn dispatch(tx: &mut Tx, rid: i64, artifact: i64) -> ApiResult<()> {
     let run = tx.get(RUN, rid).await?;
     if run["status"] != "slicing" {
+        return Err(ApiError::conflict("Run no longer slicing"));
+    }
+    if tx
+        .update_where(
+            RUN,
+            json!({"id":rid,"status":"slicing"}),
+            json!({"status":"dispatching","sliced_library_file_id":artifact}),
+        )
+        .await?
+        != 1
+    {
         return Err(ApiError::conflict("Run no longer slicing"));
     }
     let slice = tx
@@ -128,154 +158,200 @@ pub(in crate::slicer) async fn dispatch(tx: &mut Tx, rid: i64, artifact: i64) ->
         )
         .await?;
     }
-    tx.update(
-        RUN,
-        rid,
-        json!({"status":"dispatching","sliced_library_file_id":artifact}),
-    )
-    .await?;
+
     Ok(())
 }
 
-async fn hydrate(tx: &mut Tx, mut run: Value, save: bool) -> ApiResult<(Value, bool)> {
-    let rid = id(&run)?;
-    let pipeline = tx
-        .one(PIPE, json!({"id":run["pipeline_id"]}))
+async fn selected(tx: &mut Tx, table: &str, field: &str, ids: Vec<i64>) -> ApiResult<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut query = tx.select(table, &json!({}))?;
+    query.in_ids(field, &ids)?;
+    query.rows(tx).await
+}
+
+async fn indexed(tx: &mut Tx, table: &str, ids: Vec<i64>) -> ApiResult<HashMap<i64, Value>> {
+    selected(tx, table, "id", ids)
         .await?
-        .unwrap_or_default();
-    run["pipeline_name"] = pipeline["name"].clone();
-    for key in [
-        "target_kind",
-        "target_printer_id",
-        "target_model_class",
-        "fanout_strategy",
-    ] {
-        run[key] = pipeline[key].clone();
+        .into_iter()
+        .map(|r| Ok((id(&r)?, r)))
+        .collect()
+}
+
+fn lookup<'a>(rows: &'a HashMap<i64, Value>, key: &Value) -> &'a Value {
+    key.as_i64()
+        .and_then(|i| rows.get(&i))
+        .unwrap_or(&Value::Null)
+}
+
+// Fetch related rows once per page, including for the pipeline list's last runs.
+async fn hydrate_many(tx: &mut Tx, rows: Vec<Value>, save: bool) -> ApiResult<Vec<(Value, bool)>> {
+    let keys = |field: &str| rows.iter().filter_map(|r| r[field].as_i64()).collect();
+    let pipelines = indexed(tx, PIPE, keys("pipeline_id")).await?;
+    let archives = indexed(tx, "print_archives", keys("source_archive_id")).await?;
+    let files = indexed(tx, "library_files", keys("source_library_file_id")).await?;
+    let jobs = selected(tx, JOB, "pipeline_run_id", keys("id")).await?;
+    let queues = indexed(
+        tx,
+        QUEUE,
+        jobs.iter()
+            .filter(|j| !terminal(&j["status"]))
+            .filter_map(|j| j["queue_entry_id"].as_i64())
+            .collect(),
+    )
+    .await?;
+    let printers = indexed(
+        tx,
+        "printers",
+        jobs.iter()
+            .filter_map(|j| j["assigned_printer_id"].as_i64())
+            .chain(queues.values().filter_map(|q| q["printer_id"].as_i64()))
+            .collect(),
+    )
+    .await?;
+    let mut grouped = HashMap::<i64, Vec<Value>>::new();
+    for job in jobs {
+        grouped
+            .entry(positive(&job["pipeline_run_id"])?)
+            .or_default()
+            .push(job);
     }
-    let archive = run["source_archive_id"].is_i64();
-    let (table, key) = if archive {
-        ("print_archives", &run["source_archive_id"])
-    } else {
-        ("library_files", &run["source_library_file_id"])
-    };
-    let src = tx.one(table, json!({"id":key})).await?.unwrap_or_default();
-    run["source_filename"] = src["print_name"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| src["filename"].clone(), |s| json!(s));
-    let mut copies = tx.find(JOB, json!({"pipeline_run_id":rid})).await?;
-    copies.sort_by_key(|r| r["copy_index"].as_i64());
-    let mut changed = false;
-    let (mut complete, mut failed, mut cancelled, mut progress) = (0usize, 0usize, 0usize, 0usize);
-    let mut names = HashMap::new();
-    for copy in &mut copies {
-        let prev = copy["status"].clone();
-        if !terminal(&prev) {
-            let queue = if let Some(q) = copy["queue_entry_id"].as_i64() {
-                tx.one(QUEUE, json!({"id":q})).await?
-            } else {
-                None
-            };
-            if let Some(q) = queue {
-                if q["printer_id"].is_i64() {
-                    copy["assigned_printer_id"] = q["printer_id"].clone();
-                }
-                copy["status"] = json!(match string(&q["status"]) {
-                    "completed" => "completed",
-                    "aborted" | "failed" => "failed",
-                    "cancelled" | "skipped" => "cancelled",
-                    "printing" => "printing",
-                    _ => "queued",
-                });
-                if copy["status"] == "failed" {
-                    copy["error_message"] = q["error_message"].clone();
-                }
-            } else if !copy["dispatched_at"].is_null() || copy["queue_entry_id"].is_i64() {
-                copy["status"] = json!("cancelled");
-            }
-            if copy["status"] != prev {
-                if terminal(&copy["status"]) {
-                    copy["completed_at"] = json!(now());
-                }
-                if save {
-                    tx.update(
-                        JOB,
-                        id(copy)?,
-                        fields(
-                            copy,
-                            &[
-                                "status",
-                                "assigned_printer_id",
-                                "error_message",
-                                "completed_at",
-                            ],
-                        ),
-                    )
-                    .await?;
-                    changed = true;
-                }
-            }
-        }
-        if let Some(pid) = copy["assigned_printer_id"].as_i64() {
-            if let std::collections::hash_map::Entry::Vacant(e) = names.entry(pid) {
-                let row = tx
-                    .one("printers", json!({"id":pid}))
-                    .await?
-                    .unwrap_or_default();
-                e.insert(row["name"].clone());
-            }
-            copy["assigned_printer_name"] = names[&pid].clone();
+    let mut result = Vec::with_capacity(rows.len());
+    for mut run in rows {
+        let rid = id(&run)?;
+        run["pipeline_name"] = lookup(&pipelines, &run["pipeline_id"])["name"].clone();
+        let src = if run["source_archive_id"].is_i64() {
+            lookup(&archives, &run["source_archive_id"])
         } else {
-            copy["assigned_printer_name"] = Value::Null;
+            lookup(&files, &run["source_library_file_id"])
+        };
+        run["source_filename"] = src["print_name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| src["filename"].clone(), |s| json!(s));
+        let mut copies = grouped.remove(&rid).unwrap_or_default();
+        copies.sort_by_key(|r| r["copy_index"].as_i64());
+        let mut changed = false;
+        let (mut complete, mut failed, mut cancelled, mut progress) =
+            (0usize, 0usize, 0usize, 0usize);
+
+        for copy in &mut copies {
+            let prev = copy["status"].clone();
+            if !terminal(&prev) {
+                let q = lookup(&queues, &copy["queue_entry_id"]);
+                if !q.is_null() {
+                    if q["printer_id"].is_i64() {
+                        copy["assigned_printer_id"] = q["printer_id"].clone();
+                    }
+                    copy["status"] = json!(match string(&q["status"]) {
+                        "completed" => "completed",
+                        "aborted" | "failed" => "failed",
+                        "cancelled" | "skipped" => "cancelled",
+                        "printing" => "printing",
+                        _ => "queued",
+                    });
+                    if copy["status"] == "failed" {
+                        copy["error_message"] = q["error_message"].clone();
+                    }
+                } else if !copy["dispatched_at"].is_null() || copy["queue_entry_id"].is_i64() {
+                    copy["status"] = json!("cancelled");
+                }
+                if copy["status"] != prev {
+                    if terminal(&copy["status"]) {
+                        copy["completed_at"] = json!(now());
+                    }
+                    if save {
+                        tx.update(
+                            JOB,
+                            id(copy)?,
+                            fields(
+                                copy,
+                                &[
+                                    "status",
+                                    "assigned_printer_id",
+                                    "error_message",
+                                    "completed_at",
+                                ],
+                            ),
+                        )
+                        .await?;
+                        changed = true;
+                    }
+                }
+            }
+            copy["assigned_printer_name"] =
+                lookup(&printers, &copy["assigned_printer_id"])["name"].clone();
+            match string(&copy["status"]) {
+                "completed" => complete += 1,
+                "cancelled" => cancelled += 1,
+                "failed" => failed += 1,
+                _ => progress += 1,
+            }
         }
-        match string(&copy["status"]) {
-            "completed" => complete += 1,
-            "cancelled" => cancelled += 1,
-            "failed" => failed += 1,
-            _ => progress += 1,
-        }
-    }
-    let state = if copies.is_empty() || terminal(&run["status"]) {
-        string(&run["status"])
-    } else if progress > 0 {
-        if run["status"] == "dispatching"
-            && copies
-                .iter()
-                .any(|c| c["status"] == "printing" || terminal(&c["status"]))
-        {
-            "in_progress"
-        } else {
+        let state = if copies.is_empty() || terminal(&run["status"]) {
             string(&run["status"])
+        } else if progress > 0 {
+            if run["status"] == "dispatching"
+                && copies
+                    .iter()
+                    .any(|c| c["status"] == "printing" || terminal(&c["status"]))
+            {
+                "in_progress"
+            } else {
+                string(&run["status"])
+            }
+        } else if complete == copies.len() {
+            "completed"
+        } else if cancelled == copies.len() {
+            "cancelled"
+        } else if complete > 0 {
+            "partial_failure"
+        } else {
+            "failed"
         }
-    } else if complete == copies.len() {
-        "completed"
-    } else if cancelled == copies.len() {
-        "cancelled"
-    } else if complete > 0 {
-        "partial_failure"
-    } else {
-        "failed"
+        .to_owned();
+        if run["status"] != state {
+            run["status"] = json!(state);
+            if terminal(&run["status"]) {
+                run["completed_at"] = json!(now());
+            }
+            if save {
+                tx.update(RUN, rid, fields(&run, &["status", "completed_at"]))
+                    .await?;
+                changed = true;
+            }
+        }
+        merge(
+            &mut run,
+            json!({"jobs":copies,"copies_completed":complete,"copies_cancelled":cancelled,"copies_failed":failed,"copies_in_progress":progress}),
+        );
+        result.push((run, changed));
     }
-    .to_owned();
-    if run["status"] != state {
-        run["status"] = json!(state);
-        if terminal(&run["status"]) {
-            run["completed_at"] = json!(now());
-        }
-        if save {
-            tx.update(RUN, rid, fields(&run, &["status", "completed_at"]))
-                .await?;
-            changed = true;
-        }
-    }
-    merge(
-        &mut run,
-        json!({"jobs":copies,"copies_completed":complete,"copies_cancelled":cancelled,"copies_failed":failed,"copies_in_progress":progress}),
-    );
-    Ok((run, changed))
+    Ok(result)
+}
+
+async fn hydrate(tx: &mut Tx, run: Value, save: bool) -> ApiResult<(Value, bool)> {
+    hydrate_many(tx, vec![run], save)
+        .await?
+        .pop()
+        .ok_or_else(|| ApiError::internal("Missing pipeline run"))
+}
+
+pub(super) async fn visible_page(
+    tx: &mut Tx,
+    actor: &Actor,
+    rows: Vec<Value>,
+) -> ApiResult<Vec<Value>> {
+    Ok(hydrate_many(tx, rows, false)
+        .await?
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| permitted(actor, r))
+        .collect())
 }
 pub(super) async fn materialize(app: &App, key: i64) -> ApiResult<Value> {
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.pipeline_snapshot().await?;
     let row = tx.get(RUN, key).await?;
     let (body, _) = hydrate(&mut tx, row, false).await?;
     tx.commit().await?;
@@ -311,47 +387,28 @@ async fn list(app: &App, actor: &Actor, q: Filters) -> Reply {
     actor.require("pipelines:read")?;
     let limit = q.limit.unwrap_or(25).clamp(1, 100) as usize;
     let offset = usize::try_from(q.offset.unwrap_or_default().max(0)).unwrap_or(usize::MAX);
-    let mut rows = if let Some(pid) = q.pipeline_id {
-        app.db.find(RUN, json!({"pipeline_id":pid})).await?
-    } else {
-        app.db.list(RUN).await?
-    };
-    rows.sort_by_key(|r| std::cmp::Reverse(r["id"].as_i64()));
-    let mut total = 0;
-    let mut runs = Vec::new();
-    for row in rows {
-        if q.status
-            .as_ref()
-            .is_some_and(|s| terminal(&row["status"]) && row["status"] != **s)
-        {
-            continue;
-        }
-        if total >= offset
-            && runs.len() >= limit
-            && actor.printer_ids.is_none()
-            && q.target_printer_id.is_none()
-            && q.target_model_class.is_none()
-            && q.status.is_none()
-        {
-            total += 1;
-            continue;
-        }
-        let run = materialize(app, id(&row)?).await?;
-        if !permitted(actor, &run)
-            || q.target_printer_id
-                .is_some_and(|i| run["target_printer_id"] != i)
-            || q.target_model_class
-                .as_ref()
-                .is_some_and(|s| run["target_model_class"] != **s)
-            || q.status.as_ref().is_some_and(|s| run["status"] != **s)
-        {
-            continue;
-        }
-        if total >= offset && runs.len() < limit {
-            runs.push(run);
-        }
-        total += 1;
+    let mut filters = json!({});
+    if let Some(pid) = q.pipeline_id {
+        filters["pipeline_id"] = json!(pid);
     }
+    if let Some(pid) = q.target_printer_id {
+        filters["target_printer_id"] = json!(pid);
+    }
+    if let Some(model) = q.target_model_class {
+        filters["target_model_class"] = json!(model);
+    }
+    let mut tx = app.db.pipeline_snapshot().await?;
+    let (total, rows) = tx
+        .pipeline_page(
+            &filters,
+            actor.printer_ids.as_deref(),
+            q.status.as_deref(),
+            limit,
+            offset,
+        )
+        .await?;
+    let runs = visible_page(&mut tx, actor, rows).await?;
+    tx.commit().await?;
     Ok(Json(json!({"runs":runs,"total":total})))
 }
 pub(super) async fn list_all(
@@ -419,18 +476,30 @@ pub(super) async fn cancel(
         return Ok(Json(run));
     }
     let stamp = now();
+    let mut active = 0;
     for job in array(&run["jobs"]) {
         if terminal(&job["status"]) {
             continue;
         }
         if let Some(qid) = job["queue_entry_id"].as_i64() {
+            let mut cancelled = false;
             for status in ["pending", "queued"] {
-                tx.update_where(
-                    QUEUE,
-                    json!({"id":qid,"status":status}),
-                    json!({"status":"cancelled"}),
-                )
-                .await?;
+                if tx
+                    .update_where(
+                        QUEUE,
+                        json!({"id":qid,"status":status}),
+                        json!({"status":"cancelled"}),
+                    )
+                    .await?
+                    == 1
+                {
+                    cancelled = true;
+                    break;
+                }
+            }
+            if !cancelled {
+                active += 1;
+                continue;
             }
         }
         tx.update(
@@ -445,14 +514,31 @@ pub(super) async fn cancel(
         && !terminal(&slice["status"])
     {
         let expires = jobs::expiry(&mut tx, job).await?;
-        tx.update("slice_jobs",job,json!({"status":"cancelled","error_status":409,"error_code":"cancelled","error_detail":"Cancelled by user","completed_at":stamp,"expires_at":expires})).await?;
+        let expected = json!({"id":job,"status":slice["status"]});
+        let cancellation = json!({
+            "status":"cancelled", "error_status":409, "error_code":"cancelled",
+            "error_detail":"Cancelled by user", "completed_at":stamp, "expires_at":expires
+        });
+        if tx
+            .update_where("slice_jobs", expected, cancellation)
+            .await?
+            != 1
+        {
+            return Err(ApiError::conflict("Slice changed during cancellation"));
+        }
     }
-    tx.update(
-        RUN,
-        key,
-        json!({"status":"cancelled","completed_at":stamp,"error_message":"Cancelled by user"}),
-    )
-    .await?;
+    let changes = if active > 0 {
+        json!({"status":"in_progress","error_message":format!("{active} active print(s) could not be cancelled")})
+    } else {
+        json!({"status":"cancelled","completed_at":stamp,"error_message":"Cancelled by user"})
+    };
+    if tx
+        .update_where(RUN, json!({"id":key,"status":run["status"]}), changes)
+        .await?
+        != 1
+    {
+        return Err(ApiError::conflict("Run changed during cancellation"));
+    }
     tx.commit().await?;
     let result = materialize(&app, key).await?;
     notify(&app, &result).await;
@@ -480,6 +566,6 @@ pub(super) async fn retry(
     }
     let mut body = fields(&row, &["source_library_file_id", "source_archive_id"]);
     body["copies"] = json!(count);
-    body["force"] = json!(true);
+    body["force"] = row["eligibility_overridden"].clone();
     launch(&app, &actor, pid, body, Some(key)).await
 }

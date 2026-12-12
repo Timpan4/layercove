@@ -45,7 +45,7 @@ async function fixture(page: Page, initial: 'setup' | 'anonymous' | 'signed-in' 
         expect(request.postDataJSON()).toEqual({
           auth_enabled: true,
           admin_username: 'owner',
-          admin_password: 'fictional-password',
+          admin_password: 'Fictional-Password1',
         });
         state = 'anonymous';
         return route.fulfill({ json: { auth_enabled: true, admin_created: true } });
@@ -86,18 +86,30 @@ for (const mode of ['light', 'dark']) {
     await expect(brand).toHaveAttribute('src', `/img/layercove-wordmark-${asset}.svg`);
     await page.getByLabel('Enable Authentication').check();
     await page.getByLabel('Admin Username').fill('owner');
-    await page.getByLabel('Admin Password', { exact: false }).fill('fictional-password');
+    await page.getByLabel('Admin Password', { exact: false }).fill('Fictional-Password1');
     await page.getByLabel('Confirm Password').fill('does-not-match');
     await page.getByRole('button', { name: 'Complete Setup' }).click();
     await expect(page.getByRole('alert')).toHaveText('Passwords do not match');
     expect(writes).toEqual([]);
-    await page.getByLabel('Confirm Password').fill('fictional-password');
+    await page.getByLabel('Confirm Password').fill('Fictional-Password1');
     await page.getByRole('button', { name: 'Complete Setup' }).click();
     await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
     await expect(brand).toHaveAttribute('src', `/img/layercove-wordmark-${asset}.svg`);
     expect(writes).toEqual(['/api/v1/auth/setup']);
   });
 }
+
+test('setup rejects incomplete character classes before creating the first account', async ({page})=>{
+  const writes = await fixture(page, 'setup');
+  await page.goto('/setup');
+  await page.getByLabel('Enable Authentication').check();
+  await page.getByLabel('Admin Username').fill('owner');
+  await page.getByLabel('Admin Password',{exact:false}).fill('onlyletters');
+  await page.getByLabel('Confirm Password').fill('onlyletters');
+  await page.getByRole('button',{name:'Complete Setup'}).click();
+  await expect(page.getByRole('alert')).toContainText('one uppercase',{timeout:1500});
+  expect(writes).toEqual([]);
+});
 
 test('a saved preview link opens the same file view at the site root', async ({ page }) => {
   const writes = await fixture(page, 'signed-in', true);
@@ -140,7 +152,7 @@ test('email verification returns to a protected deep link and preserves granular
   await page.goto('/files?folder=7#selection');
   await expect(page).toHaveURL(new URL('/login', page.url()).href);
   await page.getByLabel('Username', { exact: true }).fill('operator');
-  await page.getByLabel('Password', { exact: true }).fill('fictional-password');
+  await page.getByLabel('Password', { exact: true }).fill('Fictional-Password1');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Email Code' }).click();
   const field = page.getByLabel('Verification Code', { exact: true });

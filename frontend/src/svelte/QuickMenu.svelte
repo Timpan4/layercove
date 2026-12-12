@@ -4,6 +4,7 @@
   import { createQuery, createQueries, queryClient } from './pages/fleet/queries.svelte';
   import { t } from './i18n';
   import Modal from './Modal.svelte';
+  import { hasPermission } from './auth.svelte';
 
   let { close, deviceId, online }: { close: () => void; deviceId?: string; online: boolean } = $props();
   const commands = [
@@ -13,7 +14,7 @@
     { id: 'shutdown', label: 'shutdown', confirm: 'confirmShutdown', icon: PowerOff },
   ] as const;
   type Command = (typeof commands)[number];
-  type Pending = { command: Command } | { id: number; name: string; on: boolean };
+  type Pending = { command: Command; deviceId?: string } | { id: number; name: string; on: boolean };
   let pending = $state<Pending>();
   let busy = $state(false);
   let error = $state('');
@@ -37,16 +38,18 @@
 
   async function execute() {
     if (!pending || busy) return;
+    const selection = pending;
     busy = true;
     error = '';
     try {
-      if ('command' in pending) {
-        if (!deviceId || !online) return;
-        await spoolbuddyApi.systemCommand(deviceId, pending.command.id);
+      if ('command' in selection) {
+        if (!deviceId || !online || selection.deviceId !== deviceId || !hasPermission('inventory:update')) return;
+        await spoolbuddyApi.systemCommand(deviceId, selection.command.id);
         close();
       } else {
-        await api.controlSmartPlug(pending.id, 'toggle');
-        await queryClient.invalidateQueries({ queryKey: ['smart-plug-status', pending.id] });
+        if (!hasPermission('smart_plugs:control')) return;
+        await api.controlSmartPlug(selection.id, selection.on ? 'off' : 'on');
+        await queryClient.invalidateQueries({ queryKey: ['smart-plug-status', selection.id] });
       }
       pending = undefined;
     } catch (reason) {
@@ -77,7 +80,7 @@
           {@const status = statuses.current[i]?.data}
           {@const on = status?.state?.toUpperCase() === 'ON'}
           <button
-            disabled={busy || !status?.reachable}
+            disabled={busy || !status?.reachable || !['ON','OFF'].includes(status.state?.toUpperCase() ?? '') || !hasPermission('smart_plugs:control')}
             onclick={() => (pending = { ...plug, on })}
             class="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-800/60 hover:bg-zinc-700/60 transition-colors min-h-[36px]"
           >
@@ -96,8 +99,8 @@
     <div class="grid grid-cols-2 gap-2">
       {#each commands as command (command.id)}
         <button
-          disabled={!deviceId || !online || busy}
-          onclick={() => (pending = { command })}
+          disabled={!deviceId || !online || busy || !hasPermission('inventory:update')}
+          onclick={() => (pending = { command, deviceId })}
           class={[
             'flex items-center gap-2.5 p-3 rounded-xl transition-colors min-h-[48px] disabled:opacity-40',
             command.id === 'reboot'

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { dismissOutside } from './dialog';
+  import Modal from '../../Modal.svelte';
+  import { t } from '../../i18n';
   import { type InventorySpool } from '../../../api/client';
   import InventorySpoolInfoCard from './InventorySpoolInfoCard.svelte';
   import { type SlotInfo, assignmentLabel } from './SpoolBuddyInventoryPageTypes';
@@ -28,10 +29,7 @@
   );
 </script>
 
-<div class="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" use:dismissOutside={onClose}>
-  <div
-    class="w-full max-w-md bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-2xl p-4 overflow-y-auto max-h-[90vh]"
-  >
+<Modal close={onClose} label={`${$t('inventory.spool')} #${spool.id}`} class="p-4">
     <div class="space-y-3">
       {#if assignment}<div class="flex items-center justify-center gap-2">
           <span class="px-2.5 py-1 rounded-md text-xs font-bold bg-bambu-green/20 text-bambu-green">
@@ -54,5 +52,4 @@
         />
       </div>
     </div>
-  </div>
-</div>
+</Modal>

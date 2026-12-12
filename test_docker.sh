@@ -20,6 +20,7 @@ for option in "$@"; do
         -h|--help)
             echo "Usage: $0 [--build-only|--backend-only|--frontend-only|--integration-only]"
             echo "          [--skip-build] [--skip-integration] [--fresh]"
+            echo "  --skip-build skips production-image verification. Compose still builds the selected test services."
             exit 0 ;;
         *) echo "Unknown option: $option" >&2; exit 2 ;;
     esac

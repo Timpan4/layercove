@@ -3,7 +3,7 @@
   import { getSwatchStyle } from '../../../utils/colors';
   import NfcIcon from './NfcIcon.svelte';
   import { styles } from './styles';
-  import { type WriteStatus } from './SpoolBuddyWriteTagPageTypes';
+  import { isReplaceTagged, type WriteStatus } from './SpoolBuddyWriteTagPageTypes';
 
   let {
     writeStatus,
@@ -18,6 +18,7 @@
     untagging,
     onWrite,
     onUntag,
+    cancelDisabled = false,
     onCancel,
     onRetry,
     t,
@@ -34,6 +35,7 @@
     untagging: boolean;
     onWrite: () => void;
     onUntag: () => void;
+    cancelDisabled?: boolean;
     onCancel: () => void;
     onRetry: () => void;
     t: (key: string, fallback: string) => string;
@@ -81,7 +83,7 @@
     <p class="text-bambu-green font-medium">{t('spoolbuddy.writeTag.writing', 'Writing tag...')}</p>
     <p class="text-zinc-500 text-xs">{writeMessage}</p>
     <button
-      onclick={onCancel}
+      onclick={onCancel} disabled={cancelDisabled}
       class="px-4 py-2 bg-bambu-dark-tertiary hover:bg-bambu-dark-secondary text-zinc-400 text-sm rounded transition-colors"
     >
       {t('spoolbuddy.writeTag.cancel', 'Cancel')}
@@ -130,7 +132,7 @@
       <div class="text-xs text-zinc-500">{selectedSpool.label_weight}g</div>
     </div>
 
-    {#if isReplace && selectedSpool.tag_uid}<p class="text-yellow-500/80 text-xs">
+    {#if isReplace && isReplaceTagged(selectedSpool)}<p class="text-yellow-500/80 text-xs">
         {t('spoolbuddy.writeTag.replaceWarning', 'Old tag will be unlinked. New tag will replace it.')}
       </p>{/if}
 

@@ -33,7 +33,12 @@
   const hasDuplicates = $derived(devices.length > 1);
 </script>
 
-{#if isLoading}
+{#if devicesRequest.current.isError && !devicesRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {devicesRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => devicesRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading}
   <Card>
     <CardContent className="py-8 flex justify-center">
       <Loader2 class="w-6 h-6 animate-spin text-bambu-green" />

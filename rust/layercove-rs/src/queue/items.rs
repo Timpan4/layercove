@@ -159,6 +159,7 @@ fn merge(row: &Value, changes: &Value) -> Value {
 
 fn target_matches(row: &Value, p: &Value) -> bool {
     p["is_active"] == true
+        && (row["target_location"].is_null() || row["target_location"] == p["location"])
         && source::model(text(&p["model"])).eq_ignore_ascii_case(text(&row["target_model"]))
 }
 async fn validate_target(
@@ -184,18 +185,11 @@ async fn validate_target(
     scope(actor, row)?;
     if let Some(model) = row["target_model"].as_str() {
         let printers = tx.find("printers", json!({"is_active":true})).await?;
-        let mut targets: Vec<_> = printers.iter().filter(|p| target_matches(row, p)).collect();
+        let targets: Vec<_> = printers.iter().filter(|p| target_matches(row, p)).collect();
         if targets.is_empty() {
             return Err(ApiError::bad(format!(
                 "No active printers for model: {model}"
             )));
-        }
-        if !row["target_location"].is_null()
-            && targets
-                .iter()
-                .any(|p| p["location"] == row["target_location"])
-        {
-            targets.retain(|p| p["location"] == row["target_location"]);
         }
         for p in targets {
             source::compatible(src, p)?;
@@ -563,7 +557,18 @@ async fn prepare(
         return Ok(updated);
     }
     tx.commit().await?;
-    present(app, row, &mut Relations::default()).await
+    // The job already exists. Enrichment failures must not invite a second submission.
+    match present(app, row.clone(), &mut Relations::default()).await {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            tracing::warn!(item=?row["id"], status=?error.status, "Queue response enrichment failed");
+            let mut row = row;
+            decode_arrays(&mut row);
+            let mut result = summary(&row);
+            result["material_confirmation"] = provided.clone();
+            Ok(result)
+        }
+    }
 }
 
 // Keep related rows in a request-local cache for quantity batches.
@@ -590,10 +595,9 @@ impl Relations {
     }
 }
 
-async fn present(app: &App, mut row: Value, relations: &mut Relations) -> ApiResult<Value> {
-    decode_arrays(&mut row);
+fn summary(row: &Value) -> Value {
     let mut result = fields(
-        &row,
+        row,
         &[
             "id",
             "position",
@@ -613,6 +617,12 @@ async fn present(app: &App, mut row: Value, relations: &mut Relations) -> ApiRes
     for key in OPTIONS.iter().chain(CREATE).chain(MAPPINGS).chain(TARGET) {
         result[*key] = row[*key].clone();
     }
+    result
+}
+
+async fn present(app: &App, mut row: Value, relations: &mut Relations) -> ApiResult<Value> {
+    decode_arrays(&mut row);
+    let mut result = summary(&row);
     result["material_confirmation"] = app
         .db
         .one(CONFIRMATIONS, json!({"queue_item_id":row["id"]}))
@@ -676,7 +686,10 @@ async fn present(app: &App, mut row: Value, relations: &mut Relations) -> ApiRes
             let info = match relations.plates.entry(key) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(source::inspect(app, &file, &row["plate_id"]).await?)
+                    let mut info = source::inspect(app, &file, &row["plate_id"]).await?;
+                    // A list response only needs the metadata, not one snapshot per plate.
+                    info.bind_path(None);
+                    e.insert(info)
                 }
             };
             info.detail(&mut result);

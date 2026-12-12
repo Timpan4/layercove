@@ -24,6 +24,10 @@ const COLUMNS: &[&str] = &[
     "low_stock_threshold_pct",
 ];
 const MAX_BYTES: usize = 5 * 1024 * 1024;
+const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RESULT_ROWS: usize = 10_000;
+const BATCH_SIZE: usize = 128;
+static IMPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub(super) fn routes(r: &mut Router) {
     r.get("/inventory/spools/export", export);
@@ -117,6 +121,13 @@ async fn import(
     mut form: Multipart,
 ) -> Response {
     actor.require(UPDATE)?;
+    // The blocking parser can outlive a disconnected client. Hold capacity
+    // until both it and the transaction have finished.
+    let permit = std::sync::Arc::new(
+        IMPORTS
+            .try_acquire()
+            .map_err(|_| ApiError::new(429, "Too many concurrent CSV imports"))?,
+    );
     let mut bytes = Vec::new();
     loop {
         let Some(mut file) = form.next_field().await? else {
@@ -134,38 +145,44 @@ async fn import(
         break;
     }
     let colors = app.db.list("color_catalog").await?;
-    let active = app.db.find("spool", json!({"archived_at":null})).await?;
-    let mut preview = tokio::task::spawn_blocking(move || parse(&bytes, colors, active))
-        .await
-        .map_err(|_| ApiError::internal("CSV processing failed"))??;
-    if opts.dry_run {
-        return Ok(Json(preview));
-    }
-    let mut errors = Vec::new();
-    let mut created = 0;
-    let mut tx = app.db.begin().await?;
-    let rows = preview["rows"]
-        .as_array_mut()
-        .ok_or_else(|| ApiError::internal("Invalid CSV result"))?;
-    for mut row in rows.drain(..) {
-        match text(&row, "status") {
-            "valid" => {
-                let mut spool = row["spool"].take();
-                locations::resolve(&mut tx, &mut spool).await?;
+    let active = if opts.dry_run {
+        app.db.find("spool", json!({"archived_at":null})).await?
+    } else {
+        Vec::new()
+    };
+    let (sender, mut batches) = tokio::sync::mpsc::channel(1);
+    let output = (!opts.dry_run).then_some(sender);
+    let parser_permit = permit.clone();
+    let parser = tokio::task::spawn_blocking(move || {
+        let _permit = parser_permit;
+        parse(&bytes, colors, active, output)
+    });
+    let mut tx = if opts.dry_run {
+        None
+    } else {
+        Some(app.db.begin().await?)
+    };
+    if let Some(tx) = tx.as_mut() {
+        while let Some(batch) = batches.recv().await {
+            for mut spool in batch {
+                locations::resolve(tx, &mut spool).await?;
                 tx.insert("spool", spool).await?;
-                created += 1;
             }
-            "error" => errors.push(row),
-            _ => {}
         }
     }
+    let mut result = parser
+        .await
+        .map_err(|_| ApiError::internal("CSV processing failed"))??;
+    let Some(tx) = tx else {
+        return Ok(Json(result));
+    };
     tx.commit().await?;
-    if created != 0 {
+    if result["valid_count"] != 0 {
         changed(&app).await?;
     }
-    Ok(Json(
-        json!({"created":created,"skipped":preview["skipped_count"],"errors":errors.len(),"error_rows":errors}),
-    ))
+    let mut summary = json!({"created":result["valid_count"],"skipped":result["skipped_count"],"errors":result["error_count"]});
+    summary["error_rows"] = result["rows"].take();
+    Ok(Json(summary))
 }
 
 type ColorIndex = HashMap<(String, String), Vec<Value>>;
@@ -322,7 +339,20 @@ fn keep_empty_lines(raw: &str) -> String {
     out
 }
 
-fn parse(bytes: &[u8], colors: Vec<Value>, active: Vec<Value>) -> ApiResult<Value> {
+fn result_too_large() -> ApiError {
+    ApiError::coded(
+        413,
+        "csv_import_too_large",
+        "CSV preview or error report too large. Split the file into smaller imports.",
+    )
+}
+
+fn parse(
+    bytes: &[u8],
+    colors: Vec<Value>,
+    active: Vec<Value>,
+    output: Option<tokio::sync::mpsc::Sender<Vec<Value>>>,
+) -> ApiResult<Value> {
     let Ok(raw) = std::str::from_utf8(bytes) else {
         return Ok(empty(vec!["File is not valid UTF-8 text.".into()]));
     };
@@ -336,6 +366,9 @@ fn parse(bytes: &[u8], colors: Vec<Value>, active: Vec<Value>) -> ApiResult<Valu
         return Ok(empty(vec!["CSV is empty.".into()]));
     }
     let mut warnings = Vec::new();
+    if header.len() > MAX_RESULT_ROWS {
+        return Err(result_too_large());
+    }
     let mut unknown = Vec::new();
     let mut headers = Vec::new();
     let mut seen = HashSet::new();
@@ -352,6 +385,9 @@ fn parse(bytes: &[u8], colors: Vec<Value>, active: Vec<Value>) -> ApiResult<Valu
     if !unknown.is_empty() {
         warnings.push(format!("Ignoring unknown columns: {}", unknown.join(", ")));
     }
+    let mut remaining = MAX_RESULT_BYTES
+        .checked_sub(serde_json::to_vec(&warnings)?.len())
+        .ok_or_else(result_too_large)?;
     if !seen.contains("material") {
         warnings.push("Required column 'material' is missing from the header.".into());
         return Ok(empty(warnings));
@@ -367,6 +403,8 @@ fn parse(bytes: &[u8], colors: Vec<Value>, active: Vec<Value>) -> ApiResult<Valu
     let existing: HashSet<_> = active.iter().map(key).collect();
     let (mut valid, mut errors, mut skipped) = (0, 0, 0);
     let mut rows = Vec::new();
+    let mut batch = Vec::with_capacity(BATCH_SIZE);
+    let mut encoded = Vec::new();
     for (i, record) in reader.records().enumerate() {
         // A 5 MB file consisting only of line feeds can otherwise expand
         // into millions of JSON objects before the first database write.
@@ -377,15 +415,71 @@ fn parse(bytes: &[u8], colors: Vec<Value>, active: Vec<Value>) -> ApiResult<Valu
                 "CSV exceeds 100000 rows.",
             ));
         }
-        let row = row_result(i, &record.map_err(bad)?, &headers, &catalog, &existing);
+        let mut row = row_result(i, &record.map_err(bad)?, &headers, &catalog, &existing);
         match text(&row, "status") {
-            "valid" => valid += 1,
+            "valid" => {
+                valid += 1;
+                if let Some(sender) = &output {
+                    batch.push(row["spool"].take());
+                    if batch.len() == BATCH_SIZE {
+                        send_batch(sender, std::mem::take(&mut batch))?;
+                    }
+                    continue;
+                }
+            }
             "error" => errors += 1,
-            _ => skipped += 1,
+            _ => {
+                skipped += 1;
+                if output.is_some() {
+                    continue;
+                }
+            }
         }
+        // Bound both the encoded bytes and the overhead of many small objects.
+        if rows.len() == MAX_RESULT_ROWS {
+            return Err(result_too_large());
+        }
+        encoded.clear();
+        serde_json::to_writer(&mut encoded, &row)?;
+        remaining = remaining
+            .checked_sub(encoded.len() + 1)
+            .ok_or_else(result_too_large)?;
         rows.push(row);
     }
-    let mut result = json!({"columns":COLUMNS,"total":rows.len(),"valid_count":valid,"error_count":errors,"skipped_count":skipped,"warnings":warnings});
+    if let Some(sender) = &output
+        && !batch.is_empty()
+    {
+        send_batch(sender, batch)?;
+    }
+    let mut result = json!({"columns":COLUMNS,"total":valid+errors+skipped,"valid_count":valid,"error_count":errors,"skipped_count":skipped,"warnings":warnings});
     result["rows"] = Value::Array(rows);
     Ok(result)
+}
+
+fn send_batch(sender: &tokio::sync::mpsc::Sender<Vec<Value>>, batch: Vec<Value>) -> ApiResult<()> {
+    sender
+        .blocking_send(batch)
+        .map_err(|_| ApiError::internal("CSV import cancelled"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn busy_imports_reject_before_parsing_and_release_capacity() {
+        let s = crate::testing::Server::start().await;
+        let busy = IMPORTS.acquire_many(4).await.unwrap();
+        let submit = || {
+            s.client
+                .post(s.url("/api/v1/inventory/spools/import?dry_run=true"))
+                .multipart(reqwest::multipart::Form::new().part(
+                    "file",
+                    reqwest::multipart::Part::text("material\nPLA\n").file_name("inventory.csv"),
+                ))
+                .send()
+        };
+        assert_eq!(submit().await.unwrap().status(), 429);
+        drop(busy);
+        assert_eq!(submit().await.unwrap().status(), 200);
+    }
 }

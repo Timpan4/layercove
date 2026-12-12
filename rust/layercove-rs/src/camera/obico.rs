@@ -111,7 +111,7 @@ pub(super) async fn test(
     }
     let ping = async {
         let url = endpoint(url, "/hc/")?;
-        let resp = network::client(&url).await?.get(url).send().await?;
+        let resp = network::client(&url).await?.get(url)?.send().await?;
         let status = resp.status().as_u16();
         let data = body(resp, 64 * 1024).await?;
         let text = String::from_utf8_lossy(&data);
@@ -175,7 +175,7 @@ async fn detect(app: &App, settings: &Settings, pid: i64) -> ApiResult<Vec<Value
     fs::write(&path, data).await?;
     url.query_pairs_mut().append_pair("img", img.as_str());
     let resp = client
-        .get(url)
+        .get(url)?
         .timeout(TTL)
         .send()
         .await?
@@ -344,8 +344,8 @@ async fn action(app: &App, printer: &Value, name: &str, score: f64, action: &str
     if matches!(action, "pause" | "pause_and_off") {
         result = app.command(pid, "pause", json!({})).await.map(|_| ());
     }
-    if action == "pause_and_off" {
-        result = result.and(crate::notifications::turn_off(app, pid).await);
+    if action == "pause_and_off" && result.is_ok() {
+        result = crate::notifications::turn_off(app, pid).await;
     }
     app.publish(json!({"type":"ai_failure_detection","printer_id":pid,"printer_name":printer["name"],"task_name":name,"confidence":score,"action":action})).await?;
     result
@@ -430,5 +430,26 @@ pub(super) async fn run(app: &App) -> ApiResult<()> {
             state.save(app).await?;
         }
         sleep(Duration::from_secs(settings.interval.clamp(5, 86400))).await;
+    }
+}
+
+#[tokio::test]
+async fn failed_pause_leaves_plug_on() {
+    let server = crate::testing::Server::start().await;
+    let app = &server.app;
+    let printer = app
+        .db
+        .insert("printers", json!({"id":1,"name":"Test"}))
+        .await
+        .unwrap();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let off = format!("http://{}/off", socket.local_addr().unwrap());
+    app.db.insert("smart_plugs",json!({"name":"Test","printer_id":1,"plug_type":"rest","rest_off_url":off,"enabled":true})).await.unwrap();
+    // Reject the command before delivery, while the independent plug remains reachable.
+    app.shutdown.cancel();
+    let result = network::test_scope(action(app, &printer, "print", 1.0, "pause_and_off"));
+    tokio::select! {
+        _ = socket.accept() => panic!("plug contacted after failed pause"),
+        result = result => assert!(result.is_err()),
     }
 }

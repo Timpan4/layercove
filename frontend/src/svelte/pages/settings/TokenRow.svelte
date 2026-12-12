@@ -10,21 +10,22 @@
     return d ? d.toLocaleString() : '—';
   }
 
-  function isExpired(iso: string): boolean {
+  function isExpired(iso: string, now: number): boolean {
     const d = parseUTCDate(iso);
-    return d ? d.getTime() < Date.now() : false;
+    return d ? d.getTime() <= now : false;
   }
 
   interface TokenRowProps {
+    now: number;
     token: LongLivedCameraToken;
     showOwner?: boolean;
     ownerLabel?: string;
     onRevoke: (id: number) => void;
   }
 
-  let { token, showOwner, ownerLabel, onRevoke }: TokenRowProps = $props();
+  let { now, token, showOwner, ownerLabel, onRevoke }: TokenRowProps = $props();
 
-  const expired = $derived(isExpired(token.expires_at));
+  const expired = $derived(isExpired(token.expires_at, now));
 </script>
 
 <tr class="border-b border-bambu-dark-tertiary last:border-b-0">

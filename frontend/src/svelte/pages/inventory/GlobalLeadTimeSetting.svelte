@@ -3,15 +3,21 @@
   import { untrack } from 'svelte';
   import { t as translations } from '../../i18n';
 
-  let { value, onSave }: { value: number; onSave: (v: number) => void } = $props();
+  let { value, onSave }: { value: number; onSave: (v: number) => Promise<boolean> } = $props();
   const t = $derived($translations);
   let editing = $state.raw(false);
   let input = $state.raw(untrack(() => String(value)));
-  function save() {
+  let saving = $state(false);
+  async function save() {
+    if (saving) return;
     const v = parseInt(input, 10);
     if (isNaN(v) || v < 0) return;
-    onSave(v);
-    editing = false;
+    saving = true;
+    try {
+      if (await onSave(v)) editing = false;
+    } finally {
+      saving = false;
+    }
   }
 </script>
 
@@ -28,7 +34,7 @@
       }}
     >
       <input
-        type="number"
+        type="number" disabled={saving}
         min={0}
         max={365}
         value={input}
@@ -38,11 +44,11 @@
       />
       <span class="text-bambu-gray">d</span>
       <button
-        type="submit"
+        type="submit" disabled={saving}
         class="px-2 py-0.5 bg-bambu-green text-white text-xs rounded hover:bg-bambu-green/80"
         >{t('forecast.save')}</button
       >
-      <button type="button" onclick={() => (editing = false)} class="text-xs text-bambu-gray hover:text-white"
+      <button type="button" disabled={saving} onclick={() => (editing = false)} class="text-xs text-bambu-gray hover:text-white"
         >✕</button
       >
     </form>{:else}<div class="flex items-center gap-1.5">

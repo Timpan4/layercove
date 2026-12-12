@@ -43,7 +43,7 @@ async fn schedule(app: &App, power: power::Sender) -> ApiResult<()> {
                 if let Err(e)=tick(app,&mut commands,&power).await{tracing::warn!(status=?e.status,"Print queue tick failed");}
             }
             _=dryer.tick()=>{
-                if let Err(e)=drying::check(app,&mut commands).await{tracing::warn!(status=?e.status,"Drying check failed");}
+                if let Err(e)=drying::check(app).await{tracing::warn!(status=?e.status,"Drying check failed");}
             }
         }
     }
@@ -184,6 +184,20 @@ async fn jump(tx: &mut Tx, row: &Value) -> ApiResult<()> {
     Ok(())
 }
 
+pub(super) fn material_changed(status: &Value, latest: &Value) -> bool {
+    [
+        "ams",
+        "vt_tray",
+        "nozzles",
+        "nozzle_rack",
+        "ams_extruder_map",
+        "ams_filament_backup",
+        "supports_drying_while_printing",
+    ]
+    .iter()
+    .any(|k| status[*k] != latest[*k])
+}
+
 async fn dispatch(
     app: &App,
     row: &Value,
@@ -241,7 +255,7 @@ async fn dispatch(
         {
             if !material::enabled(app, "queue_drying_block").await? {
                 for unit in array(&status["ams"]) {
-                    drying::stop(app, pid, unit, commands).await?;
+                    drying::stop(app, pid, unit).await?;
                 }
             }
             reason = "Waiting for filament drying to finish.".into();
@@ -281,7 +295,7 @@ async fn dispatch(
         change_pending(app,row,json!({"status":"failed","error_message":"Source file is unavailable or incompatible with the printer.","completed_at":now()})).await?;
         return Ok(None);
     }
-    let slice = source::inspect(app, &src, &row["plate_id"]).await?;
+    let mut slice = source::inspect(app, &src, &row["plate_id"]).await?;
     let explicit_mapping = !options["ams_mapping"].is_null();
     if printer["provider"] == "bambu"
         && (!slice.filaments.is_empty() || !options["filament_overrides"].is_null())
@@ -333,33 +347,28 @@ async fn dispatch(
         change_pending(app, row, patch).await?;
         return Ok(None);
     }
-    let copy = if table == LIBRARY {
-        match stage_archive(app, &src, &slice).await {
-            Ok(copy) => Some(copy),
-            Err(error) => {
-                tracing::warn!(item_id,status=?error.status,"Unable to archive queued library file");
-                change_pending(app,row,json!({"status":"failed","error_message":"Failed to create archive from library file","completed_at":now()})).await?;
-                return Ok(None);
-            }
+    // Each run owns its files and accounting, including concurrent reprints.
+    let (dir, mut archive) = match stage_archive(app, &src, &slice).await {
+        Ok(copy) => copy,
+        Err(error) => {
+            tracing::warn!(item_id,status=?error.status,"Unable to archive queued file");
+            change_pending(app,row,json!({"status":"failed","error_message":"Failed to create print archive","completed_at":now()})).await?;
+            return Ok(None);
         }
-    } else {
-        None
     };
+    // Subsequent confirmations must describe the bytes that will be dispatched.
+    slice.bind_path(Some(app.file(text(&archive["file_path"]))?));
     // Refresh all mutable gates after file and external inventory I/O. Serialize
     // the final claim with editing, other replicas, cancellation and completion.
+    // Never start during a power operation. Skip this tick if the plug is
+    // slow so that the rest of the fleet can continue to make progress.
+    let Ok(_power_guard) =
+        tokio::time::timeout(Duration::from_millis(50), app.printer_interlock(pid)).await
+    else {
+        return Ok(None);
+    };
     let latest = app.status(pid).await?;
-    if !ready(printer, &latest)
-        || [
-            "ams",
-            "vt_tray",
-            "nozzles",
-            "nozzle_rack",
-            "ams_extruder_map",
-            "ams_filament_backup",
-        ]
-        .iter()
-        .any(|k| status[*k] != latest[*k])
-    {
+    if !ready(printer, &latest) || material_changed(&status, &latest) {
         return Ok(None);
     }
     let mut tx = app.db.begin().await?;
@@ -395,19 +404,12 @@ async fn dispatch(
     let mut claim = json!({"printer_id":pid,"provider_correlation_id":correlation,"provider_job_id":null,
         "started_at":started,"status":"printing","start_reconcile_after":deadline,"error_message":null,
         "waiting_reason":null,"filament_short":false,"ams_mapping":encoded(&options["ams_mapping"])});
-    let mut archive = if let Some((_, data)) = &copy {
-        let mut archive = data.clone();
-        archive["project_id"] = row["project_id"].clone();
-        archive["printer_id"] = json!(pid);
-        archive["created_by_id"] = json!(attribution(row));
-        archive["status"] = json!("printing");
-        archive["started_at"] = json!(started);
-        tx.insert(ARCHIVES, archive).await?
-    } else {
-        src.clone()
-    };
-    let archive_id = id(&archive)?;
-    claim["archive_id"] = json!(archive_id);
+    archive["project_id"] = row["project_id"].clone();
+    archive["printer_id"] = json!(pid);
+    archive["created_by_id"] = json!(attribution(row));
+    archive["reprinted_by_id"] = json!(attribution(row));
+    archive["status"] = json!("printing");
+    archive["started_at"] = json!(started);
     let mut extra = archive["extra_data"].take();
     if !extra.is_object() {
         extra = json!({});
@@ -416,46 +418,16 @@ async fn dispatch(
     if !slice.filaments.is_empty() {
         extra["filament_slots"]=Value::Array(slice.filaments.iter().map(|f|json!({"slot_id":f["slot_id"],"used_g":f["used_grams"],"type":f["type"],"color":f["color"]})).collect());
     }
-    tx.update(ARCHIVES,archive_id,json!({"extra_data":extra,"printer_id":pid,"status":"printing","started_at":started,"completed_at":null,"reprinted_by_id":attribution(row)})).await?;
     if table == LIBRARY
         && row["cleanup_library_after_dispatch"] == true
         && src["is_external"] != true
     {
-        claim["library_file_id"] = Value::Null;
+        extra["queue_cleanup_source"] = lifecycle::cleanup_identity(&src);
     }
+    archive["extra_data"] = extra;
+    let archive = tx.insert(ARCHIVES, archive).await?;
+    claim["archive_id"] = archive["id"].clone();
     let claimed = tx.update(QUEUE, item_id, claim).await?;
-    let mut cleanup = Vec::new();
-    if table == LIBRARY
-        && claimed["library_file_id"].is_null()
-        && tx
-            .one(QUEUE, json!({"library_file_id":key}))
-            .await?
-            .is_none()
-    {
-        tx.delete(LIBRARY, key).await?;
-        for (field, folder) in [
-            ("file_path", "archive/library/files"),
-            ("thumbnail_path", "archive/library/thumbnails"),
-        ] {
-            let Some(name) = src[field].as_str() else {
-                continue;
-            };
-            let Ok(path) = app.file(name) else { continue };
-            if archive[field].is_null()
-                || path.parent() != Some(app.data_dir.join(folder).as_path())
-            {
-                continue;
-            }
-            let Ok(relative) = path.strip_prefix(&app.data_dir) else {
-                continue;
-            };
-            if tx.one(LIBRARY, json!({field:path})).await?.is_none()
-                && tx.one(LIBRARY, json!({field:relative})).await?.is_none()
-            {
-                cleanup.push(path);
-            }
-        }
-    }
     if shortest {
         jump(&mut tx, row).await?;
     }
@@ -463,17 +435,9 @@ async fn dispatch(
     if app.shutdown.is_cancelled() {
         return Ok(None);
     }
-    if let Some((dir, _)) = copy {
-        let _ = dir.keep();
-    }
+    let _ = dir.keep();
     tx.commit().await?;
-    for path in cleanup {
-        if let Err(e) = tokio::fs::remove_file(path).await
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(item_id, "Unable to remove transient library file");
-        }
-    }
+    drop(_power_guard);
     let payload = json!({"file_path":archive["file_path"],"filename":archive["filename"],"start":true,"options":claimed});
     let app = app.clone();
     let power = power.clone();
@@ -481,7 +445,7 @@ async fn dispatch(
         if let Some(primary) = primary {
             power::extras(&power, primary, &payload["options"]).await?;
         }
-        lifecycle::send(&app, pid, &payload).await
+        lifecycle::send(&app, pid, &payload, &options, &src, &slice).await
     });
     Ok(Some(pid))
 }
@@ -530,9 +494,12 @@ async fn stage_archive(
     row["filename"] = json!(name);
     row["file_path"] = json!(relative(&destination)?);
     row["file_size"] = json!(bytes);
-    row["content_hash"] = src["file_hash"].clone();
+    row["content_hash"] = src.get("file_hash").unwrap_or(&src["content_hash"]).clone();
     row["print_name"] = json!(source::name(src));
-    row["extra_data"] = src["file_metadata"].clone();
+    row["extra_data"] = src
+        .get("file_metadata")
+        .unwrap_or(&src["extra_data"])
+        .clone();
     if let Some(thumb) = src["thumbnail_path"].as_str()
         && let Ok(path) = app.file(thumb)
     {

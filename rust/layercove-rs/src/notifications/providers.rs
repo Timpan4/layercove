@@ -124,11 +124,15 @@ fn encode(app: &App, raw: &Value, old: &Value) -> ApiResult<String> {
     let mut cfg = fields(raw, CONFIG_FIELDS);
     // A masked credential belongs to its original endpoint. Changing the
     // destination must never forward an existing secret to another server.
-    for (secret, endpoint) in [
-        ("auth_token", "server"),
-        ("auth_header", "webhook_url"),
-        ("password", "smtp_server"),
-    ] {
+    if cfg["password"] == MASK
+        && delivery::smtp_endpoint(&cfg).map_err(ApiError::invalid)?
+            != delivery::smtp_endpoint(old).map_err(ApiError::invalid)?
+    {
+        return Err(ApiError::invalid(
+            "Re-enter credentials for the new SMTP destination",
+        ));
+    }
+    for (secret, endpoint) in [("auth_token", "server"), ("auth_header", "webhook_url")] {
         if cfg[secret] == MASK && cfg[endpoint] != MASK && cfg[endpoint] != old[endpoint] {
             return Err(ApiError::invalid(
                 "Re-enter credentials for the new destination",
@@ -345,6 +349,8 @@ async fn delete(
     let row = tx.get(PROVIDERS, pid).await?;
     printer_scope(&actor, &row)?;
     tx.delete(PROVIDERS, pid).await?;
+    tx.delete_where(STATE, json!({"key":format!("quiet:{pid}")}))
+        .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"message":format!("Notification provider '{}' deleted",string(&row,"name"))}),
@@ -405,18 +411,38 @@ struct Filters {
     event_type: Option<String>,
     success: Option<bool>,
 }
-async fn history(
-    app: &App,
-    actor: &Actor,
-    filters: Filters,
-    paginate: bool,
-) -> ApiResult<Vec<Value>> {
-    actor.require("notifications:read")?;
-    let days = filters.days.unwrap_or(7);
-    let limit = filters.limit.unwrap_or(100);
-    if !(1..=90).contains(&days) || !(1..=500).contains(&limit) {
-        return Err(ApiError::invalid("Invalid days or limit"));
+fn cutoff(days: Option<i64>) -> ApiResult<String> {
+    let days = days.unwrap_or(7);
+    if !(1..=90).contains(&days) {
+        return Err(ApiError::invalid("Invalid days"));
     }
+    Ok((Utc::now() - chrono::Duration::days(days)).to_rfc3339())
+}
+
+async fn provider_names(tx: &mut Tx, rows: &[Value]) -> ApiResult<HashMap<i64, Value>> {
+    let mut ids = rows
+        .iter()
+        .filter_map(|row| row["provider_id"].as_i64())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut query = tx.select(PROVIDERS, &json!({}))?;
+    query.in_ids("id", &ids)?;
+    query
+        .rows(tx)
+        .await?
+        .into_iter()
+        .map(|row| Ok((id(&row)?, row)))
+        .collect()
+}
+
+async fn history(app: &App, actor: &Actor, filters: Filters) -> ApiResult<Vec<Value>> {
+    actor.require("notifications:read")?;
+    let limit = filters.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(ApiError::invalid("Invalid limit"));
+    }
+    let cutoff = cutoff(filters.days)?;
     let mut conditions = json!({});
     if let Some(pid) = filters.provider_id {
         conditions["provider_id"] = json!(pid)
@@ -427,30 +453,20 @@ async fn history(
     if let Some(kind) = filters.event_type {
         conditions["event_type"] = json!(kind)
     }
-    let mut logs = app.db.find(LOGS, conditions).await?;
-    let cutoff = Utc::now() - chrono::Duration::days(days);
-    logs.retain(|row| {
-        printer_scope(actor, row).is_ok()
-            && parse_time(&row["created_at"]).is_some_and(|t| t >= cutoff)
-    });
-    if paginate {
-        logs.sort_by(|a, b| {
-            string(b, "created_at")
-                .cmp(string(a, "created_at"))
-                .then(b["id"].as_i64().cmp(&a["id"].as_i64()))
-        });
-        logs = logs.into_iter().skip(filters.offset).take(limit).collect();
+    let mut tx = app.db.read().await?;
+    let mut query = tx.select(LOGS, &conditions)?;
+    query.at_or_after("created_at", &cutoff)?;
+    if let Some(ids) = &actor.printer_ids {
+        query.in_ids("printer_id", ids)?;
     }
-    let providers: HashMap<_, _> = app
-        .db
-        .list(PROVIDERS)
-        .await?
-        .into_iter()
-        .map(|row| (row["id"].as_i64(), row))
-        .collect();
+    query.order("created_at", true)?;
+    query.page(limit, filters.offset);
+    let mut logs = query.rows(&mut tx).await?;
+    let providers = provider_names(&mut tx, &logs).await?;
     for row in &mut logs {
-        let provider = providers
-            .get(&row["provider_id"].as_i64())
+        let provider = row["provider_id"]
+            .as_i64()
+            .and_then(|id| providers.get(&id))
             .unwrap_or(&Value::Null);
         row["provider_name"] = provider["name"].clone();
         row["provider_type"] = provider["provider_type"].clone();
@@ -464,9 +480,7 @@ async fn logs(
     Extension(actor): Extension<Actor>,
     Query(filters): Query<Filters>,
 ) -> Response {
-    Ok(Json(Value::Array(
-        history(&app, &actor, filters, true).await?,
-    )))
+    Ok(Json(Value::Array(history(&app, &actor, filters).await?)))
 }
 
 #[derive(Deserialize)]
@@ -480,30 +494,32 @@ async fn stats(
     Extension(actor): Extension<Actor>,
     Query(days): Query<Days>,
 ) -> Response {
-    let logs = history(
-        &app,
-        &actor,
-        Filters {
-            days: days.days,
-            ..Default::default()
-        },
-        false,
-    )
-    .await?;
-    let mut types = HashMap::<&str, usize>::new();
-    let mut providers = HashMap::<&str, usize>::new();
+    actor.require("notifications:read")?;
+    let cutoff = cutoff(days.days)?;
+    let mut tx = app.db.read().await?;
+    let counts = tx
+        .notification_counts(actor.printer_ids.as_deref(), &cutoff)
+        .await?;
+    let names = provider_names(&mut tx, &counts).await?;
+    let mut types = HashMap::<&str, u64>::new();
+    let mut providers = HashMap::<&str, u64>::new();
     let mut success = 0;
-    for row in &logs {
-        if row["success"] == true {
-            success += 1;
-        }
-        *types.entry(string(row, "event_type")).or_default() += 1;
-        if let Some(name) = row["provider_name"].as_str() {
-            *providers.entry(name).or_default() += 1;
+    let mut total = 0;
+    for row in &counts {
+        let count = row["total"].as_u64().unwrap_or_default();
+        total += count;
+        success += row["delivered"].as_u64().unwrap_or_default();
+        *types.entry(string(row, "event_type")).or_default() += count;
+        if let Some(name) = row["provider_id"]
+            .as_i64()
+            .and_then(|id| names.get(&id))
+            .and_then(|p| p["name"].as_str())
+        {
+            *providers.entry(name).or_default() += count;
         }
     }
     Ok(Json(
-        json!({"total":logs.len(),"success_count":success,"failure_count":logs.len()-success,"by_event_type":types,"by_provider":providers}),
+        json!({"total":total,"success_count":success,"failure_count":total-success,"by_event_type":types,"by_provider":providers}),
     ))
 }
 

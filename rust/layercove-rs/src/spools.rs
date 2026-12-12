@@ -21,7 +21,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+pub(crate) use accounting::{deliver, stage_finish};
 pub use accounting::{print_finished, print_started};
+pub use buddy::bind_station;
 
 type Reply = ApiResult<Json<Value>>;
 const UPDATE: &str = "inventory:update";
@@ -56,6 +58,7 @@ pub async fn worker(app: App) -> ApiResult<()> {
         _=repeat(15,||buddy::watchdog(&app))=>{},
         _=repeat(5,||updates::process_pending(&app))=>{},
         _=repeat(5,||integration::automatic(&app))=>{},
+        _=repeat(15,||accounting::resume(&app))=>{},
         _=repeat(3,||accounting::observe(&app))=>{},
     }
     Ok(())

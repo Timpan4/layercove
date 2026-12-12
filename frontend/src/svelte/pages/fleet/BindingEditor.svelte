@@ -1,9 +1,11 @@
 <script lang="ts">
   import {
+    api,
     type SlicerCatalogBinding,
     type SlicerCatalogBindingInput,
     type SlicerCatalogClassification,
   } from '../../../api/client';
+  import { createMutation } from './queries.svelte';
   import Button from '../../Button.svelte';
   import {
     displayedSlicerReadiness,
@@ -16,24 +18,28 @@
   let {
     binding,
     compatibleProfiles,
-    classificationsLoading,
+    classificationsReady,
+    classificationError,
     canUpdate,
-    updatePending,
-    updateError,
-    disablePending,
-    onUpdate,
-    onDisable,
+    onSaved,
   }: {
     binding: SlicerCatalogBinding;
     compatibleProfiles: SlicerCatalogClassification[];
-    classificationsLoading: boolean;
+    classificationsReady: boolean;
+    classificationError?: Error | null;
     canUpdate: boolean;
-    updatePending: boolean;
-    updateError: unknown;
-    disablePending: boolean;
-    onUpdate: (data: Partial<SlicerCatalogBindingInput>) => void;
-    onDisable: () => void;
+    onSaved: () => void;
   } = $props();
+  const change = createMutation({
+    mutationFn: async (data: Partial<SlicerCatalogBindingInput> | null) => {
+      if (data === null) await api.disableSlicerCatalogBinding(binding.id);
+      else await api.updateSlicerCatalogBinding(binding.id, data);
+    },
+    onSuccess: () => onSaved(),
+  });
+  const onUpdate = (data: Partial<SlicerCatalogBindingInput> | null) => {
+    if (canUpdate && !change.isPending) change.mutate(data);
+  };
   const displayedReadiness = $derived(
     displayedSlicerReadiness(binding.readiness.state, binding.readiness.reason_codes),
   );
@@ -45,11 +51,11 @@
     compatibleProfiles.filter((profile) => profile.profile_type === 'filament'),
   );
   const missingProcessDefault = $derived(
-    binding.default_process_profile_id != null &&
+    classificationsReady && binding.default_process_profile_id != null &&
       !processProfiles.some((profile) => profile.profile_id === binding.default_process_profile_id),
   );
   const missingFilamentDefault = $derived(
-    binding.default_filament_profile_id != null &&
+    classificationsReady && binding.default_filament_profile_id != null &&
       !filamentProfiles.some((profile) => profile.profile_id === binding.default_filament_profile_id),
   );
 </script>
@@ -73,12 +79,18 @@
         class="ml-auto"
         size="sm"
         variant="danger"
-        disabled={disablePending}
-        onclick={onDisable}
+        disabled={change.isPending}
+        onclick={() => onUpdate(null)}
       >
         {$t('printerSlicerBindings.disable')}
       </Button>{/if}
   </div>
+  {#if classificationError}
+    <p role="alert" class="mt-2 text-sm text-red-400">
+      {errorMessage(classificationError, $t('printerSlicerBindings.requestFailed'))}
+    </p>
+  {/if}
+  {#key change.isError}
   <div class="mt-3 flex flex-wrap gap-3">
     <label class="text-sm text-bambu-gray">
       {$t('printerSlicerBindings.processDefault')}
@@ -88,7 +100,7 @@
         })}
         class={`${selectClass} ml-2`}
         value={binding.default_process_profile_id ?? ''}
-        disabled={!canUpdate || updatePending || classificationsLoading}
+        disabled={!canUpdate || change.isPending || !classificationsReady}
         onchange={(event) =>
           onUpdate({
             default_process_profile_id: event.currentTarget.value ? Number(event.currentTarget.value) : null,
@@ -113,7 +125,7 @@
         })}
         class={`${selectClass} ml-2`}
         value={binding.default_filament_profile_id ?? ''}
-        disabled={!canUpdate || updatePending || classificationsLoading}
+        disabled={!canUpdate || change.isPending || !classificationsReady}
         onchange={(event) =>
           onUpdate({
             default_filament_profile_id: event.currentTarget.value ? Number(event.currentTarget.value) : null,
@@ -138,7 +150,7 @@
         })}
         class={`${selectClass} ml-2`}
         value={binding.enforcement_state}
-        disabled={!canUpdate || updatePending}
+        disabled={!canUpdate || change.isPending}
         onchange={(event) =>
           onUpdate({
             enforcement_state: event.currentTarget.value as 'shadow' | 'enforced',
@@ -149,7 +161,8 @@
       </select>
     </label>
   </div>
-  {#if updateError != null}<p role="alert" class="mt-2 text-sm text-red-400">
-      {errorMessage(updateError, $t('printerSlicerBindings.requestFailed'))}
+  {/key}
+  {#if change.error != null}<p role="alert" class="mt-2 text-sm text-red-400">
+      {errorMessage(change.error, $t('printerSlicerBindings.requestFailed'))}
     </p>{/if}
 </div>

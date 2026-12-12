@@ -59,12 +59,11 @@
 
   // Populate form when preferences load
   $effect(() => {
-    if (preferences) {
+    if (preferences && !isDirty) {
       notifyPrintStart = preferences.notify_print_start;
       notifyPrintComplete = preferences.notify_print_complete;
       notifyPrintFailed = preferences.notify_print_failed;
       notifyPrintStopped = preferences.notify_print_stopped;
-      isDirty = false;
     }
   });
 
@@ -77,7 +76,8 @@
         notify_print_failed: notifyPrintFailed,
         notify_print_stopped: notifyPrintStopped,
       }),
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['user-email-preferences'], saved);
       queryClient.invalidateQueries({ queryKey: ['user-email-preferences'] });
       isDirty = false;
       showToast($t('notifications.userEmail.saveSuccess'), 'success');
@@ -88,7 +88,12 @@
   });
 </script>
 
-{#if isLoading || isAdvancedAuthLoading || isSettingsLoading}
+{#if preferencesRequest.current.isError && !preferencesRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {preferencesRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => preferencesRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading || isAdvancedAuthLoading || isSettingsLoading}
   <div class="flex items-center justify-center h-64">
     <Loader2 class="w-8 h-8 animate-spin text-bambu-green" />
   </div>
@@ -153,7 +158,7 @@
             class={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-bambu-green focus:ring-offset-2 focus:ring-offset-bambu-dark ${
               notifyPrintStart ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
             }`}
-            role="switch"
+            role="switch" disabled={saveMutation.isPending}
             aria-label={$t('notifications.userEmail.printJobStarts')}
             aria-checked={notifyPrintStart}
           >
@@ -188,7 +193,7 @@
             class={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-bambu-green focus:ring-offset-2 focus:ring-offset-bambu-dark ${
               notifyPrintComplete ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
             }`}
-            role="switch"
+            role="switch" disabled={saveMutation.isPending}
             aria-label={$t('notifications.userEmail.printJobFinishes')}
             aria-checked={notifyPrintComplete}
           >
@@ -221,7 +226,7 @@
             class={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-bambu-green focus:ring-offset-2 focus:ring-offset-bambu-dark ${
               notifyPrintFailed ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
             }`}
-            role="switch"
+            role="switch" disabled={saveMutation.isPending}
             aria-label={$t('notifications.userEmail.printErrors')}
             aria-checked={notifyPrintFailed}
           >
@@ -256,7 +261,7 @@
             class={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-bambu-green focus:ring-offset-2 focus:ring-offset-bambu-dark ${
               notifyPrintStopped ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
             }`}
-            role="switch"
+            role="switch" disabled={saveMutation.isPending}
             aria-label={$t('notifications.userEmail.printJobStops')}
             aria-checked={notifyPrintStopped}
           >

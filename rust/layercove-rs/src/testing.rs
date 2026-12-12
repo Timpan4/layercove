@@ -15,7 +15,7 @@ pub struct Server {
     pub app: App,
     pub client: reqwest::Client,
     address: SocketAddr,
-    _tasks: JoinSet<()>,
+    tasks: JoinSet<()>,
     _directory: Option<tempfile::TempDir>,
 }
 
@@ -99,10 +99,22 @@ impl Server {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),
-            _tasks: tasks,
+            tasks,
             _directory: None,
         }
     }
+    /// Drain the actual HTTP service and pump before dropping their database.
+    pub async fn shutdown(mut self) {
+        self.app.shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while let Some(task) = self.tasks.join_next().await {
+                task.expect("test server background task failed");
+            }
+        })
+        .await
+        .expect("test server did not stop");
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.address)
     }
@@ -111,5 +123,33 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.app.shutdown.cancel();
+        if !std::thread::panicking() {
+            while let Some(task) = self.tasks.try_join_next() {
+                task.expect("test server background task failed");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_failed_event_pump_cannot_be_silently_discarded() {
+        let server = Server::start().await;
+        let db = server.app.db.clone();
+        let simulated = tokio::spawn(async move {
+            match &db {
+                crate::Db::Postgres(pool) => pool.close().await,
+                crate::Db::Sqlite(pool) => pool.close().await,
+            }
+            // Let the real event pump attempt another read.
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            drop(server);
+        });
+        assert!(
+            simulated.await.is_err_and(|e| e.is_panic()),
+            "background failure did not reach the test"
+        );
     }
 }

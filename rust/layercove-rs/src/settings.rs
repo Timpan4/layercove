@@ -16,6 +16,7 @@ mod system;
 pub(crate) use system::network as network_interfaces;
 mod updates;
 
+pub(crate) use backup::journal::{recover_restore, storage_guard};
 pub use backup::{create_backup_zip, restore_backup_zip};
 pub use logs::{log_layer, worker};
 
@@ -112,8 +113,11 @@ const PREFERENCES: &[&str] = &[
     "fan_speed_presets",
 ];
 
+fn redact_secrets(actor: &Actor, headers: &HeaderMap) -> bool {
+    !actor.has("settings:update") || key_caller(actor, headers)
+}
+
 fn key_caller(actor: &Actor, headers: &HeaderMap) -> bool {
-    // When authentication is disabled middleware leaves the actor anonymous.
     actor.api_key_id.is_some()
         || headers.contains_key("x-api-key")
         || headers
@@ -243,10 +247,20 @@ fn validate(key: &str, v: &Value) -> ApiResult<()> {
 
 async fn settings(app: &App, redact: bool) -> ApiResult<Value> {
     let mut values = DEFAULTS.clone();
+    const INDICATORS: [&str; 3] = ["ha_token", "mqtt_password", "prometheus_token"];
+    for key in INDICATORS {
+        values.insert(format!("{key}_set"), json!(false));
+    }
     for row in app.db.list("settings").await? {
         let Some(key) = row["key"].as_str() else {
             continue;
         };
+        if INDICATORS.contains(&key) {
+            values.insert(
+                format!("{key}_set"),
+                json!(row["value"].as_str().is_some_and(|s| !s.is_empty())),
+            );
+        }
         if let Some(default) = values.get_mut(key) {
             if key == "ldap_bind_password" || (redact && SECRETS.contains(&key)) {
                 continue;
@@ -267,6 +281,9 @@ async fn settings(app: &App, redact: bool) -> ApiResult<Value> {
     values.insert("ha_env_managed".into(), json!(managed));
     values.insert("ha_url_from_env".into(), json!(url.is_some()));
     values.insert("ha_token_from_env".into(), json!(token.is_some()));
+    if token.is_some() {
+        values.insert("ha_token_set".into(), json!(true));
+    }
     if managed {
         values.insert("ha_enabled".into(), json!(true));
     }
@@ -285,7 +302,9 @@ async fn read(
     headers: HeaderMap,
 ) -> Reply {
     actor.require("settings:read")?;
-    Ok(Json(settings(&app, key_caller(&actor, &headers)).await?))
+    Ok(Json(
+        settings(&app, redact_secrets(&actor, &headers)).await?,
+    ))
 }
 
 async fn preferences(Extension(app): Extension<App>) -> Reply {
@@ -319,7 +338,7 @@ async fn toggle_inventory(tx: &mut Tx, enabled: bool) -> ApiResult<()> {
     Ok(())
 }
 
-async fn save(app: &App, actor: &Actor, input: &Value, spoolman_route: bool) -> ApiResult<()> {
+async fn save(app: &App, actor: &Actor, input: &Value) -> ApiResult<()> {
     require_update(actor)?;
     let mut values = Map::new();
     for (key, raw) in input
@@ -363,8 +382,7 @@ async fn save(app: &App, actor: &Actor, input: &Value, spoolman_route: bool) -> 
             }
         }
     }
-    if spoolman_route && let Some(enabled) = values.get("spoolman_enabled").and_then(Value::as_bool)
-    {
+    if let Some(enabled) = values.get("spoolman_enabled").and_then(Value::as_bool) {
         toggle_inventory(&mut tx, enabled).await?;
     }
     for (key, value) in values {
@@ -383,13 +401,16 @@ async fn update(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Reply {
-    save(&app, &actor, &input, false).await?;
-    Ok(Json(settings(&app, key_caller(&actor, &headers)).await?))
+    save(&app, &actor, &input).await?;
+    Ok(Json(
+        settings(&app, redact_secrets(&actor, &headers)).await?,
+    ))
 }
 
 async fn reset(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Reply {
     require_update(&actor)?;
     let mut tx = app.db.begin().await?;
+    toggle_inventory(&mut tx, false).await?;
     for row in tx.list("settings").await? {
         if row["key"]
             .as_str()
@@ -425,7 +446,9 @@ async fn electricity_price(
     }
     tx.set_setting(key, &encode(&price)).await?;
     tx.commit().await?;
-    Ok(Json(settings(&app, key_caller(&actor, &headers)).await?))
+    Ok(Json(
+        settings(&app, redact_secrets(&actor, &headers)).await?,
+    ))
 }
 
 async fn spoolman_response(app: &App) -> Reply {
@@ -446,7 +469,7 @@ async fn save_spoolman(
     Extension(actor): Extension<Actor>,
     Json(input): Json<Value>,
 ) -> Reply {
-    save(&app, &actor, &fields(&input, SPOOLMAN), true).await?;
+    save(&app, &actor, &fields(&input, SPOOLMAN)).await?;
     if (input.get("spoolman_enabled").is_some() || input.get("spoolman_url").is_some())
         && let Err(error) = sync_locations(&app).await
     {

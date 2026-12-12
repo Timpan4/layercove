@@ -60,9 +60,7 @@ async fn settings_preserve_types_nulls_and_other_domains() {
         s.client.get(&url).header("x-api-key", "bb_test"),
         s.client.get(&url).bearer_auth("bb_test"),
     ] {
-        let masked = send(request, 200).await;
-        assert_eq!(masked["mqtt_password"], "");
-        assert_eq!(masked["ldap_bind_password"], "");
+        send(request, 401).await;
     }
     assert!(!changed.to_string().contains("do-not-return"));
     assert!(changed.get("_spools:lease").is_none());
@@ -115,6 +113,53 @@ async fn settings_preserve_types_nulls_and_other_domains() {
 }
 
 #[tokio::test]
+async fn read_only_session_can_see_configuration_without_its_secrets() {
+    let s = Server::start().await;
+    let url = |path: &str| s.url(&format!("/api/v1/{path}"));
+    send(s.client.put(url("settings")).json(&json!({"ha_token":"fixture-ha","mqtt_password":"fixture-mqtt","prometheus_token":"fixture-prom"})),200).await;
+    let group = s
+        .app
+        .db
+        .one("groups", json!({"name":"Viewers"}))
+        .await
+        .unwrap()
+        .unwrap();
+    send(
+        s.client.post(url("auth/setup")).json(
+            &json!({"auth_enabled":true,"admin_username":"Owner","admin_password":"Demo-123a"}),
+        ),
+        200,
+    )
+    .await;
+    let login = |name: &str| {
+        s.client
+            .post(url("auth/login"))
+            .json(&json!({"username":name,"password":"Demo-123a"}))
+    };
+    let admin = send(login("Owner"), 200).await;
+    send(
+        s.client
+            .post(url("users"))
+            .bearer_auth(admin["access_token"].as_str().unwrap())
+            .json(&json!({"username":"Viewer","password":"Demo-123a","group_ids":[group["id"]]})),
+        201,
+    )
+    .await;
+    let viewer = send(login("Viewer"), 200).await;
+    let read = send(
+        s.client
+            .get(url("settings"))
+            .bearer_auth(viewer["access_token"].as_str().unwrap()),
+        200,
+    )
+    .await;
+    for key in ["ha_token", "mqtt_password", "prometheus_token"] {
+        assert_eq!(read[key], "");
+        assert_eq!(read[format!("{key}_set")], true);
+    }
+}
+
+#[tokio::test]
 async fn api_keys_have_a_narrow_tariff_write_and_no_secrets() {
     let s = Server::start().await;
     let url = |path: &str| s.url(&format!("/api/v1/{path}"));
@@ -141,6 +186,9 @@ async fn api_keys_have_a_narrow_tariff_write_and_no_secrets() {
         let reply=send(s.client.post(url("api-keys")).bearer_auth(token).json(&json!({"name":format!("Tariff-{allow}"),"can_update_energy_cost":allow,"can_read_status":true})),200).await;
         let key = reply["key"].as_str().unwrap();
         let read = send(s.client.get(url("settings")).header("X-Api-Key", key), 200).await;
+        let bearer = send(s.client.get(url("settings")).bearer_auth(key), 200).await;
+        assert_eq!(bearer, read);
+        send(s.client.get(url("settings/backup")).bearer_auth(key), 403).await;
         for field in [
             "ha_token",
             "mqtt_password",
@@ -308,6 +356,13 @@ async fn log_search_health_debug_sessions_and_support_zip_remove_secrets() {
     let log = format!(
         "2026-01-01 10:00:00,000 INFO [layercove] started\n2026-01-01 10:00:01,000 ERROR [db] Private-name 192.168.10.21 private-api-secret\n  database is locked {encrypted}\n2026-01-01 10:00:02,000 WARNING [backend.app.services.bambu_ftp] FTP connection permission error x@test.example\n"
     );
+    let log = log.replace(
+        "database is locked",
+        &format!(
+            "database is locked {} {}",
+            s.app.encryption_key, s.app.jwt_secret
+        ),
+    );
     std::fs::write(dir.join("bambuddy.log"), log).unwrap();
     let clean = |body: &str| {
         for value in [
@@ -316,6 +371,8 @@ async fn log_search_health_debug_sessions_and_support_zip_remove_secrets() {
             "x@test.example",
             "private-api-secret",
             &encrypted,
+            s.app.encryption_key.as_ref(),
+            s.app.jwt_secret.as_ref(),
         ] {
             assert!(!body.contains(value), "unredacted support output");
         }
@@ -531,7 +588,7 @@ async fn portable_backup_reencrypts_user_cloud_profiles_for_the_destination() {
     origin.encryption_key = fernet::Fernet::generate_key().into();
     std::fs::write(
         origin.data_dir.join(".mfa_encryption_key"),
-        origin.encryption_key.as_bytes(),
+        fernet::Fernet::generate_key().as_bytes(),
     )
     .unwrap();
     let fields = [
@@ -763,4 +820,180 @@ async fn tracing_flushes_to_shared_log_and_does_not_follow_links() {
         );
         assert_eq!(std::fs::read(target).unwrap(), b"must stay");
     }
+}
+
+#[tokio::test]
+async fn general_settings_clear_slots_only_when_leaving_spoolman() {
+    let s = Server::start().await;
+    let printer = s
+        .app
+        .db
+        .insert("printers", json!({"name":"Local","provider":"moonraker"}))
+        .await
+        .unwrap();
+    let url = s.url("/api/v1/settings");
+    for method in [reqwest::Method::PUT, reqwest::Method::PATCH] {
+        s.app
+            .db
+            .set_setting("spoolman_enabled", "true")
+            .await
+            .unwrap();
+        s.app
+            .db
+            .insert(
+                "spoolman_slot_assignments",
+                json!({"printer_id":printer["id"],"ams_id":0,"tray_id":1,"spoolman_spool_id":15}),
+            )
+            .await
+            .unwrap();
+        for enabled in [true, false] {
+            send(
+                s.client
+                    .request(method.clone(), &url)
+                    .json(&json!({"spoolman_enabled":enabled})),
+                200,
+            )
+            .await;
+            assert_eq!(
+                s.app
+                    .db
+                    .list("spoolman_slot_assignments")
+                    .await
+                    .unwrap()
+                    .len(),
+                usize::from(enabled)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn backup_replaces_populated_directories_with_empty_ones() {
+    let s = Server::start().await;
+    let paths = ["archive", "icons", "projects/nested"].map(|p| s.app.data_dir.join(p));
+    for path in &paths {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let backup = s
+        .client
+        .get(s.url("/api/v1/settings/backup"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    for path in &paths {
+        std::fs::write(path.join("new"), b"later").unwrap();
+    }
+    let restore = || {
+        s.client
+            .post(s.url("/api/v1/settings/restore"))
+            .multipart(upload("empty.zip", backup.to_vec()))
+    };
+    let other = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(s.app.data_dir.join(".layercove-storage.lock"))
+        .unwrap();
+    other.try_lock_shared().unwrap();
+    send(restore(), 409).await;
+    assert!(paths[0].join("new").is_file());
+    other.unlock().unwrap();
+    other.try_lock().unwrap();
+    send(s.client.get(s.url("/api/v1/settings")), 503).await;
+    drop(other);
+    send(restore(), 200).await;
+    let marker = s
+        .app
+        .db
+        .one("app_metadata", json!({"key":"restore_id"}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(uuid::Uuid::parse_str(marker["value"].as_str().unwrap()).is_ok());
+    for path in &paths {
+        assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn startup_replays_interrupted_restore_according_to_database_commit() {
+    use std::fs;
+    for committed in [false, true] {
+        let volume = tempfile::tempdir().unwrap();
+        let base = volume.path();
+        let url = format!("sqlite://{}", base.join("layercove.db").display());
+        let app = layercove_rs::App::open(base, &url).await.unwrap();
+        let pending = base.join(".layercove-restore-pending");
+        let id = uuid::Uuid::new_v4().to_string();
+        fs::create_dir(&pending).unwrap();
+        fs::write(
+            pending.join("journal.json"),
+            json!({"id":id,"dirs":{"archive":true,"icons":false}}).to_string(),
+        )
+        .unwrap();
+        fs::create_dir(pending.join("old-archive")).unwrap();
+        fs::write(pending.join("old-archive/item"), "old").unwrap();
+        fs::create_dir(base.join("archive")).unwrap();
+        fs::write(base.join("archive/item"), "new").unwrap();
+        fs::create_dir(base.join("icons")).unwrap();
+        if committed {
+            app.db
+                .insert("app_metadata", json!({"key":"restore_id","value":id}))
+                .await
+                .unwrap();
+        }
+        drop(app);
+        let (one, two) = tokio::join!(
+            layercove_rs::App::open(base, &url),
+            layercove_rs::App::open(base, &url)
+        );
+        for reopened in [one, two] {
+            let _app = reopened.unwrap();
+            assert_eq!(
+                fs::read_to_string(base.join("archive/item")).unwrap(),
+                if committed { "new" } else { "old" }
+            );
+            assert_eq!(base.join("icons").exists(), committed);
+            assert!(!pending.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_rollback_blocks_requests_until_recovery_can_retry() {
+    use std::fs;
+    let volume = tempfile::tempdir().unwrap();
+    let base = volume.path();
+    let url = format!("sqlite://{}", base.join("layercove.db").display());
+    let s = Server::with_app(layercove_rs::App::open(base, &url).await.unwrap()).await;
+    let pending = base.join(".layercove-restore-pending");
+    fs::create_dir(&pending).unwrap();
+    fs::write(
+        pending.join("journal.json"),
+        json!({"id":uuid::Uuid::new_v4(),"dirs":{"archive":true,"icons":true}}).to_string(),
+    )
+    .unwrap();
+    for dir in ["archive", "icons"] {
+        fs::create_dir(pending.join(format!("old-{dir}"))).unwrap();
+        fs::write(pending.join(format!("old-{dir}/item")), "old").unwrap();
+    }
+    fs::create_dir(base.join("archive")).unwrap();
+    fs::create_dir(pending.join("icons")).unwrap();
+    fs::write(base.join("icons"), "obstruction").unwrap();
+    assert!(layercove_rs::App::open(base, &url).await.is_err());
+    assert!(pending.is_dir());
+    send(s.client.get(s.url("/api/v1/settings")), 503).await;
+    fs::remove_file(base.join("icons")).unwrap();
+    let _app = layercove_rs::App::open(base, &url).await.unwrap();
+    for dir in ["archive", "icons"] {
+        assert_eq!(
+            fs::read_to_string(base.join(dir).join("item")).unwrap(),
+            "old"
+        );
+    }
+    send(s.client.get(s.url("/api/v1/settings")), 200).await;
 }

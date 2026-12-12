@@ -126,6 +126,7 @@
     errored = true;
   };
   const handleMediaLoad = () => {
+    errored = false;
     if (tokenGraceTimerRef.current !== null) {
       clearTimeout(tokenGraceTimerRef.current);
       tokenGraceTimerRef.current = null;
@@ -168,11 +169,12 @@
         >
           <VideoOff class="h-7 w-7" aria-hidden="true" />
           <span class="text-xs">{$t('printers.camWall.noSignal')}</span>
-        </div>{:else}{#key `${mode}-${bust}`}<img
+        </div>{/if}{#if !errored || mode === 'snapshot'}{#key `${mode}-${bust}`}<img
             src={(mode === 'live' ? liveUrl : snapshotUrl) || undefined}
             alt={printerName}
             draggable={false}
             loading="lazy"
+            class:invisible={errored}
             class="h-full w-full select-none object-contain"
             style={inlineStyles({
               transform,
@@ -244,6 +246,7 @@
               src={cameraSession.snapshotUrl(bust, camera.id) || undefined}
               alt=""
               loading="lazy"
+            class:invisible={errored}
               class="h-full w-full object-cover"
             />{:else}<span class="flex h-full items-center justify-center bg-black/70 px-1 text-white">
               {camera.name}

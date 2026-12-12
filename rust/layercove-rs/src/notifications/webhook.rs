@@ -111,7 +111,7 @@ async fn start(
         .await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"message":"Print started","queue_item_id":item["id"]}),
+        json!({"status":"accepted","message":"Start request accepted for scheduling","queue_item_id":item["id"]}),
     ))
 }
 

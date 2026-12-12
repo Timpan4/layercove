@@ -13,6 +13,7 @@
 </script>
 
 <button
+  aria-pressed={active}
   onclick={onClick}
   class={`px-4 py-1.5 rounded-full text-sm font-medium border whitespace-nowrap shrink-0 transition-colors ${
     active

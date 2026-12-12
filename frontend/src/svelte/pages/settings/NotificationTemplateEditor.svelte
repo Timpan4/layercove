@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { X, Save, Loader2, RotateCcw, Plus, Eye } from '@lucide/svelte';
   import { api } from '../../../api/client';
   import { type NotificationTemplate, type NotificationTemplateUpdate } from '../../../api/client';
@@ -34,26 +35,30 @@
   // Get variables for this template's event type
   const eventVariables = $derived(variablesData?.find((v) => v.event_type === template.event_type));
 
-  // Live preview
-  const previewRequest = createQuery(() => ({
-    queryKey: ['template-preview', template.event_type, titleTemplate, bodyTemplate],
-    queryFn: () =>
-      api.previewTemplate({
-        event_type: template.event_type,
-        title_template: titleTemplate,
-        body_template: bodyTemplate,
-      }),
-    enabled: showPreview && titleTemplate.length > 0 && bodyTemplate.length > 0,
-  }));
-  const { data: preview, isLoading: previewLoading } = $derived(previewRequest.current);
-
-  // Close on Escape key
+  // Cancel the previous preview immediately, before the next debounce starts.
+  let preview = $state.raw<Awaited<ReturnType<typeof api.previewTemplate>>>();
+  let previewLoading = $state(false);
   $effect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const draft = { event_type: template.event_type, title_template: titleTemplate, body_template: bodyTemplate };
+    preview = undefined;
+    const enabled = showPreview && !!titleTemplate && !!bodyTemplate;
+    previewLoading = enabled;
+    if (!enabled) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.previewTemplate(draft, controller.signal);
+        if (!controller.signal.aborted) preview = result;
+      } catch (cause) {
+        if (!controller.signal.aborted && cause instanceof Error) error = cause.message;
+      } finally {
+        if (!controller.signal.aborted) previewLoading = false;
+      }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
   });
 
   // Update mutation
@@ -81,8 +86,10 @@
     },
   });
 
+  const busy = $derived(updateMutation.isPending || resetMutation.isPending);
   const handleSubmit = (e: Event) => {
     e.preventDefault();
+    if (busy) return;
     error = null;
 
     if (!titleTemplate.trim()) {
@@ -126,8 +133,7 @@
   );
 </script>
 
-<div class="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-  <div class="bg-bambu-dark-secondary rounded-lg w-full max-w-2xl max-h-[90vh] flex flex-col">
+<Modal label={$t('notifications.editTemplate', { name: template.name })} close={onClose} class="max-w-2xl flex flex-col">
     <!-- Header -->
     <div class="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary shrink-0">
       <h2 class="text-lg font-semibold text-white">
@@ -242,8 +248,8 @@
       <Button
         type="button"
         variant="ghost"
-        onclick={() => resetMutation.mutate()}
-        disabled={resetMutation.isPending}
+        onclick={() => { if (!busy) resetMutation.mutate(); }}
+        disabled={busy}
         class="text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300"
       >
         {#if resetMutation.isPending}<Loader2 class="w-4 h-4 animate-spin mr-2" />{:else}<RotateCcw
@@ -256,7 +262,7 @@
         <Button type="button" variant="secondary" onclick={onClose}>
           {$t('notifications.cancel')}
         </Button>
-        <Button onclick={handleSubmit} disabled={updateMutation.isPending || !hasChanges}>
+        <Button onclick={handleSubmit} disabled={busy || !hasChanges}>
           {#if updateMutation.isPending}<Loader2 class="w-4 h-4 animate-spin mr-2" />{:else}<Save
               class="w-4 h-4 mr-2"
             />{/if}
@@ -264,5 +270,4 @@
         </Button>
       </div>
     </div>
-  </div>
-</div>
+</Modal>

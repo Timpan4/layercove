@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { X, Stethoscope, Loader2 } from '@lucide/svelte';
   import {
     multiVirtualPrinterApi,
@@ -29,13 +30,7 @@
     // Run once on mount — re-running is the explicit "Run again" button.
   });
 
-  $effect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+
 
   const result = $derived(diagnose.data);
 
@@ -69,16 +64,7 @@
     </div>
   </li>
 {/snippet}
-<div
-  role="presentation"
-  class="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
-  onclick={onClose}
->
-  <div
-    role="presentation"
-    class="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-lg flex flex-col max-h-[85vh]"
-    onclick={(e) => e.stopPropagation()}
-  >
+<Modal label={$t('vpDiagnostic.title', { name: vpName })} close={onClose} class="max-w-lg flex flex-col">
     <div class="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
       <div class="flex items-center gap-2 min-w-0">
         <Stethoscope class="w-5 h-5 text-bambu-green flex-shrink-0" />
@@ -134,5 +120,4 @@
         {$t('common.close')}
       </button>
     </div>
-  </div>
-</div>
+</Modal>

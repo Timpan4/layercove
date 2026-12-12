@@ -38,9 +38,17 @@ fi
 # Avoid walking large archives on every restart. Check nested mount points
 # separately, since they may have been created by Docker as root.
 for dir in /data /data/logs /data/virtual_printer; do
-    if [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%g' "$dir")" != "$PUID:$PGID" ]; then
-        chown -R "$PUID:$PGID" "$dir"
-    fi
+    if [ ! -d "$dir" ] || [ -L "$dir" ]; then continue; fi
+    # Root-squashed NFS volumes can be writable through a group or ACL.
+    # Preserve their owners if the actual service identity has access.
+    if gosu "$PUID:$PGID" sh -es -- "$dir" <<'LC_ACCESS'
+        test -r "$1" && test -w "$1" && test -x "$1" || exit 1
+        if [ "$1" = /data ] && [ -f /data/layercove.db ]; then
+            test -r /data/layercove.db && test -w /data/layercove.db
+        fi
+LC_ACCESS
+    then continue; fi
+    chown -R "$PUID:$PGID" "$dir"
 done
 
 # gosu execs the binary as PID 1 so SIGTERM reaches its drain handler.

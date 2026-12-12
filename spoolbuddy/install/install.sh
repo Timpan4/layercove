@@ -23,6 +23,8 @@ GITHUB_REPO="https://github.com/Timpan4/layercove.git"
 SPOOLBUDDY_SERVICE_USER="spoolbuddy"
 BAMBUDDY_SERVICE_USER="bambuddy"
 SYSTEMD_DIR=/etc/systemd/system
+SERVER_ROOT=/var/lib/layercove-spoolbuddy
+UPDATE_HELPER=/usr/local/bin/spoolbuddy-update-checkout
 
 # Packages needed for SpoolBuddy hardware (NFC reader + scale)
 SYSTEM_PACKAGES="python3 python3-pip python3-venv python3-dev python3-spidev python3-libgpiod gpiod libgpiod-dev i2c-tools git plymouth-themes"
@@ -680,8 +682,57 @@ create_bambuddy_user() {
     success "Service user created"
 }
 
+install_update_helper() {
+    # SSH runs this as spoolbuddy. Keep the checkout path local to the station.
+    printf '#!/usr/bin/env bash\nset -eu\ncd -- %q\n' "$INSTALL_PATH" > "$UPDATE_HELPER"
+    cat >> "$UPDATE_HELPER" <<'EOF'
+[[ $# == 2 && $2 =~ ^[A-Za-z0-9_./][A-Za-z0-9_./-]*$ ]] || exit 2
+case "$1" in
+    fetch) git fetch origin "$2" ;;
+    apply) git checkout "$2" && git merge --ff-only FETCH_HEAD ;;
+    *) exit 2 ;;
+esac
+EOF
+    chmod 755 "$UPDATE_HELPER"
+}
+
+validate_server_storage() {
+    local entry path checkout owner
+    checkout=$(realpath -m -- "$INSTALL_PATH")
+    [[ "$checkout" != / && "$SERVER_ROOT/" != "$checkout/"* && "$checkout/" != "$SERVER_ROOT/"* ]] ||
+        error "Choose a checkout outside the LayerCove server state directory"
+    # Never follow or automatically import anything from the companion's tree.
+    for entry in data logs .env; do
+        path="$INSTALL_PATH/$entry"
+        if [[ -e "$path" || -L "$path" ]]; then
+            error "Server state migration required. Review the SpoolBuddy README before upgrading. Preserve DATABASE_URL and existing data."
+        fi
+    done
+    [[ ! -L "$SERVER_ROOT" ]] || error "Linked server root refused"
+    if [[ -e "$SERVER_ROOT" ]]; then
+        [[ -d "$SERVER_ROOT" && $(stat -c %u "$SERVER_ROOT") == "$EUID" &&
+            $(stat -c %a "$SERVER_ROOT") =~ ^7[015][015]$ ]] ||
+            error "Server root must be a root-owned directory without group or public write access"
+    fi
+    for entry in data logs .env; do
+        path="$SERVER_ROOT/$entry"
+        [[ ! -L "$path" ]] || error "Linked server input refused"
+        [[ -e "$path" ]] || continue
+        if [[ "$entry" == .env ]]; then
+            [[ -f "$path" && $(stat -c %u:%a:%h "$path") == "$EUID:600:1" ]] ||
+                error "Server .env must be a root-owned regular file with mode 0600 and one link"
+        else
+            [[ -d "$path" && $(stat -c %a "$path") =~ ^7[015][015]$ ]] ||
+                error "Server directories must not be writable by the group or public"
+            owner=$(stat -c %u "$path")
+            [[ "$owner" == "$EUID" || "$owner" == "$(id -u "$BAMBUDDY_SERVICE_USER")" ]] ||
+                error "Server directory has unexpected owner"
+        fi
+    done
+}
+
 has_database_url() {
-    grep -qsE '^DATABASE_URL=[^[:space:]]' "$INSTALL_PATH/.env"
+    grep -qsE '^DATABASE_URL=[^[:space:]]' "$SERVER_ROOT/.env"
 }
 
 bootstrap_spoolbuddy_kiosk_key() {
@@ -690,7 +741,7 @@ bootstrap_spoolbuddy_kiosk_key() {
     if [[ "$ROTATE_KIOSK_KEY" == true ]]; then
         options+=(--force)
     elif [[ -f "$env_file" ]] && grep -Eq '^SPOOLBUDDY_BACKEND_URL=http://(localhost|127\.0\.0\.1):[0-9]+/?$' "$env_file" &&
-        { [[ -f "$INSTALL_PATH/data/layercove.db" ]] || has_database_url; }; then
+        { [[ -f "$SERVER_ROOT/data/layercove.db" ]] || has_database_url; }; then
         # The server stores only a hash. Reusing the saved key avoids rotating
         # it when reinstalling, updating the image or changing the HTTP port.
         API_KEY=$(sed -n 's/^SPOOLBUDDY_API_KEY=//p' "$env_file" | tail -n1)
@@ -713,25 +764,27 @@ setup_layercove() {
     run_with_progress "Pulling LayerCove arm64 image" podman pull --arch=arm64 "$LAYERCOVE_IMAGE"
     create_bambuddy_user
 
-    local data="$INSTALL_PATH/data" logs="$INSTALL_PATH/logs"
+    mkdir -p -m 755 "$SERVER_ROOT"
+    validate_server_storage
+    local data="$SERVER_ROOT/data" logs="$SERVER_ROOT/logs" guest_data="$INSTALL_PATH/data"
     local puid pgid
     puid=$(id -u "$BAMBUDDY_SERVICE_USER")
     pgid=$(id -g "$BAMBUDDY_SERVICE_USER")
-    mkdir -p "$data" "$logs"
+    mkdir -p -m 750 "$data" "$logs"
     chown "$puid:$pgid" "$data" "$logs"
 
     # Use the same image, settings and storage for the one-shot CLI and the
     # service. Rust validates absolute archive paths against DATA_DIR.
     local -a container_args=(--rm --pull=never --network=host --cap-add=NET_BIND_SERVICE)
-    if [[ -f "$INSTALL_PATH/.env" ]]; then
-        container_args+=("--env-file=$INSTALL_PATH/.env")
+    if [[ -f "$SERVER_ROOT/.env" ]]; then
+        container_args+=("--env-file=$SERVER_ROOT/.env")
     fi
     container_args+=(
         "--user=$puid:$pgid"
         "--env=PUID=$puid" "--env=PGID=$pgid" "--env=PORT=$BAMBUDDY_PORT"
-        --env=LAYERCOVE_ROLE=all "--env=DATA_DIR=$data"
-        "--volume=$data:/data" "--volume=$data:$data"
-        "--volume=$logs:/data/logs" "--volume=$logs:$data/logs"
+        --env=LAYERCOVE_ROLE=all "--env=DATA_DIR=$guest_data"
+        "--volume=$data:/data" "--volume=$data:$guest_data"
+        "--volume=$logs:/data/logs" "--volume=$logs:$guest_data/logs"
     )
 
     # Do not let the previous native service write to the same database.
@@ -1355,8 +1408,9 @@ gather_config() {
         [[ "$INSTALL_PATH" =~ ^/[A-Za-z0-9_./-]+$ && "$INSTALL_PATH/" != */../* ]] ||
             error "Full mode requires an absolute install path without spaces, '..' or special characters"
         [[ "$LAYERCOVE_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || error "Invalid LayerCove image"
-        if [[ -f "$INSTALL_PATH/data/bambuddy.db" || -f "$INSTALL_PATH/data/bambutrack.db" ]] && ! has_database_url; then
-            error "Legacy database found. Back it up and follow UPDATING.md or set DATABASE_URL for a new database in $INSTALL_PATH/.env."
+        validate_server_storage
+        if [[ -f "$SERVER_ROOT/data/bambuddy.db" || -f "$SERVER_ROOT/data/bambutrack.db" ]] && ! has_database_url; then
+            error "Legacy database found. Back it up and follow UPDATING.md or set DATABASE_URL for a new database in $SERVER_ROOT/.env."
         fi
         BAMBUDDY_URL="http://localhost:$BAMBUDDY_PORT"
     fi
@@ -1457,6 +1511,7 @@ main() {
     # ── Step 3: Download source code ──────────────────────────────────────
     create_spoolbuddy_user
     download_spoolbuddy
+    install_update_helper
     echo ""
 
     # ── Step 3b: Kiosk setup (labwc + Chromium + squeekboard + Plymouth) ──

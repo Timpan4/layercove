@@ -88,7 +88,7 @@
   const syncCloud = createMutation({ mutationFn: api.syncCloudCatalog, onSuccess: refresh });
   const syncOrca = createMutation({ mutationFn: api.syncOrcaCatalog, onSuccess: refresh });
   const share = createMutation({
-    mutationFn: () => api.setSlicerCatalogSharing(consentAccount!.id, true),
+    mutationFn: (id: number) => api.setSlicerCatalogSharing(id, true),
     onSuccess: () => {
       consentAccount = null;
       consentChecked = false;
@@ -181,6 +181,9 @@
         </div>
         <div class="space-y-3">
           {#each accounts.data || [] as account (account.id)}
+            {#if unshare.error && unshare.variables === account.id}
+              <p role="alert">{unshare.error.message}</p>
+            {/if}
             <div class="rounded-lg border border-bambu-dark-tertiary p-3">
               <div class="flex flex-wrap items-center gap-2">
                 <strong class="text-white">{account.display_name || account.remote_account_id}</strong><span
@@ -202,8 +205,9 @@
                     <input
                       type="checkbox"
                       checked={account.sharing_state === 'shared'}
-                      disabled={!canShareAccount(account)}
-                      onchange={() => {
+                      disabled={!canShareAccount(account) || share.isPending || unshare.isPending}
+                      onchange={(event) => {
+                        event.currentTarget.checked = account.sharing_state === 'shared';
                         selectedAccount = account.id;
                         if (account.sharing_state === 'shared') {
                           unshare.mutate(account.id);
@@ -213,6 +217,9 @@
                         }
                       }}
                     /> Share
+                    {#if (share.isPending && share.variables === account.id) || (unshare.isPending && unshare.variables === account.id)}
+                      <span role="status">{$t('common.loading')}</span>
+                    {/if}
                   </label><Button
                     size="sm"
                     variant="secondary"
@@ -464,6 +471,9 @@
       <Card className="max-w-md">
         <CardContent>
           <h3 class="text-lg font-semibold text-white">Share catalog account?</h3>
+          {#if share.error && share.variables === consentAccount.id}
+            <p role="alert">{share.error.message}</p>
+          {/if}
           <p class="text-sm text-bambu-gray my-3">
             Sharing sends this account's catalog profiles to other authorized users.
           </p>
@@ -475,9 +485,9 @@
             /> I consent to sharing this account.
           </label>
           <div class="flex gap-2 mt-4">
-            <Button variant="secondary" onclick={() => (consentAccount = null)}>Cancel</Button><Button
+            <Button disabled={share.isPending} variant="secondary" onclick={() => (consentAccount = null)}>Cancel</Button><Button
               disabled={!consentChecked || share.isPending}
-              onclick={() => share.mutate()}
+              onclick={() => consentAccount && share.mutate(consentAccount.id)}
             >
               Confirm sharing
             </Button>

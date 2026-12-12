@@ -74,7 +74,7 @@ services:
       - BAMBU_STUDIO_API_URL
       - GIT_BRANCH
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --noproxy '*' http://127.0.0.1:$${PORT}/ready >/dev/null"]
+      test: ["CMD", "/usr/local/bin/layercove-probe", "ready"]
       interval: 15s
       timeout: 5s
       retries: 5

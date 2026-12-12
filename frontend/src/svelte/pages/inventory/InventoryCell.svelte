@@ -83,10 +83,6 @@
   >
 {:else if colId === 'used'}
   <span class="text-sm text-bambu-gray">{spool.weight_used > 0 ? formatWeight(spool.weight_used) : '-'}</span>
-{:else if colId === 'printed_total'}
-  <span class="text-sm text-bambu-gray/50">-</span>
-{:else if colId === 'printed_since_weight'}
-  <span class="text-sm text-bambu-gray/50">-</span>
 {:else if colId === 'note'}
   <span class="text-sm text-bambu-gray max-w-[150px] truncate block" title={spool.note || undefined}
     >{spool.note || '-'}</span

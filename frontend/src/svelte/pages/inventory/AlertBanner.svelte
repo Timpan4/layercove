@@ -3,7 +3,7 @@
   import { t as translations } from '../../i18n';
   import { type SkuForecast, formatDate } from './ForecastPanelTypes';
 
-  let { forecast: f, onCart }: { forecast: SkuForecast; onCart: () => void } = $props();
+  let { forecast: f, onCart }: { forecast: SkuForecast; onCart?: () => void } = $props();
   const t = $derived($translations);
   const label = $derived(
     [f.group.brand, f.group.material, f.group.subtype, f.group.colorName].filter(Boolean).join(' '),
@@ -32,11 +32,11 @@
         })}
       </span>{/if}
   </div>
-  <button
+  {#if onCart}<button
     onclick={onCart}
     class="flex items-center gap-1.5 px-2.5 py-1 rounded border border-current text-xs opacity-70 hover:opacity-100 transition-opacity"
   >
     <ShoppingCart class="w-3 h-3" />
     {t('forecast.order')}
-  </button>
+  </button>{/if}
 </div>

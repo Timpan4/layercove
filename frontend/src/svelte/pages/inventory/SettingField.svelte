@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from '../../i18n';
+  const labelId = $props.id();
   import { Info, Edit2 } from '@lucide/svelte';
 
   let {
@@ -34,7 +36,7 @@
 
 <div class="bg-bambu-dark-tertiary/40 rounded-lg p-3 space-y-1">
   <div class="flex items-center gap-1.5">
-    <span class="text-xs font-medium text-white">{label}</span>
+    <span id={labelId} class="text-xs font-medium text-white">{label}</span>
     <span title={hint}><Info class="w-3 h-3 text-bambu-gray/50" /></span>
   </div>
   {#if editing}<form
@@ -44,7 +46,7 @@
         onSave();
       }}
     >
-      <input
+      <input aria-labelledby={labelId}
         type="number"
         min={0}
         max={365}
@@ -70,7 +72,7 @@
     </form>{:else}<div class="flex items-center gap-2">
       <span class="text-lg font-semibold text-white">{value}</span>
       <span class="text-xs text-bambu-gray">{unit}</span>
-      <button onclick={onEdit} class="p-1 text-bambu-gray hover:text-white rounded transition-colors"
+      <button aria-label={`${$t('common.edit')} ${label}`} onclick={onEdit} class="p-1 text-bambu-gray hover:text-white rounded transition-colors"
         ><Edit2 class="w-3 h-3" /></button
       >
     </div>{/if}

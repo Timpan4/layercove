@@ -42,7 +42,7 @@
 
   <div class={`grid ${isHt ? 'grid-cols-1 max-w-[100px] mx-auto' : 'grid-cols-4'} gap-2`}>
     {#each Array.from({ length: slotCount }) as _, i}
-      {@const tray = trays[i] || {
+      {@const tray = trays.find((slot) => slot.id === i) ?? {
         id: i,
         tray_color: null,
         tray_type: '',
@@ -56,6 +56,9 @@
         tray_uuid: null,
         nozzle_temp_min: null,
         nozzle_temp_max: null,
+        drying_temp: null,
+        drying_time: null,
+        state: null,
       }}
       <SpoolSlot
         {tray}

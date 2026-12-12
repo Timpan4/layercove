@@ -49,6 +49,14 @@ async fn setup() -> (Server, Value) {
     )
     .unwrap();
     zip.write_all(br#"<config><plate><metadata key="index" value="1"/><metadata key="prediction" value="60"/><filament id="1" type="PLA" used_g="27.5"/></plate><plate><metadata key="index" value="2"/><filament id="1" type="PETG" used_g="30"/></plate></config>"#).unwrap();
+    for n in [1, 2] {
+        zip.start_file(
+            format!("Metadata/plate_{n}.gcode"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"; sliced plate\n").unwrap();
+    }
     let size = zip.finish().unwrap().metadata().unwrap().len();
     let lib=s.app.db.insert("library_files",json!({"filename":"sample.3mf","file_path":"sample.3mf","file_type":"3mf","file_size":size,"file_metadata":{"print_name":"Gear","nozzle_diameter":0.4}})).await.unwrap();
     let input = json!({"printer_id":printer["id"],"library_file_id":lib["id"],"plate_id":1,"ams_mapping":[0]});
@@ -391,6 +399,26 @@ async fn stale_or_unrelated_snapshot_cannot_deliver_a_stop() {
         app.db.list("device_commands").await.unwrap(),
         Vec::<Value>::new()
     );
+    app.db
+        .update(
+            "print_queue",
+            waiting["id"].as_i64().unwrap(),
+            json!({"waiting_reason":null}),
+        )
+        .await
+        .unwrap();
+    app.db.upsert("printer_snapshots",json!({"printer_id":input["printer_id"]}),json!({"status":{"connected":true,"state":"RUNNING","provider_job_id":"job-1","provider_correlation_id":"trusted"},"updated_at":"2020-01-01T10:04:32Z"})).await.unwrap();
+    let w = start_worker(app);
+    wait_for(app,"print_queue",json!({"id":waiting["id"],"waiting_reason":"Waiting for the current queued job to finish."})).await;
+    stop_worker(w).await;
+    assert!(app.db.list("device_commands").await.unwrap().is_empty());
+    assert_eq!(
+        app.db
+            .get("print_queue", row["id"].as_i64().unwrap())
+            .await
+            .unwrap()["cancel_dispatched_at"],
+        Value::Null
+    );
     app.db.upsert("printer_snapshots",json!({"printer_id":input["printer_id"]}),json!({"status":{"connected":true,"state":"RUNNING","provider_job_id":"job-1","provider_correlation_id":"trusted"},"updated_at":layercove_rs::now()})).await.unwrap();
     let w = start_worker(app);
     let w2 = start_worker(app);
@@ -435,7 +463,23 @@ async fn job_selection_skips_manual_future_and_wrong_location() {
     input["target_model"] = json!("Bambu Lab X1 Carbon");
     input["target_location"] = json!("Workshop");
     input["ams_mapping"] = Value::Null;
+    let rejected = s
+        .client
+        .post(s.url("/api/v1/queue"))
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 400);
+    app.db
+        .update("printers", printer, json!({"location":"Workshop"}))
+        .await
+        .unwrap();
     let eligible = post(&s, "queue", input).await;
+    app.db
+        .update("printers", printer, json!({"location":"Elsewhere"}))
+        .await
+        .unwrap();
     let w = start_worker(app);
     wait_for(
         app,
@@ -815,7 +859,7 @@ async fn preheat_selects_the_supported_airduct_before_chamber_heat() {
         let mut status = app.status(pid).await.unwrap();
         status["airduct_mode"] = json!(current);
         status["supports_chamber_heater"] = json!(heater);
-        status["temperatures"] = json!({"bed":55,"chamber":target});
+        status["temperatures"] = json!({"bed":54.5,"chamber":f64::from(target)+0.25});
         app.db
             .upsert(
                 "printer_snapshots",
@@ -867,6 +911,7 @@ async fn interrupted_preheat_does_not_replay_or_start_a_job() {
         .unwrap();
     snapshot(app, &input, "IDLE", &Value::Null).await;
     input["preheat_override"] = json!("on");
+    input["cleanup_library_after_dispatch"] = json!(true);
     let row = post(&s, "queue", input.clone()).await;
     let w = start_worker(app);
     let cmd = wait_for(
@@ -877,6 +922,10 @@ async fn interrupted_preheat_does_not_replay_or_start_a_job() {
     .await;
     assert_eq!(cmd["payload"]["target"], 55);
     stop_worker(w).await;
+    assert!(app.db.get("library_files", lid).await.is_ok());
+    input["cleanup_library_after_dispatch"] = json!(false);
+    input["preheat_override"] = json!("off");
+    input["require_previous_success"] = json!(false);
     let next = post(&s, "queue", input.clone()).await;
     let w = start_worker(app);
     wait_for(
@@ -885,14 +934,33 @@ async fn interrupted_preheat_does_not_replay_or_start_a_job() {
         json!({"id":next["id"],"waiting_reason":"Waiting for the current queued job to finish."}),
     )
     .await;
-    stop_worker(w).await;
-    let item = app
-        .db
-        .get("print_queue", row["id"].as_i64().unwrap())
+    app.db
+        .update(
+            "device_commands",
+            cmd["id"].as_i64().unwrap(),
+            json!({"status":"completed","result":{}}),
+        )
         .await
         .unwrap();
-    assert_eq!(item["status"], "printing");
-    assert_eq!(app.db.list("device_commands").await.unwrap().len(), 1);
+    app.db
+        .update(
+            "print_queue",
+            row["id"].as_i64().unwrap(),
+            json!({"start_reconcile_after":"2020-01-01T00:00:00Z"}),
+        )
+        .await
+        .unwrap();
+    snapshot(app, &input, "IDLE", &Value::Null).await;
+    wait_for(
+        app,
+        "print_queue",
+        json!({"id":row["id"],"status":"failed"}),
+    )
+    .await;
+    let dispatch = wait_for(app, "device_commands", json!({"operation":"dispatch"})).await;
+    stop_worker(w).await;
+    assert_eq!(dispatch["payload"]["options"]["id"], next["id"]);
+    assert_eq!(app.db.list("device_commands").await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -1191,7 +1259,7 @@ async fn elapsed_deadline_waits_for_fresh_idle_and_fails_once() {
 }
 
 #[tokio::test]
-async fn transient_library_cleanup_only_after_archive_copy() {
+async fn transient_library_cleanup_only_after_matching_start() {
     let (s, mut input) = setup().await;
     let app = &s.app;
     let files = app.data_dir.join("archive/library/files");
@@ -1214,9 +1282,26 @@ async fn transient_library_cleanup_only_after_archive_copy() {
         .unwrap();
     input["cleanup_library_after_dispatch"] = json!(true);
     snapshot(app, &input, "IDLE", &Value::Null).await;
-    post(&s, "queue", input).await;
+    let row = post(&s, "queue", input.clone()).await;
     let w = start_worker(app);
     let command = wait_for(app, "device_commands", json!({"operation":"dispatch"})).await;
+    stop_worker(w).await;
+    assert!(source.exists() && thumbnail.exists());
+    assert!(app.db.get("library_files", lid).await.is_ok());
+    snapshot(
+        app,
+        &input,
+        "RUNNING",
+        &command["payload"]["options"]["provider_correlation_id"],
+    )
+    .await;
+    let w = start_worker(app);
+    wait_for(
+        app,
+        "print_queue",
+        json!({"id":row["id"],"library_file_id":null,"start_reconcile_after":null}),
+    )
+    .await;
     stop_worker(w).await;
     assert!(!source.exists());
     assert!(!thumbnail.exists());
@@ -1249,4 +1334,441 @@ async fn transient_library_cleanup_only_after_archive_copy() {
         .unwrap(),
         b"thumbnail"
     );
+}
+
+#[tokio::test]
+async fn committed_batch_survives_response_lookup_failure() {
+    let (s, mut input) = setup().await;
+    let layercove_rs::Db::Sqlite(pool) = &s.app.db else {
+        return;
+    };
+    // Interrupt reads on the submitting connection only after the batch becomes visible.
+    let isolated = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .before_acquire(|conn, _| {
+            Box::pin(async move {
+                if sqlx::query_scalar::<_, i64>("SELECT count(*) FROM print_queue")
+                    .fetch_one(&mut *conn)
+                    .await?
+                    > 0
+                {
+                    conn.lock_handle().await?.set_progress_handler(1, || false);
+                }
+                Ok(true)
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut app = s.app.clone();
+    app.db = layercove_rs::Db::Sqlite(isolated);
+    let server = Server::with_app(app).await;
+    input["quantity"] = json!(2);
+    let response = server
+        .client
+        .post(server.url("/api/v1/queue"))
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    let rows = s.app.db.list("print_queue").await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(response.status().is_success(), "{}", response.status());
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["batch_id"], rows[0]["batch_id"]);
+    assert_eq!(body["position"], 1);
+    assert_eq!(body["ams_mapping"], json!([0]));
+}
+
+#[tokio::test]
+async fn full_command_queue_does_not_latch_drying() {
+    let (s, input) = setup().await;
+    let app = &s.app;
+    let pid = &input["printer_id"];
+    app.db
+        .set_setting("ambient_drying_enabled", "true")
+        .await
+        .unwrap();
+    app.db.upsert("printer_snapshots",json!({"printer_id":pid}),json!({"status":{"connected":true,"state":"IDLE","supports_drying":true,
+        "ams":[{"module_type":"n3s","id":0,"humidity":75,"dry_time":0,"tray":[{"id":0,"tray_type":"PLA"}]}]},"updated_at":layercove_rs::now()})).await.unwrap();
+    let mut tx = app.db.begin().await.unwrap();
+    for _ in 0..256 {
+        tx.insert(
+            "device_commands",
+            json!({"printer_id":pid,"operation":"test","payload":{}}),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let other = app
+        .db
+        .insert("printers", json!({"name":"offline"}))
+        .await
+        .unwrap();
+    let follower = app
+        .db
+        .insert("print_queue", json!({"printer_id":other["id"]}))
+        .await
+        .unwrap();
+    let w = start_worker(app);
+    for _ in 0..2 {
+        wait_for(app,"print_queue",json!({"id":follower["id"],"waiting_reason":"Printer is offline. Waiting for connection."})).await;
+        app.db
+            .update(
+                "print_queue",
+                follower["id"].as_i64().unwrap(),
+                json!({"waiting_reason":null}),
+            )
+            .await
+            .unwrap();
+    }
+    stop_worker(w).await;
+    assert!(
+        app.db
+            .one(
+                "app_metadata",
+                json!({"key":format!("queue_drying:{pid}:0")})
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    app.db
+        .delete_where("device_commands", json!({"operation":"test"}))
+        .await
+        .unwrap();
+    let w = start_worker(app);
+    wait_for(app, "device_commands", json!({"operation":"drying/start"})).await;
+    stop_worker(w).await;
+}
+
+#[tokio::test]
+async fn changed_feed_nozzle_or_drying_during_preheat_holds_for_review() {
+    for gate in ["feed", "nozzle", "drying"] {
+        let (s, mut input) = setup().await;
+        let app = &s.app;
+        let pid = input["printer_id"].as_i64().unwrap();
+        app.db
+            .update(
+                "library_files",
+                input["library_file_id"].as_i64().unwrap(),
+                json!({"file_metadata":{"bed_temperature":55,"nozzle_diameter":0.4}}),
+            )
+            .await
+            .unwrap();
+        app.db
+            .set_setting("preheat_soak_seconds", "0")
+            .await
+            .unwrap();
+        snapshot(app, &input, "IDLE", &Value::Null).await;
+        input["preheat_override"] = json!("on");
+        input["cleanup_library_after_dispatch"] = json!(true);
+        let row = post(&s, "queue", input.clone()).await;
+        let w = start_worker(app);
+        let cmd = wait_for(
+            app,
+            "device_commands",
+            json!({"operation":"temperature/bed"}),
+        )
+        .await;
+        let mut live = app.status(pid).await.unwrap();
+        live["temperatures"] = json!({"bed":55});
+        match gate {
+            "feed" => live["ams"][0]["tray"][0]["tray_type"] = json!("ABS"),
+            "nozzle" => live["nozzles"][0]["nozzle_diameter"] = json!("0.6"),
+            _ => live["ams"][0]["dry_time"] = json!(30),
+        }
+        app.db
+            .upsert(
+                "printer_snapshots",
+                json!({"printer_id":pid}),
+                json!({"status":live,"updated_at":layercove_rs::now()}),
+            )
+            .await
+            .unwrap();
+        app.db
+            .update(
+                "device_commands",
+                cmd["id"].as_i64().unwrap(),
+                json!({"status":"completed","result":{}}),
+            )
+            .await
+            .unwrap();
+        tokio::select! {
+            _=wait_for(app,"device_commands",json!({"operation":"dispatch"}))=>panic!("dispatched after {gate} changed"),
+            _=wait_for(app,"print_queue",json!({"id":row["id"],"status":"pending","manual_start":true}))=>(),
+        }
+        stop_worker(w).await;
+        assert!(
+            app.db
+                .get("library_files", input["library_file_id"].as_i64().unwrap())
+                .await
+                .is_ok()
+        );
+        assert_eq!(app.db.list("device_commands").await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_reprints_keep_original_and_separate_run_history() {
+    let (s, mut input) = setup().await;
+    let app = &s.app;
+    let original=app.db.insert("print_archives",json!({"filename":"sample.3mf","file_path":"sample.3mf","file_size":10,"nozzle_diameter":0.4,"status":"completed","extra_data":{"destination_artifact_kind":"bambu_3mf"}})).await.unwrap();
+    input["archive_id"] = original["id"].clone();
+    input["library_file_id"] = Value::Null;
+    let mut second = input.clone();
+    second["printer_id"] = app
+        .db
+        .insert(
+            "printers",
+            json!({"name":"Other","model":"X1C","provider":"bambu"}),
+        )
+        .await
+        .unwrap()["id"]
+        .clone();
+    for data in [&input, &second] {
+        snapshot(app, data, "IDLE", &Value::Null).await;
+        post(&s, "queue", data.clone()).await;
+    }
+    let w = start_worker(app);
+    let mut runs = Vec::new();
+    for data in [&input, &second] {
+        let cmd = wait_for(
+            app,
+            "device_commands",
+            json!({"printer_id":data["printer_id"],"operation":"dispatch"}),
+        )
+        .await;
+        let options = &cmd["payload"]["options"];
+        assert_ne!(options["archive_id"], original["id"]);
+        runs.push(options["archive_id"].clone());
+        snapshot(
+            app,
+            data,
+            if data == &input { "FINISH" } else { "FAILED" },
+            &options["provider_correlation_id"],
+        )
+        .await;
+    }
+    assert_ne!(runs[0], runs[1]);
+    for (aid, state) in runs.iter().zip(["completed", "failed"]) {
+        wait_for(app, "print_archives", json!({"id":aid,"status":state})).await;
+    }
+    stop_worker(w).await;
+    assert_eq!(
+        app.db
+            .get("print_archives", original["id"].as_i64().unwrap())
+            .await
+            .unwrap(),
+        original
+    );
+}
+
+#[tokio::test]
+async fn command_only_rest_wake_waits_for_printer_telemetry() {
+    let (s, input) = setup().await;
+    let app = &s.app;
+    let mut plugs = Plugs::start().await;
+    app.db.insert("smart_plugs",json!({"name":"command","printer_id":input["printer_id"],"plug_type":"rest","enabled":true,"auto_on":true,"rest_on_url":format!("{}/main/on",plugs.base)})).await.unwrap();
+    post(&s, "queue", input.clone()).await;
+    let w = start_worker(app);
+    plugs.request("POST /main/on").await.send("ok").unwrap();
+    wait_for(
+        app,
+        "smart_plugs",
+        json!({"name":"command","last_state":"ON"}),
+    )
+    .await;
+    assert!(app.db.list("device_commands").await.unwrap().is_empty());
+    snapshot(app, &input, "IDLE", &Value::Null).await;
+    wait_for(app, "device_commands", json!({"operation":"dispatch"})).await;
+    stop_worker(w).await;
+    assert!(plugs.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn selected_plate_requires_readable_artifact_and_valid_optional_metadata() {
+    let (s, input) = setup().await;
+    let path = s.app.data_dir.join("sample.3mf");
+    let mut blocked = Vec::new();
+    for (xml, plate) in [
+        (None, false),
+        (Some("<config><plate>"), true),
+        (
+            Some("<config><plate><metadata key=\"index\" value=\"1\"/></plate></config>"),
+            false,
+        ),
+        (None, true),
+    ] {
+        if xml.is_none() && !plate {
+            std::fs::write(&path, b"broken zip").unwrap();
+        } else {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            if let Some(data) = xml {
+                zip.start_file(
+                    "Metadata/slice_info.config",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+            if plate {
+                zip.start_file(
+                    "Metadata/plate_1.gcode",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                zip.write_all(b"; sliced\n").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let check = post(&s, "queue/material-check", input.clone()).await;
+        blocked.push(!check["blocking"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(blocked, [true, true, true, false]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn external_plate_confirmation_follows_the_staged_copy() {
+    // Limit the external mount to this test's disposable directory.
+    let Some(parent) = std::env::var_os("LAYERCOVE_TEST_QUEUE_ROOT") else {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("LAYERCOVE_TEST_QUEUE_ROOT", root.path())
+            .env("LAYERCOVE_EXTERNAL_ROOTS", root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let dir = tempfile::tempdir_in(parent).unwrap();
+    let (s, mut input) = setup().await;
+    let app = &s.app;
+    let data = std::fs::read(app.data_dir.join("sample.3mf")).unwrap();
+    let file = dir.path().join("sample.3mf");
+    std::fs::write(&file, &data).unwrap();
+    let folder = app
+        .db
+        .insert(
+            "library_folders",
+            json!({"name":"mounted","external_path":dir.path(),"is_external":true}),
+        )
+        .await
+        .unwrap();
+    app.db.update("library_files",input["library_file_id"].as_i64().unwrap(),json!({"file_path":file,"folder_id":folder["id"],"is_external":true,"file_metadata":{"bed_temperature":55}})).await.unwrap();
+    app.db
+        .set_setting("preheat_soak_seconds", "0")
+        .await
+        .unwrap();
+    snapshot(app, &input, "IDLE", &Value::Null).await;
+    let check = post(&s, "queue/material-check", input.clone()).await;
+    assert!(check["confirmation_key"].is_string(), "{check}");
+    input["material_confirmation"] = check["confirmation_key"].clone();
+    input["preheat_override"] = json!("on");
+    let row = post(&s, "queue", input.clone()).await;
+    let w = start_worker(app);
+    let bed = wait_for(
+        app,
+        "device_commands",
+        json!({"operation":"temperature/bed"}),
+    )
+    .await;
+    std::fs::write(&file, b"new version").unwrap();
+    let mut live = app
+        .status(input["printer_id"].as_i64().unwrap())
+        .await
+        .unwrap();
+    live["temperatures"] = json!({"bed":55});
+    app.db
+        .upsert(
+            "printer_snapshots",
+            json!({"printer_id":input["printer_id"]}),
+            json!({"status":live,"updated_at":layercove_rs::now()}),
+        )
+        .await
+        .unwrap();
+    app.db
+        .update(
+            "device_commands",
+            bed["id"].as_i64().unwrap(),
+            json!({"status":"completed","result":{}}),
+        )
+        .await
+        .unwrap();
+    let dispatch = tokio::select! {
+        cmd=wait_for(app,"device_commands",json!({"operation":"dispatch"}))=>cmd,
+        _=wait_for(app,"print_queue",json!({"id":row["id"],"manual_start":true}))=>panic!("lost confirmation for unchanged archive"),
+    };
+    stop_worker(w).await;
+    let staged = app
+        .file(dispatch["payload"]["file_path"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(std::fs::read(staged).unwrap(), data);
+    assert_eq!(std::fs::read(file).unwrap(), b"new version");
+}
+
+#[tokio::test]
+async fn dispatch_waits_for_a_power_operation_then_refreshes_telemetry() {
+    let (s, input) = setup().await;
+    let app = &s.app;
+    let pid = input["printer_id"].as_i64().unwrap();
+    snapshot(app, &input, "IDLE", &Value::Null).await;
+    let held = app.printer_interlock(pid).await;
+    let job = post(&s, "queue", input.clone()).await;
+    let w = start_worker(app);
+    let response = tokio::time::timeout(
+        std::time::Duration::from_millis(1300),
+        wait_for(app, "device_commands", json!({"operation":"dispatch"})),
+    )
+    .await;
+    assert!(
+        response.is_err(),
+        "dispatch was claimed during an automatic shutoff"
+    );
+    app.db
+        .update_where(
+            "printer_snapshots",
+            json!({"printer_id":pid}),
+            json!({"status":{"connected":false,"state":"OFFLINE"}}),
+        )
+        .await
+        .unwrap();
+    drop(held);
+    wait_for(
+        app,
+        "print_queue",
+        json!({"id":job["id"],"waiting_reason":"Printer is offline. Waiting for connection."}),
+    )
+    .await;
+    assert!(app.db.list("device_commands").await.unwrap().is_empty());
+    snapshot(app, &input, "IDLE", &Value::Null).await;
+    wait_for(app, "device_commands", json!({"operation":"dispatch"})).await;
+    stop_worker(w).await;
+}
+
+#[tokio::test]
+async fn automatic_wake_waits_for_an_in_flight_power_operation() {
+    let (s, input) = setup().await;
+    let app = &s.app;
+    let pid = input["printer_id"].as_i64().unwrap();
+    let mut plugs = Plugs::start().await;
+    plugs.add(app, pid, "main", true, true).await;
+    let held = app.printer_interlock(pid).await;
+    post(&s, "queue", input).await;
+    let w = start_worker(app);
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(1300),
+            plugs.requests.recv()
+        )
+        .await
+        .is_err()
+    );
+    drop(held);
+    plugs.request("GET /main/status").await.send("OFF").unwrap();
+    plugs.request("POST /main/on").await.send("ok").unwrap();
+    stop_worker(w).await;
 }

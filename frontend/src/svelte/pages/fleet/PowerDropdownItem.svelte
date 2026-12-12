@@ -24,7 +24,7 @@
     refetchInterval: 30000,
   }));
   const { data: offlineStatus } = $derived(offlineStatusQuery.current);
-  const isOffline = $derived(!offlineStatus?.connected);
+  const isOffline = $derived(offlineStatusQuery.current.isSuccess && offlineStatus?.connected === false);
   const plugStatusQuery = createQuery(() => ({
     queryKey: ['smartPlugStatus', plug.id],
     queryFn: () => api.getSmartPlugStatus(plug.id),
@@ -46,7 +46,7 @@
     </div>
     <button
       onclick={() => onPowerOn(plug.id)}
-      disabled={isPowering || plugStatus?.state === 'ON'}
+      disabled={isPowering || !plugStatusQuery.current.isSuccess || plugStatus?.state !== 'OFF'}
       class={`px-2 py-1 text-xs rounded transition-colors flex items-center gap-1 ${plugStatus?.state === 'ON' ? 'bg-bambu-green/20 text-bambu-green cursor-default' : 'bg-bambu-green/20 text-bambu-green hover:bg-bambu-green hover:text-white'}`}
     >
       <Power class="w-3 h-3" />

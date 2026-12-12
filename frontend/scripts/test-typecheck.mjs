@@ -17,7 +17,7 @@ test('typecheck checks both referenced projects and Svelte templates', (t) => {
   }
 
   mkdirSync(join(fixture, 'src'))
-  const sources = ['src/app.ts', 'vite.config.ts']
+  const sources = ['src/app.ts', 'vite.config.ts', 'vitest.config.ts']
   const component = join(fixture, 'src', 'App.svelte')
   const typecheck = () => {
     const result = spawnSync('bun', ['run', 'typecheck'], { cwd: fixture, encoding: 'utf8' })
@@ -44,4 +44,5 @@ test('typecheck checks both referenced projects and Svelte templates', (t) => {
   assert.ok(invalid.status > 0, invalid.output)
   assert.match(invalid.output, /src\/app\.ts.*TS2322/)
   assert.match(invalid.output, /vite\.config\.ts.*TS2322/)
+  assert.match(invalid.output, /vitest\.config\.ts.*TS2322/)
 })

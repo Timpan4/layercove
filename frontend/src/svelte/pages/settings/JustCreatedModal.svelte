@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
+  import { copyTextToClipboard } from '../../../utils/clipboard';
   import { Copy, AlertTriangle } from '@lucide/svelte';
   import { type LongLivedCameraToken } from '../../../api/client';
   import { t } from '../../i18n';
@@ -15,34 +17,15 @@
 
   const handleCopy = async () => {
     if (!plaintext) return;
-    try {
-      // Modern clipboard API requires a secure context (HTTPS or localhost).
-      // Fall back to a hidden textarea + execCommand so users on plain HTTP
-      // (LAN deployments) can still copy the token.
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(plaintext);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = plaintext;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        try {
-          ta.select();
-          document.execCommand('copy');
-        } finally {
-          document.body.removeChild(ta);
-        }
-      }
+    if (await copyTextToClipboard(plaintext)) {
       showToast($t('cameraTokens.toast.copied', 'Copied to clipboard'));
-    } catch {
+    } else {
       showToast($t('cameraTokens.toast.copyFailed', 'Copy failed — select and copy manually'), 'error');
     }
   };
 </script>
 
-<div class="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-  <div class="bg-bambu-dark-secondary rounded-lg p-6 max-w-2xl w-full border border-bambu-green/40">
+<Modal label={$t('cameraTokens.created.title', 'Token created')} close={onClose} class="p-6 max-w-2xl">
     <div class="flex items-start gap-3 mb-4">
       <AlertTriangle class="w-6 h-6 text-yellow-600 dark:text-yellow-400 flex-shrink-0 mt-0.5" />
       <div>
@@ -81,5 +64,4 @@
         {$t('cameraTokens.created.dismiss', "I've saved it")}
       </button>
     </div>
-  </div>
-</div>
+</Modal>

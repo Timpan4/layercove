@@ -9,7 +9,7 @@ use axum::{
 use futures_util::SinkExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use tokio::{sync::broadcast, time::timeout};
 
 const UNAUTHORIZED: u16 = 4401;
@@ -26,7 +26,8 @@ pub(super) struct Event {
     id: i64,
     audience: Audience,
     printer: Option<i64>,
-    status: bool,
+    kind: String,
+    owner: Option<i64>,
     text: Utf8Bytes,
 }
 
@@ -48,13 +49,42 @@ impl Event {
             id,
             audience,
             printer,
-            status: event["type"] == "printer_status",
+            kind: event["type"].as_str()?.to_owned(),
+            owner: event["created_by_id"]
+                .as_i64()
+                .or_else(|| event["data"]["created_by_id"].as_i64()),
             text: event.to_string().into(),
         })
     }
 
     fn visible(&self, actor: &Actor) -> bool {
-        if self.status && !actor.has("printers:read") {
+        let owner = match self.audience {
+            Audience::User(uid) => Some(uid),
+            _ => self.owner,
+        };
+        let allowed = match self.kind.as_str() {
+            "printer_status" | "plate_not_empty" => actor.has("printers:read"),
+            "print_start" | "print_complete" | "archive_created" | "archive_updated" => {
+                actor.has("archives:read_all")
+                    || (actor.has("archives:read_own") && actor.owns(owner))
+            }
+            "inventory_changed"
+            | "spool_assignment_changed"
+            | "spool_auto_assigned"
+            | "spool_usage_logged"
+            | "unknown_tag"
+            | "missing_spool_assignment"
+            | "spoolman_unavailable"
+            | "spoolman_ssrf_blocked" => actor.has("inventory:read"),
+            kind if kind.starts_with("spoolbuddy_") => actor.has("inventory:read"),
+            kind if kind.starts_with("queue_item_") => actor.can_access("queue:read", owner),
+            "pipeline_run_updated" => actor.has("pipelines:read"),
+            "smart_plug_state" | "queue_auto_off" => actor.has("smart_plugs:read"),
+            "maintenance_due" | "maintenance_reset" => actor.has("maintenance:read"),
+            "ai_failure_detection" => actor.has("camera:view"),
+            _ => actor.is_admin || (!actor.auth_enabled && actor.api_key_id.is_none()),
+        };
+        if !allowed {
             return false;
         }
         if actor.printer_ids.is_some() && !self.printer.is_some_and(|id| actor.printer(id).is_ok())
@@ -104,8 +134,18 @@ impl Session {
         })
     }
 
-    async fn snapshot(&self, socket: &mut WebSocket, pid: i64) -> Result<(), u16> {
-        let data = self.app.status(pid).await.map_err(|_| close_code::ERROR)?;
+    async fn snapshot(
+        &self,
+        socket: &mut WebSocket,
+        pid: i64,
+        revisions: &mut HashMap<i64, i64>,
+    ) -> Result<(), u16> {
+        let (data, revision) = self
+            .app
+            .status_revision(pid)
+            .await
+            .map_err(|_| close_code::ERROR)?;
+        revisions.insert(pid, revision);
         self.revalidate().await?;
         send(
             socket,
@@ -122,6 +162,7 @@ impl Session {
         mut receiver: broadcast::Receiver<Batch>,
         after: i64,
     ) -> Result<(), u16> {
+        let mut revisions = HashMap::new();
         if self.actor.has("printers:read") {
             let printers = self
                 .app
@@ -132,7 +173,7 @@ impl Session {
             for printer in printers {
                 let pid = id(&printer).map_err(|_| close_code::ERROR)?;
                 if self.actor.printer(pid).is_ok() {
-                    self.snapshot(socket, pid).await?;
+                    self.snapshot(socket, pid, &mut revisions).await?;
                 }
             }
         }
@@ -142,13 +183,18 @@ impl Session {
                     let batch = batch.map_err(|_| close_code::AGAIN)?;
                     self.revalidate().await?;
                     for event in batch.iter().filter(|e| e.id > after && e.visible(&self.actor)) {
+                        if event.kind=="printer_status" && let Some(pid)=event.printer {
+                            let latest=revisions.entry(pid).or_default();
+                            if event.id<=*latest {continue;}
+                            *latest=event.id;
+                        }
                         send(socket, event.text.clone()).await?;
                     }
                 }
                 message = socket.recv() => match message {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(request) = serde_json::from_str::<Request>(&text) {
-                            self.handle(socket, request).await?;
+                            self.handle(socket, request, &mut revisions).await?;
                         }
                     }
                     Some(Ok(Message::Close(_))) => {
@@ -162,7 +208,12 @@ impl Session {
         }
     }
 
-    async fn handle(&self, socket: &mut WebSocket, request: Request) -> Result<(), u16> {
+    async fn handle(
+        &self,
+        socket: &mut WebSocket,
+        request: Request,
+        revisions: &mut HashMap<i64, i64>,
+    ) -> Result<(), u16> {
         match request {
             Request::Ping => {
                 self.revalidate().await?;
@@ -179,7 +230,7 @@ impl Session {
                         .map_err(|_| close_code::ERROR)?
                         .is_some()
                 {
-                    self.snapshot(socket, printer_id).await?;
+                    self.snapshot(socket, printer_id, revisions).await?;
                 }
             }
         }

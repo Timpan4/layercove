@@ -81,12 +81,13 @@
 
   function resolveRef(schema: OpenAPISchema, ref: string): SchemaSpec {
     // Parse $ref like "#/components/schemas/PrinterCreate"
-    const parts = ref.replace('#/', '').split('/');
+    if (typeof ref !== 'string' || !ref.startsWith('#/')) return {};
     let current: unknown = schema;
-    for (const part of parts) {
+    for (const part of ref.slice(2).split('/')) {
+      if (!current || typeof current !== 'object' || !Object.hasOwn(current, part)) return {};
       current = (current as Record<string, unknown>)[part];
     }
-    return current as SchemaSpec;
+    return current && typeof current === 'object' ? current as SchemaSpec : {};
   }
 
   function getSchemaExample(schema: OpenAPISchema, spec: SchemaSpec, depth = 0): unknown {
@@ -149,6 +150,7 @@
 
   let expanded = $state(false);
 
+  const paramKey = (param: ParameterSpec) => `${param.in}:${param.name}`;
   let params = $state.raw<Record<string, string>>({});
 
   let bodyText = $state('');
@@ -165,7 +167,7 @@
       const defaults: Record<string, string> = {};
       for (const param of spec.parameters) {
         if (param.schema?.default !== undefined) {
-          defaults[param.name] = String(param.schema.default);
+          defaults[paramKey(param)] = String(param.schema.default);
         }
       }
       params = { ...defaults, ...untrack(() => params) };
@@ -186,7 +188,7 @@
     const missing: string[] = [];
     for (const param of spec.parameters || []) {
       if (param.in === 'path' || param.required) {
-        const value = params[param.name];
+        const value = params[paramKey(param)];
         if (value === undefined || value === '') {
           missing.push(param.name);
         }
@@ -216,14 +218,17 @@
       // Build URL with path and query params
       let url = path;
       const queryParams = new URLSearchParams();
+      const requestHeaders = new Headers({ 'Content-Type': 'application/json' });
 
       for (const param of spec.parameters || []) {
-        const value = params[param.name];
+        const value = params[paramKey(param)];
         if (value !== undefined && value !== '') {
           if (param.in === 'path') {
             url = url.replace(`{${param.name}}`, encodeURIComponent(value));
           } else if (param.in === 'query') {
             queryParams.append(param.name, value);
+          } else if (param.in === 'header') {
+            requestHeaders.set(param.name, value);
           }
         }
       }
@@ -232,17 +237,14 @@
       // OpenAPI paths already include /api/v1 prefix
       const fullUrl = `${url}${queryString ? `?${queryString}` : ''}`;
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-
-      if (apiKey) {
-        headers['X-API-Key'] = apiKey;
-      }
+      const destination = new URL(fullUrl, window.location.origin);
+      if (destination.origin !== window.location.origin) throw new Error('Expected a same-origin API path.');
+      if (apiKey) requestHeaders.set('X-API-Key', apiKey);
 
       const options: RequestInit = {
         method: method.toUpperCase(),
-        headers,
+        headers: requestHeaders,
+        redirect: 'error',
       };
 
       if (['post', 'put', 'patch'].includes(method) && bodyText) {
@@ -250,7 +252,7 @@
       }
 
       const startTime = performance.now();
-      const res = await fetch(fullUrl, options);
+      const res = await fetch(destination.href, options);
       const duration = Math.round(performance.now() - startTime);
 
       const responseHeaders: Record<string, string> = {};
@@ -311,7 +313,7 @@
 
   const pathParams = $derived((spec.parameters || []).filter((p) => p.in === 'path'));
 
-  const queryParamsSpec = $derived((spec.parameters || []).filter((p) => p.in === 'query'));
+  const queryParamsSpec = $derived((spec.parameters || []).filter((p) => p.in === 'query' || p.in === 'header'));
 
   const hasBody = $derived(['post', 'put', 'patch'].includes(method) && spec.requestBody);
 </script>
@@ -353,8 +355,8 @@
                 <input
                   id={`${parameterId}-path-${param.name}`}
                   type="text"
-                  value={params[param.name] || ''}
-                  oninput={(e) => (params = { ...params, [param.name]: e.currentTarget.value })}
+                  value={params[paramKey(param)] || ''}
+                  oninput={(e) => (params = { ...params, [paramKey(param)]: e.currentTarget.value })}
                   placeholder={param.description || param.schema?.type || 'value'}
                   class="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm font-mono focus:border-bambu-green focus:outline-none"
                 />
@@ -365,22 +367,22 @@
 
       <!-- Query Parameters -->
       {#if queryParamsSpec.length > 0}<div class="space-y-2">
-          <h4 class="text-sm font-medium text-white">Query Parameters</h4>
+          <h4 class="text-sm font-medium text-white">Query and Header Parameters</h4>
           <div class="space-y-2">
-            {#each queryParamsSpec as param (param.name)}
+            {#each queryParamsSpec as param (paramKey(param))}
               <div class="flex items-center gap-2">
                 <label
-                  for={`${parameterId}-query-${param.name}`}
+                  for={`${parameterId}-${param.in}-${param.name}`}
                   class="text-sm text-bambu-gray w-32 flex-shrink-0"
                 >
-                  {param.name}{#if param.required}<span class="text-red-700 dark:text-red-400 ml-1">
+                  {param.name}{#if param.in === 'header'} (header){/if}{#if param.required}<span class="text-red-700 dark:text-red-400 ml-1">
                       *
                     </span>{/if}
                 </label>
                 {#if param.schema?.enum}<select
-                    id={`${parameterId}-query-${param.name}`}
-                    value={params[param.name] || ''}
-                    onchange={(e) => (params = { ...params, [param.name]: e.currentTarget.value })}
+                    id={`${parameterId}-${param.in}-${param.name}`}
+                    value={params[paramKey(param)] || ''}
+                    onchange={(e) => (params = { ...params, [paramKey(param)]: e.currentTarget.value })}
                     class="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm focus:border-bambu-green focus:outline-none"
                   >
                     <option value="">-- Select --</option>
@@ -388,10 +390,10 @@
                       <option value={opt}>{opt}</option>
                     {/each}
                   </select>{:else}<input
-                    id={`${parameterId}-query-${param.name}`}
+                    id={`${parameterId}-${param.in}-${param.name}`}
                     type="text"
-                    value={params[param.name] || ''}
-                    oninput={(e) => (params = { ...params, [param.name]: e.currentTarget.value })}
+                    value={params[paramKey(param)] || ''}
+                    oninput={(e) => (params = { ...params, [paramKey(param)]: e.currentTarget.value })}
                     placeholder={param.description || param.schema?.type || 'value'}
                     class="flex-1 px-2 py-1 bg-bambu-dark border border-bambu-dark-tertiary rounded text-white text-sm font-mono focus:border-bambu-green focus:outline-none"
                   />{/if}

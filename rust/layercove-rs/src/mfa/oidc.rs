@@ -65,7 +65,8 @@ async fn document(app: &App, url: &str) -> Option<Value> {
 
 async fn discover(app: &App, provider: &Value) -> Option<Value> {
     let issuer = provider["issuer_url"].as_str()?.trim_end_matches('/');
-    document(app, &format!("{issuer}/.well-known/openid-configuration")).await
+    let discovery = document(app, &format!("{issuer}/.well-known/openid-configuration")).await?;
+    (discovery["issuer"] == provider["issuer_url"]).then_some(discovery)
 }
 
 // Legacy installations may have HTTP issuers. Never downgrade a TLS issuer.
@@ -96,22 +97,19 @@ async fn issue(tx: &mut Tx, kind: &str, mut data: Value, ttl: i64) -> ApiResult<
     Ok(value)
 }
 
-async fn consume(app: &App, kind: &str, value: &str) -> ApiResult<Option<Value>> {
-    let mut tx = app.db.begin().await?;
-    let row = tx
-        .one(TOKENS, json!({"token_type":kind,"token":value}))
-        .await?;
+async fn consume(tx: &mut Tx, filter: Value) -> ApiResult<Option<Value>> {
+    let row = tx.one(TOKENS, filter).await?;
     if let Some(record) = &row {
         tx.delete(TOKENS, id(record)?).await?
     }
-    tx.commit().await?;
     Ok(row.filter(live))
 }
 
 pub(super) async fn authorize(
     Extension(app): Extension<App>,
     Path(pid): Path<i64>,
-) -> ApiResult<Json<Value>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     let provider = app
         .db
         .one(TABLE, json!({"id":pid,"is_enabled":true}))
@@ -138,10 +136,19 @@ pub(super) async fn authorize(
     let verifier = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 48]>());
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let mut tx = app.db.begin().await?;
+    if tx
+        .one(TABLE, json!({"id":pid,"is_enabled":true}))
+        .await?
+        .as_ref()
+        != Some(&provider)
+    {
+        return Err(ApiError::conflict("Provider changed. Please try again."));
+    }
+    let browser = token();
     let state = issue(
         &mut tx,
         STATE,
-        json!({"provider_id":pid,"nonce":nonce,"code_verifier":verifier}),
+        json!({"provider_id":pid,"nonce":nonce,"code_verifier":verifier,"challenge_id":browser}),
         10,
     )
     .await?;
@@ -156,7 +163,21 @@ pub(super) async fn authorize(
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
-    Ok(Json(json!({"auth_url":url.as_str()})))
+    let mut response = Json(json!({"auth_url":url.as_str()})).into_response();
+    auth::set_cookie(
+        &mut response,
+        &state_cookie(&state),
+        &browser,
+        600,
+        "/api/v1/auth/oidc/callback",
+        auth::https(&headers),
+    )?;
+    Ok(response)
+}
+
+// Independent cookies let two tabs authorize without replacing each other's state.
+fn state_cookie(state: &str) -> String {
+    format!("oidc_{}", hex::encode(Sha256::digest(state.as_bytes())))
 }
 
 #[derive(Deserialize, Default)]
@@ -170,6 +191,7 @@ pub(super) struct Callback {
 pub(super) async fn callback(
     Extension(app): Extension<App>,
     Query(query): Query<Callback>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     if query.code.chars().count() > 2048
         || query.state.chars().count() > 2048
@@ -178,37 +200,60 @@ pub(super) async fn callback(
         return Err(ApiError::invalid("Invalid callback parameters"));
     }
     let base = external(&app).await?;
-    let location = match complete(&app, &query, &base).await {
+    let location = match complete(&app, &query, &base, &headers).await {
         Ok(token) => format!("{base}/login#oidc_token={token}"),
         Err(error) => format!("{base}/?oidc_error={error}"),
     };
     let location =
         HeaderValue::from_str(&location).map_err(|_| ApiError::internal("OIDC callback failed"))?;
-    Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+    let mut response = (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
+    auth::set_cookie(
+        &mut response,
+        &state_cookie(&query.state),
+        "",
+        0,
+        "/api/v1/auth/oidc/callback",
+        auth::https(&headers),
+    )?;
+    Ok(response)
 }
 
-async fn complete(app: &App, query: &Callback, base: &str) -> Result<String, String> {
+async fn complete(
+    app: &App,
+    query: &Callback,
+    base: &str,
+    headers: &HeaderMap,
+) -> Result<String, String> {
     if !query.error.is_empty() {
         return Err("oidc_provider_error".into());
     }
     if query.code.is_empty() || query.state.is_empty() {
         return Err("missing_parameters".into());
     }
-    let state = consume(app, STATE, &query.state)
-        .await
-        .map_err(|_| "internal_error")?
+    let browser = auth::cookie(headers, &state_cookie(&query.state))
+        .filter(|v| !v.is_empty() && v.len() <= 128)
         .ok_or("invalid_state")?;
+    // Take the provider snapshot atomically with state consumption. An issuer
+    // change clears outstanding state and resolve rechecks this same snapshot.
+    let mut tx = app.db.begin().await.map_err(|_| "internal_error")?;
+    let state = consume(
+        &mut tx,
+        json!({"token_type":STATE,"token":query.state,"challenge_id":browser}),
+    )
+    .await
+    .map_err(|_| "internal_error")?
+    .ok_or("invalid_state")?;
     let pid = state["provider_id"].as_i64().ok_or("invalid_state")?;
     let nonce = state["nonce"]
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or("invalid_state")?;
-    let provider = app
-        .db
+    let provider = tx
         .one(TABLE, json!({"id":pid,"is_enabled":true}))
         .await
         .map_err(|_| "internal_error")?
         .ok_or("provider_not_found")?;
+    tx.commit().await.map_err(|_| "internal_error")?;
     let discovery = discover(app, &provider).await.ok_or("discovery_failed")?;
     let target = endpoint(&provider, &discovery["token_endpoint"]).ok_or(BAD_DOCUMENT)?;
     let jwks = endpoint(&provider, &discovery["jwks_uri"]).ok_or(BAD_DOCUMENT)?;
@@ -260,11 +305,7 @@ async fn complete(app: &App, query: &Callback, base: &str) -> Result<String, Str
     let keys = document(app, jwks.as_str())
         .await
         .ok_or(VALIDATION_FAILED)?;
-    let issuer = discovery
-        .get("issuer")
-        .unwrap_or(&provider["issuer_url"])
-        .as_str()
-        .ok_or(BAD_DOCUMENT)?;
+    let issuer = provider["issuer_url"].as_str().ok_or(BAD_DOCUMENT)?;
     let claims = validate(jwt, &keys, client, issuer).ok_or(VALIDATION_FAILED)?;
     if claims["nonce"] != nonce {
         return Err("nonce_mismatch".into());
@@ -318,7 +359,7 @@ fn validate(jwt: &str, keys: &Value, client: &str, issuer: &str) -> Option<Value
     validation.set_required_spec_claims(&["exp", "aud", "iss"]);
     validation.set_audience(&[client]);
     let claims = decode::<Value>(jwt, &key, &validation).ok()?.claims;
-    if claims["iss"].as_str()?.trim_end_matches('/') != issuer.trim_end_matches('/')
+    if claims["iss"].as_str()? != issuer
         || claims["exp"].as_i64()? <= Utc::now().timestamp()
         || claims
             .get("iat")
@@ -508,15 +549,16 @@ pub(super) async fn exchange(
     Json(input): Json<Value>,
 ) -> ApiResult<Response> {
     let value = text(&input, "oidc_token", 128)?;
-    let row = consume(&app, EXCHANGE, value)
+    let mut tx = app.db.begin().await?;
+    let row = consume(&mut tx, json!({"token_type":EXCHANGE,"token":value}))
         .await?
         .ok_or_else(|| ApiError::unauthorized("Invalid or expired OIDC exchange token"))?;
-    let user = app
-        .db
+    let user = tx
         .one("users", json!({"username":row["username"]}))
         .await?
         .filter(|u| u["is_active"] == true)
         .ok_or_else(|| ApiError::unauthorized(INACTIVE))?;
+    tx.commit().await?;
     auth::oidc_login_response(&app, &user, &headers).await
 }
 

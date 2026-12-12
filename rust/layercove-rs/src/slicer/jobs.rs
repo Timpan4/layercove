@@ -30,15 +30,7 @@ impl Source {
             _ => return Err(invalid("Invalid source type")),
         };
         let row = app.db.get(table, key).await?;
-        if !row["deleted_at"].is_null() {
-            return Err(ApiError::not_found("Source was deleted"));
-        }
-        if !actor.can_access(action, row["created_by_id"].as_i64()) {
-            return Err(ApiError::not_found("Source not found"));
-        }
-        if let Some(pid) = row["printer_id"].as_i64() {
-            actor.printer(pid)?;
-        }
+        authorize_source(actor, action, &row)?;
         let source = row["source_3mf_path"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -101,6 +93,20 @@ impl Source {
     }
 }
 
+fn authorize_source(actor: &Actor, action: &str, row: &Value) -> ApiResult<()> {
+    if !row["deleted_at"].is_null() {
+        return Err(ApiError::not_found("Source was deleted"));
+    }
+    if !actor.can_access(action, row["created_by_id"].as_i64()) {
+        return Err(ApiError::not_found("Source not found"));
+    }
+    if let Some(pid) = row["printer_id"].as_i64() {
+        actor.printer(pid)?;
+    }
+
+    Ok(())
+}
+
 fn expired(row: &Value) -> bool {
     row["expires_at"].as_str().is_some_and(|s| {
         DateTime::parse_from_rfc3339(s).map_or_else(|_| s < now().as_str(), |v| v <= Utc::now())
@@ -128,19 +134,16 @@ pub(super) async fn visible(app: &App, actor: &Actor, key: i64) -> ApiResult<Val
         .filter(|r| !expired(r))
         .ok_or_else(not_found)?;
     let owner = job["owner_id"].as_i64();
-    let action = match string(&job["source_kind"]) {
+    let (table, action) = match string(&job["source_kind"]) {
         "calibration_session" => {
-            actor.require("printers:read")?;
-            if actor.api_key_id.is_some() {
-                return Err(ApiError::forbidden("API keys cannot read calibration jobs"));
-            }
             if owner != actor.user_id {
                 return Err(not_found());
             }
+            calibration::load(app, actor, positive(&job["source_id"])?, false).await?;
             return Ok(job);
         }
-        "library_file" => "library:read",
-        "archive" => "archives:read",
+        "library_file" => ("library_files", "library:read"),
+        "archive" => ("print_archives", "archives:read"),
         _ => return Err(not_found()),
     };
     if !actor.has(&format!("{action}_all")) {
@@ -149,6 +152,9 @@ pub(super) async fn visible(app: &App, actor: &Actor, key: i64) -> ApiResult<Val
     if !actor.can_access(action, owner) {
         return Err(not_found());
     }
+    // A snapshot is not a substitute for access to the current source.
+    let source = app.db.get(table, positive(&job["source_id"])?).await?;
+    authorize_source(actor, action, &source)?;
     if let Some(pid) = job["request_snapshot"]["catalog_printer_id"].as_i64() {
         actor.printer(pid)?;
     }
@@ -306,14 +312,26 @@ async fn fail(app: &App, key: i64, err: ApiError, code: &str) -> ApiResult<()> {
     }
     let expires = expiry(&mut tx, key).await?;
     let cancelled = state["status"] == "cancel-requested";
-    let detail = if err.status == StatusCode::INTERNAL_SERVER_ERROR {
-        "Slice job failed internally"
+    let status = err.status;
+    let (detail, code) = if status == StatusCode::INTERNAL_SERVER_ERROR {
+        (
+            "Slice job failed internally".to_owned(),
+            json!("unexpected_error"),
+        )
     } else {
-        &err.detail
+        let detail = err.detail.clone();
+        let body = err.into_detail();
+        (detail, json!(body["code"].as_str().unwrap_or(code)))
     };
-    tx.update("slice_jobs",key,json!({"status":if cancelled{"cancelled"}else{"failed"},"completed_at":now(),
-        "error_detail":detail,"error_status":err.status.as_u16(),"error_code":code,"expires_at":expires})).await?;
-    let run = pipelines::failed(&mut tx, &state, detail).await?;
+    let expected = json!({"id":key,"status":state["status"]});
+    let failure = json!({
+        "status":if cancelled{"cancelled"}else{"failed"}, "completed_at":now(),
+        "error_detail":detail, "error_status":status.as_u16(), "error_code":code, "expires_at":expires
+    });
+    if tx.update_where("slice_jobs", expected, failure).await? != 1 {
+        return Ok(());
+    }
+    let run = pipelines::failed(&mut tx, &state, &detail).await?;
     tx.commit().await?;
     if let Some(run) = run {
         pipelines::publish(app, run).await;
@@ -408,12 +426,7 @@ async fn process(app: &App, job: Value) -> ApiResult<()> {
         pipelines::publish(app, run).await;
     }
     if let Err(e) = perform(app, &job).await {
-        let code = match e.status.as_u16() {
-            409 if job["schema_hash"].is_string() => "slicer_schema_mismatch",
-            500 => "unexpected_error",
-            _ => "slice_failed",
-        };
-        fail(app, key, e, code).await?;
+        fail(app, key, e, "slice_failed").await?;
     }
     Ok(())
 }
@@ -441,17 +454,94 @@ pub async fn worker(app: App) -> ApiResult<()> {
             biased;
             _=app.shutdown.cancelled()=>return Ok(()),
             _=maintenance.tick()=>{
-                for job in app.db.list("slice_jobs").await?.iter().filter(|j|expired(j)){
-                    app.db.delete_where("slice_jobs",json!({"id":job["id"],"expires_at":job["expires_at"]})).await?;
-                }
+                let mut tx=app.db.begin().await?;
+                tx.delete_before("slice_jobs",&json!({}),"expires_at",&now()).await?;
+                tx.commit().await?;
             },
             _=reconcile.tick()=>pipelines::reconcile(&app).await?,
             _=tick.tick()=>{
-                let rows=app.db.find("slice_jobs",json!({"status":"pending"})).await?;
-                if let Some(job)=rows.into_iter().min_by_key(|r|r["id"].as_i64()){
+                let mut tx=app.db.read().await?;
+                let mut query=tx.select("slice_jobs",&json!({"status":"pending"}))?;
+                query.order("id",false)?;
+                query.page(1,0);
+                let next=query.rows(&mut tx).await?.pop();
+                tx.commit().await?;
+                if let Some(job)=next{
                     process(&app,job).await?;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Server;
+
+    #[tokio::test]
+    async fn job_visibility_follows_current_source_printer() {
+        let s = Server::start().await;
+        let db = &s.app.db;
+        let printer = db
+            .insert("printers", json!({"name":"Local","provider":"bambu"}))
+            .await
+            .unwrap();
+        let pid = id(&printer).unwrap();
+        let account=db.insert("slicer_profile_accounts",json!({"source":"standard","remote_account_id":"bundled","sharing_state":"shared","consent_at":now()})).await.unwrap();
+        let profile=db.insert("slicer_profiles",json!({"account_id":account["id"],"profile_type":"filament","remote_profile_id":"pla","display_name":"PLA"})).await.unwrap();
+        let rev=db.insert("slicer_profile_revisions",json!({"profile_id":profile["id"],"review_state":"approved","content_hash":"a".repeat(64),"content":{}})).await.unwrap();
+        let session=db.insert("calibration_sessions",json!({"printer_id":pid,"filament_profile_id":profile["id"],"filament_revision_id":rev["id"],"nozzle_diameter":0.4,"tool_index":0,"parameters":{},"setting_limits":{},"results":{},"runs":{},"prints":{},"version":1})).await.unwrap();
+        let archive=db.insert("print_archives",json!({"printer_id":pid,"filename":"gear.3mf","file_path":"gear.3mf","file_size":128,"content_hash":"0".repeat(64)})).await.unwrap();
+        let mut actor = Actor {
+            user_id: None,
+            username: None,
+            api_key_id: None,
+            printer_ids: None,
+            is_admin: false,
+            auth_enabled: true,
+            permissions: ["printers:read", "archives:read_all"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        };
+        let mut denied = Vec::new();
+        for (kind, source) in [("calibration_session", session), ("archive", archive)] {
+            let job=db.insert("slice_jobs",json!({"source_kind":kind,"source_id":source["id"],"source_name":"gear","created_at":now(),"status":"completed"})).await.unwrap();
+            let key = id(&job).unwrap();
+            actor.printer_ids = Some(vec![pid]);
+            let _ = get(
+                Extension(s.app.clone()),
+                Extension(actor.clone()),
+                Path(key),
+            )
+            .await
+            .unwrap();
+            actor.printer_ids = Some(vec![]);
+            denied.push(
+                get(
+                    Extension(s.app.clone()),
+                    Extension(actor.clone()),
+                    Path(key),
+                )
+                .await
+                .err()
+                .map(|e| e.status),
+            );
+            if kind == "archive" {
+                denied.push(
+                    reslice(
+                        Extension(s.app.clone()),
+                        Extension(actor.clone()),
+                        Path(key),
+                        Json(json!({"mode":"exact"})),
+                    )
+                    .await
+                    .err()
+                    .map(|e| e.status),
+                );
+            }
+        }
+        assert_eq!(denied, vec![Some(StatusCode::FORBIDDEN); 3]);
     }
 }

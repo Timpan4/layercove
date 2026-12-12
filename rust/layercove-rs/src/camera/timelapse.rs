@@ -175,14 +175,12 @@ async fn process(app: &App, p: Value, pid: i64) -> ApiResult<()> {
         }
     };
     let layer = status["layer_num"].as_u64();
-    if !session.checked {
+    let early = status["progress"].as_f64().unwrap_or_default() <= 1.0;
+    if !session.checked && (layer.is_some() || !early) {
         session.checked = true;
         session.save(&root).await?;
         // Never pause a job already well underway when this worker starts.
-        if p["plate_detection_enabled"] == true
-            && layer.is_some_and(|n| n <= 1)
-            && status["progress"].as_f64().unwrap_or_default() <= 1.0
-        {
+        if p["plate_detection_enabled"] == true && layer.is_some_and(|n| n <= 1) && early {
             check_plate(app, &p, &status).await?;
         }
     }
@@ -346,5 +344,46 @@ pub(super) async fn run(app: &App) -> ApiResult<()> {
                 if result.is_err(){tracing::warn!(printer_id=pid,"Camera automation failed");}
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn unknown_layer_defers_plate_check_until_layer_one() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let server = crate::testing::Server::start().await;
+    let app = &server.app;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/still", socket.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let routes = axum::Router::new().route(
+        "/still",
+        axum::routing::get(move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            capture::encode(&image::DynamicImage::new_rgb8(160, 120), 85).unwrap()
+        }),
+    );
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move { axum::serve(socket, routes).await.unwrap() });
+    let printer = app.db.insert("printers",json!({"id":1,"name":"Test","plate_detection_enabled":true,"external_camera_enabled":true,"external_camera_type":"snapshot","external_camera_url":url})).await.unwrap();
+    let calibration: Value = server
+        .client
+        .post(server.url("/api/v1/printers/1/camera/plate-detection/calibrate"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(calibration["success"], true);
+    for (layer, expected) in [(None, 1), (Some(1), 2), (Some(1), 2)] {
+        app.db.upsert("printer_snapshots",json!({"printer_id":1}),json!({"status":{"connected":true,"state":"RUNNING","current_print":"test","layer_num":layer}})).await.unwrap();
+        network::test_scope(process(app, printer.clone(), 1))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
     }
 }

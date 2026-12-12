@@ -61,9 +61,12 @@
 
   const deleteMutation = mutation({
     mutationFn: (id: number) => api.deleteExternalLink(id),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      queryClient.removeQueries({ queryKey: ['external-link', String(id)] });
       queryClient.invalidateQueries({ queryKey: ['external-links'] });
+      deletingLink = null;
     },
+    onError: (cause) => showToast(cause.message, 'error'),
   });
 
   const settingsRequest = createQuery(() => ({
@@ -175,7 +178,6 @@
   const confirmDelete = () => {
     if (deletingLink) {
       deleteMutation.mutate(deletingLink.id);
-      deletingLink = null;
     }
   };
 
@@ -231,6 +233,7 @@
         {#if canSetDefaultSidebarOrder}<label class="flex items-center gap-2 text-sm text-bambu-gray">
             <span>{$t('settings.setDefault')}</span>
             <Toggle
+              ariaLabel={$t('settings.setDefault')}
               checked={isDefaultSidebarEnabled}
               onChange={handleToggleDefaultSidebarOrder}
               disabled={updateDefaultSidebarMutation.isPending}
@@ -240,10 +243,10 @@
           <RotateCcw class="w-4 h-4" />
           {$t('settings.reset')}
         </Button>
-        <Button size="sm" onclick={() => (showAddModal = true)} class="whitespace-nowrap">
+        {#if !authEnabled || hasPermission('external_links:create')}<Button size="sm" onclick={() => (showAddModal = true)} class="whitespace-nowrap">
           <Plus class="w-4 h-4" />
           Add Link
-        </Button>
+        </Button>{/if}
       </div>
     </div>
   </CardHeader>
@@ -342,6 +345,7 @@
                 <span class="text-sm text-bambu-gray truncate block">{link.url}</span>
               </div>
               <div class="flex items-center gap-1 flex-shrink-0">
+                {#if !authEnabled || hasPermission('external_links:update')}
                 <button
                   onclick={() => (editingLink = link)}
                   class="p-2 rounded-lg hover:bg-bambu-dark-tertiary text-bambu-gray hover:text-white transition-colors"
@@ -349,6 +353,8 @@
                 >
                   <Pencil class="w-4 h-4" />
                 </button>
+                {/if}
+                {#if !authEnabled || hasPermission('external_links:delete')}
                 <button
                   onclick={() => handleDelete(link)}
                   disabled={deleteMutation.isPending}
@@ -357,6 +363,7 @@
                 >
                   <Trash2 class="w-4 h-4" />
                 </button>
+                {/if}
               </div>
             </div>
           {/if}
@@ -379,6 +386,7 @@
     confirmText="Delete"
     cancelText="Cancel"
     variant="danger"
+    isLoading={deleteMutation.isPending}
     onConfirm={confirmDelete}
     onCancel={() => (deletingLink = null)}
   />{/if}

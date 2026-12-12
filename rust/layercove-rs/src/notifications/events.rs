@@ -1,5 +1,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 /// Consumed in publication order by the single database event relay.
 pub async fn on_event(app: &App, event: &Value) -> ApiResult<()> {
@@ -334,40 +336,122 @@ pub(super) async fn notify(app: &App, kind: &str, data: &Value) -> ApiResult<()>
             json!({"enabled":true,(format!("on_{kind}")):true}),
         )
         .await?;
-    rows.retain(|p| {
-        printer.is_none() || p["printer_id"].is_null() || p["printer_id"].as_i64() == printer
-    });
+    rows.retain(|p| p["printer_id"].is_null() || printer.is_some_and(|id| p["printer_id"] == id));
     if rows.is_empty() && uid.is_none() {
         return Ok(());
     }
-    let vars = variables(app, kind, data, &archive).await?;
-    if let Some(uid) = uid
-        && templates::user_email(app, kind, uid, &vars).await.is_err()
-    {
-        tracing::warn!("User notification failed");
-    }
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let (title, body) = templates::message(app, kind, &vars).await?;
-    let image = data["image_data"]
-        .as_str()
-        .filter(|s| s.len() <= 12 * 1024 * 1024)
-        .and_then(|s| STANDARD.decode(s).ok());
-    let notification = delivery::Notification {
-        kind,
-        title: &title,
-        body: &body,
+    let job = Delivery {
+        kind: kind.to_owned(),
         printer,
-        variables: &vars,
-        image: image.as_deref(),
+        uid,
+        vars: variables(app, kind, data, &archive).await?,
+        targets: rows
+            .into_iter()
+            .map(|row| fields(&row, &["id", "provider_type", "config", "printer_id"]))
+            .collect(),
+        image: data["image_data"]
+            .as_str()
+            .filter(|s| s.len() <= 12 * 1024 * 1024)
+            .and_then(|s| STANDARD.decode(s).ok()),
     };
-    for row in rows {
-        if delivery::send(app, &row, &notification).await.is_err() {
-            tracing::warn!(provider_id=?row["id"],"Could not record notification delivery");
+    let sender = app.notification_delivery.sender();
+    if let Some(sender) = sender {
+        // Backpressure is bounded, and shutdown never waits for a slow transport.
+        tokio::select! {
+            biased;
+            _=app.shutdown.cancelled()=>Ok(()),
+            sent=sender.send(job)=>sent.map_err(|_|ApiError::internal("Notification delivery stopped")),
+        }
+    } else {
+        // Standalone callers (including web-only status checks) have no worker.
+        job.send(app).await
+    }
+}
+
+/// The receiver exists only for the lifetime of the elected worker.
+/// Only transport data enters this queue, never replayable printer events.
+#[derive(Clone, Debug, Default)]
+pub struct DeliveryQueue(Arc<Mutex<Option<mpsc::Sender<Delivery>>>>);
+
+impl DeliveryQueue {
+    fn sender(&self) -> Option<mpsc::Sender<Delivery>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub(super) fn attach(&self) -> ApiResult<mpsc::Receiver<Delivery>> {
+        let mut slot = self.0.lock().unwrap();
+        if slot.as_ref().is_some_and(|s| !s.is_closed()) {
+            return Err(ApiError::internal("Notification worker already running"));
+        }
+        let (sender, receiver) = mpsc::channel(16);
+        *slot = Some(sender);
+        Ok(receiver)
+    }
+}
+
+pub(super) struct Delivery {
+    kind: String,
+    printer: Option<i64>,
+    uid: Option<i64>,
+    vars: Value,
+    targets: Vec<Value>,
+    image: Option<Vec<u8>>,
+}
+
+pub(super) async fn deliveries(app: &App, mut receiver: mpsc::Receiver<Delivery>) {
+    while let Some(job) = receiver.recv().await {
+        if job.send(app).await.is_err() {
+            tracing::warn!("Could not process notification delivery");
         }
     }
-    Ok(())
+}
+
+impl Delivery {
+    async fn send(self, app: &App) -> ApiResult<()> {
+        let kind = &self.kind;
+        if let Some(uid) = self.uid
+            && templates::user_email(app, kind, uid, &self.vars)
+                .await
+                .is_err()
+        {
+            tracing::warn!("User notification failed");
+        }
+        if self.targets.is_empty() {
+            return Ok(());
+        }
+        let (title, body) = templates::message(app, kind, &self.vars).await?;
+        let notification = delivery::Notification {
+            kind,
+            title: &title,
+            body: &body,
+            printer: self.printer,
+            variables: &self.vars,
+            image: self.image.as_deref(),
+        };
+        for target in self.targets {
+            // A delayed job must not follow a reconfigured destination or scope.
+            let Some(row) = app
+                .db
+                .one(
+                    PROVIDERS,
+                    json!({"id":target["id"],"enabled":true,(format!("on_{kind}")):true}),
+                )
+                .await?
+            else {
+                continue;
+            };
+            if row["config"] != target["config"]
+                || row["provider_type"] != target["provider_type"]
+                || row["printer_id"] != target["printer_id"]
+            {
+                continue;
+            }
+            if delivery::send(app, &row, &notification).await.is_err() {
+                tracing::warn!(provider_id=?row["id"],"Could not record notification delivery");
+            }
+        }
+        Ok(())
+    }
 }
 
 fn letter(id: u64) -> char {

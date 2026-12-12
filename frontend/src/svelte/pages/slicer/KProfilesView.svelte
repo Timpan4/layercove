@@ -21,6 +21,7 @@
   import { showToast } from '../../toast.svelte';
   import { createQuery } from '../inventory/query.svelte';
   import {
+    formatK,
     extractFilamentName,
     type ExtruderFilter,
     type FlowTypeFilter,
@@ -49,9 +50,14 @@
   // Use composite key: `${slot_id}_${extruder_id}` since slot_id alone is not unique across extruders
   let selectionMode = $state(false);
   let selectedProfiles = $state<Set<string>>(new Set());
-  let showBulkDeleteConfirm = $state(false);
+  let deletion = $state<{ printer: number; profiles: KProfile[] } | null>(null);
   let bulkDeleteInProgress = $state(false);
   const getProfileKey = (profile: KProfile) => `${profile.slot_id}_${profile.extruder_id}`;
+  $effect(() => {
+    void selectedPrinter;
+    void nozzleDiameter;
+    selectedProfiles = new Set();
+  });
   // Save nozzle diameter to localStorage when it changes
   $effect(() => {
     localStorage.setItem(STORAGE_KEYS.NOZZLE_DIAMETER, nozzleDiameter);
@@ -267,6 +273,9 @@
   };
   // Import profiles from JSON file
   const handleImport = () => {
+    if (selectedPrinter == null) return;
+    const printer = selectedPrinter;
+    const diameter = nozzleDiameter;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
@@ -286,17 +295,17 @@
         // Import profiles one by one
         let imported = 0;
         for (const p of data.profiles) {
-          if (!p.name || !p.k_value || !p.filament_id) continue;
+          const value = formatK(p?.k_value);
+          if (!p?.name || value === null || !p.filament_id) continue;
 
           try {
-            await api.setKProfile(selectedPrinter!, {
+            await api.setKProfile(printer, {
               name: p.name,
-              k_value: parseFloat(p.k_value).toFixed(6),
+              k_value: value,
               filament_id: p.filament_id,
-              nozzle_id: p.nozzle_id || `HH00-${nozzleDiameter}`,
-              nozzle_diameter: p.nozzle_diameter || nozzleDiameter,
+              nozzle_id: p.nozzle_id || `HH00-${diameter}`,
+              nozzle_diameter: p.nozzle_diameter || diameter,
               extruder_id: p.extruder_id ?? 0,
-              slot_id: 0, // Always create new
             });
             imported++;
             // Small delay between imports
@@ -328,18 +337,20 @@
   };
   // Delete selected profiles
   const handleBulkDelete = () => {
-    if (selectedProfiles.size === 0) return;
-    showBulkDeleteConfirm = true;
+    if (selectedPrinter == null) return;
+    const profiles = filteredProfiles.filter((p) => selectedProfiles.has(getProfileKey(p)));
+    if (profiles.length) deletion = { printer: selectedPrinter, profiles };
   };
   // Execute the actual bulk delete
   const executeBulkDelete = async () => {
-    const profilesToDelete = filteredProfiles.filter((p) => selectedProfiles.has(getProfileKey(p)));
+    if (!deletion || bulkDeleteInProgress) return;
+    const { printer, profiles: profilesToDelete } = deletion;
     bulkDeleteInProgress = true;
 
     let deleted = 0;
     for (const profile of profilesToDelete) {
       try {
-        await api.deleteKProfile(selectedPrinter!, {
+        await api.deleteKProfile(printer, {
           slot_id: profile.slot_id,
           extruder_id: profile.extruder_id,
           nozzle_id: profile.nozzle_id,
@@ -357,7 +368,7 @@
 
     showToast($t('kProfiles.toast.profilesDeleted', { count: deleted }));
     bulkDeleteInProgress = false;
-    showBulkDeleteConfirm = false;
+    deletion = null;
     selectionMode = false;
     selectedProfiles = new Set();
     refetchProfiles();
@@ -747,11 +758,7 @@
             {isDualNozzle}
             onSaveNote={handleSaveNote}
             {hasPermission}
-            profile={{
-              ...copyingProfile,
-              slot_id: 0, // Force new profile creation
-              name: `${copyingProfile.name} (Copy)`, // Indicate it's a copy
-            }}
+            copyFrom={copyingProfile}
             onClose={() => {
               copyingProfile = null;
               refetchProfiles();
@@ -762,7 +769,7 @@
             }}
           />
         {/if}
-        {#if showBulkDeleteConfirm}
+        {#if deletion}
           <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
             <Card className="w-full max-w-sm">
               <CardContent className="p-6">
@@ -776,12 +783,12 @@
                   </div>
                 </div>
                 <p class="text-bambu-gray mb-6">
-                  {$t('kProfiles.bulkDelete.message', { count: selectedProfiles.size })}
+                  {$t('kProfiles.bulkDelete.message', { count: deletion.profiles.length })}
                 </p>
                 <div class="flex gap-3">
                   <Button
                     variant="secondary"
-                    onclick={() => (showBulkDeleteConfirm = false)}
+                    onclick={() => (deletion = null)}
                     disabled={bulkDeleteInProgress}
                     class="flex-1"
                   >

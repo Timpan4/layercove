@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyTextToClipboard } from '../../../utils/clipboard';
   import { Copy } from '@lucide/svelte';
   import Button from '../../Button.svelte';
   import { t } from '../../i18n';
@@ -7,14 +8,16 @@
 
   let copied = $state(false);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(codes.join('\n'));
-    copied = true;
-    setTimeout(() => (copied = false), 2000);
-  };
+  let failed = $state(false);
+  async function handleCopy() {
+    copied = await copyTextToClipboard(codes.join('\n'));
+    failed = !copied;
+    if (copied) setTimeout(() => (copied = false), 2000);
+  }
 </script>
 
 <div class="space-y-4">
+  {#if failed}<p role="alert">{$t('cameraTokens.toast.copyFailed', 'Copy failed. Select and copy manually.')}</p>{/if}
   <div
     class="bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 rounded-lg p-4"
   >

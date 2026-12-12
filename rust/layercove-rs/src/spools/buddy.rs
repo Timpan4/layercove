@@ -77,6 +77,83 @@ pub(super) async fn save(app: &App, key: &str, changes: Value) -> ApiResult<Valu
     Ok(saved)
 }
 
+const BINDINGS: &str = "app_metadata";
+
+fn denied() -> ApiError {
+    ApiError::forbidden("A kiosk key bound to this station is required")
+}
+
+fn binding(device: &str) -> Value {
+    json!({"key":format!("spoolbuddy.station.{device}")})
+}
+
+async fn credential(app: &App, kid: i64) -> ApiResult<String> {
+    let key = app.db.get("api_keys", kid).await?;
+    if key["enabled"] != true || !crate::auth::is_kiosk(app, &key).await? {
+        return Err(denied());
+    }
+    Ok(format!(
+        "spoolbuddy.key.{}",
+        crate::auth::key_fingerprint(&key)?
+    ))
+}
+
+async fn bind(tx: &mut Tx, device: &str, value: &str) -> ApiResult<()> {
+    let filter = binding(device);
+    if let Some(other) = tx.one(BINDINGS, json!({"value":value})).await?
+        && other["key"] != filter["key"]
+    {
+        return Err(denied());
+    }
+    tx.upsert(BINDINGS, filter, json!({"value":value})).await?;
+    Ok(())
+}
+
+/// Explicit administrator migration. An existing station can never be claimed
+/// simply by sending its device ID in a registration request.
+pub async fn bind_station(app: &App, device_id: &str, key_id: i64) -> ApiResult<()> {
+    crate::auth::reload_actor(app, None, Some(key_id))
+        .await?
+        .require(UPDATE)?;
+    let value = credential(app, key_id).await?;
+    let mut tx = app.db.begin().await?;
+    locked(&mut tx, device_id).await?;
+    bind(&mut tx, device_id, &value).await?;
+    tx.commit().await
+}
+
+async fn verify(tx: &mut Tx, device: &str, value: &str) -> ApiResult<()> {
+    if !tx
+        .one(BINDINGS, binding(device))
+        .await?
+        .is_some_and(|r| r["value"] == value)
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+pub(super) async fn station(app: &App, actor: &Actor, device: &str) -> ApiResult<(Tx, Value)> {
+    let value = credential(app, actor.api_key_id.ok_or_else(denied)?).await?;
+    let mut tx = app.db.begin().await?;
+    let row = locked(&mut tx, device).await?;
+    verify(&mut tx, device, &value).await?;
+    Ok((tx, row))
+}
+
+// Browser operators keep their existing inventory permissions. Kiosks can
+// address only their own station, including on the operator-facing routes.
+pub(super) async fn operator(app: &App, actor: &Actor, device: &str) -> ApiResult<()> {
+    if let Some(kid) = actor.api_key_id {
+        let key = app.db.get("api_keys", kid).await?;
+        if crate::auth::is_kiosk(app, &key).await? {
+            let (tx, _) = station(app, actor, device).await?;
+            tx.commit().await?;
+        }
+    }
+    Ok(())
+}
+
 fn response(row: &Value) -> Value {
     let mut out = fields(
         row,
@@ -147,7 +224,7 @@ async fn register(
     let mut changes = json!({"hostname":required(&v,"hostname")?,"ip_address":required(&v,"ip_address")?,
         "firmware_version":v["firmware_version"],"nfc_reader_type":v["nfc_reader_type"],"nfc_connection":v["nfc_connection"],
         "has_nfc":boolean(&v,"has_nfc",true)?,"has_scale":boolean(&v,"has_scale",true)?,"has_backlight":boolean(&v,"has_backlight",false)?,
-        "update_status":null,"update_message":null,"last_seen":now()});
+        "last_seen":now()});
     if let Some(url) = nonempty(string(&v["backend_url"]).trim()) {
         validate_url(url)?;
         changes["backend_url"] = json!(url);
@@ -161,10 +238,13 @@ async fn register(
         Some(x) => bounded(x, -f64::MAX, f64::MAX)?,
         None => 1.0,
     };
+    let value = credential(&app, actor.api_key_id.ok_or_else(denied)?).await?;
     let mut tx = app.db.begin().await?;
     let row = if let Some(row) = tx.one(DEVICES, json!({"device_id":key})).await? {
+        verify(&mut tx, key, &value).await?;
         tx.update(DEVICES, id(&row)?, changes).await?
     } else {
+        bind(&mut tx, key, &value).await?;
         changes["device_id"] = json!(key);
         changes["tare_offset"] = json!(tare);
         changes["calibration_factor"] = json!(factor);
@@ -185,6 +265,18 @@ async fn register(
 async fn devices(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Reply {
     actor.require(READ)?;
     let mut rows = app.db.list(DEVICES).await?;
+    if let Some(kid) = actor.api_key_id {
+        let key = app.db.get("api_keys", kid).await?;
+        if crate::auth::is_kiosk(&app, &key).await? {
+            let value = credential(&app, kid).await?;
+            let marker = app
+                .db
+                .one(BINDINGS, json!({"value":value}))
+                .await?
+                .ok_or_else(denied)?;
+            rows.retain(|row| binding(string(&row["device_id"]))["key"] == marker["key"]);
+        }
+    }
     rows.sort_by(|a, b| string(&a["hostname"]).cmp(string(&b["hostname"])));
     Ok(Json(Value::Array(rows.iter().map(response).collect())))
 }
@@ -195,9 +287,11 @@ async fn unregister(
     Path(key): Path<String>,
 ) -> Reply {
     actor.require("inventory:delete")?;
+    operator(&app, &actor, &key).await?;
     let mut tx = app.db.begin().await?;
     let row = locked(&mut tx, &key).await?;
     tx.delete(DEVICES, id(&row)?).await?;
+    tx.delete_where(BINDINGS, binding(&key)).await?;
     for name in DIAGNOSTICS.into_iter().chain(["online"]) {
         tx.delete_where("settings", json!({"key":format!("_spools:{name}:{key}")}))
             .await?;
@@ -241,8 +335,7 @@ async fn heartbeat(
         }
         changes["system_stats"] = json!(stats);
     }
-    let mut tx = app.db.begin().await?;
-    let row = locked(&mut tx, &key).await?;
+    let (mut tx, row) = station(&app, &actor, &key).await?;
     let mut reply = fields(
         &row,
         &[
@@ -314,6 +407,7 @@ async fn tare(
     Path(key): Path<String>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     queue(&app, &key, "tare", json!({}), false).await?;
     Ok(Json(json!({"status":"ok","message":"Tare command queued"})))
 }
@@ -324,6 +418,7 @@ async fn set_tare(
     Json(v): Json<Value>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     let row = save(
         &app,
         &key,
@@ -339,6 +434,7 @@ async fn set_factor(
     Json(v): Json<Value>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     let raw = int32(&v["raw_adc"])?;
     let grams = bounded(&v["known_weight_grams"], f64::MIN_POSITIVE, f64::MAX)?;
     let mut tx = app.db.begin().await?;
@@ -365,6 +461,7 @@ async fn calibration(
     Path(key): Path<String>,
 ) -> Reply {
     actor.require(READ)?;
+    operator(&app, &actor, &key).await?;
     Ok(Json(fields(&device(&app, &key).await?, CALIBRATION)))
 }
 async fn display(
@@ -373,6 +470,7 @@ async fn display(
     Path(key): Path<String>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     let row = device(&app, &key).await?;
     Ok(Json(
         json!({"brightness":row["display_brightness"],"blank_timeout":row["display_blank_timeout"]}),
@@ -385,6 +483,7 @@ async fn set_display(
     Json(v): Json<Value>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     let brightness = int32(&v["brightness"])?;
     let timeout = int32(&v["blank_timeout"])?;
     if !(0..=100).contains(&brightness) || timeout < 0 {
@@ -435,6 +534,7 @@ async fn config(
     Json(v): Json<Value>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     validate_text(&v, &[("backend_url", 255), ("api_key", 255)])?;
     let url = required(&v, "backend_url")?.trim();
     validate_url(url)?;
@@ -462,6 +562,7 @@ async fn command(
     Json(v): Json<Value>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    operator(&app, &actor, &key).await?;
     let cmd = required(&v, "command")?;
     if !matches!(
         cmd,
@@ -487,8 +588,7 @@ async fn command_result(
     if !v["success"].is_boolean() {
         return Err(ApiError::invalid("Expected boolean success"));
     }
-    let mut tx = app.db.begin().await?;
-    let row = locked(&mut tx, &key).await?;
+    let (mut tx, row) = station(&app, &actor, &key).await?;
     if row["pending_command"].is_null() {
         return Ok(Json(json!({"status":"ok","message":"No pending command"})));
     }
@@ -524,6 +624,7 @@ async fn run(
     Query(q): Query<Diagnostic>,
 ) -> Reply {
     actor.require(READ)?;
+    operator(&app, &actor, &key).await?;
     let name = diagnostic(&q.diagnostic)?;
     queue(&app, &key, &format!("run_{name}_diag"), json!({}), false).await?;
     Ok(Json(
@@ -537,6 +638,7 @@ async fn result(
     Query(q): Query<Diagnostic>,
 ) -> Reply {
     actor.require(READ)?;
+    operator(&app, &actor, &key).await?;
     let name = diagnostic(&q.diagnostic)?;
     device(&app, &key).await?;
     let result = app
@@ -563,8 +665,7 @@ async fn report(
     {
         return Err(ApiError::invalid("Invalid diagnostic result"));
     }
-    let mut tx = app.db.begin().await?;
-    let row = locked(&mut tx, &key).await?;
+    let (mut tx, row) = station(&app, &actor, &key).await?;
     if row["pending_command"] == format!("run_{name}_diag") {
         tx.update(DEVICES, id(&row)?, json!({"pending_command":null}))
             .await?;
@@ -585,6 +686,11 @@ async fn reading(
 ) -> Reply {
     actor.require(UPDATE)?;
     validate_text(&v, &[("device_id", 50)])?;
+    station(&app, &actor, required(&v, "device_id")?)
+        .await?
+        .0
+        .commit()
+        .await?;
     let grams = bounded(&v["weight_grams"], -f64::MAX, f64::MAX)?;
     if !v["raw_adc"].is_null() {
         int32(&v["raw_adc"])?;

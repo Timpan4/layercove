@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { Copy, Check } from '@lucide/svelte';
   import { t } from '../../i18n';
 
@@ -8,6 +9,12 @@
     value: string;
   } = $props();
   let copied = $state.raw(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  onDestroy(() => {
+    disposed = true;
+    clearTimeout(timer);
+  });
   const handleCopy = async () => {
     try {
       if (navigator.clipboard && window.isSecureContext) {
@@ -26,8 +33,10 @@
           document.body.removeChild(ta);
         }
       }
+      if (disposed) return;
+      clearTimeout(timer);
       copied = true;
-      setTimeout(() => (copied = false), 2000);
+      timer = setTimeout(() => (copied = false), 2000);
     } catch {}
   };
 </script>

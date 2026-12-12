@@ -59,6 +59,11 @@ async fn startup_setup_and_shared_revocation() {
         400,
     )
     .await;
+    a.app
+        .db
+        .set_setting("session_max_hours", "1")
+        .await
+        .unwrap();
     let token = setup(&a).await;
     send(
         b.client
@@ -74,6 +79,45 @@ async fn startup_setup_and_shared_revocation() {
     )
     .await;
     assert_eq!(me["username"], "Owner");
+    let ws = send(
+        a.client
+            .post(a.url("/api/v1/auth/ws-token"))
+            .bearer_auth(&token),
+        200,
+    )
+    .await;
+    // Even the default one-hour WS lifetime must not extend past login expiry.
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(token.split('.').nth(1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let expires = chrono::DateTime::from_timestamp(claims["exp"].as_i64().unwrap(), 0).unwrap();
+    let stored = a
+        .app
+        .db
+        .one("auth_ephemeral_tokens", json!({"token":ws["token"]}))
+        .await
+        .unwrap()
+        .unwrap();
+    let deadline =
+        chrono::DateTime::parse_from_rfc3339(stored["expires_at"].as_str().unwrap()).unwrap();
+    assert!(deadline <= expires);
+    let uri = format!("/api/v1/ws?token={}", ws["token"].as_str().unwrap())
+        .parse()
+        .unwrap();
+    let connect = async || {
+        layercove_rs::auth::authenticate(
+            &a.app,
+            &Default::default(),
+            &uri,
+            &axum::http::Method::GET,
+        )
+        .await
+    };
+    assert!(connect().await.is_ok());
     let media = send(
         a.client
             .post(a.url("/api/v1/auth/media-token"))
@@ -95,6 +139,7 @@ async fn startup_setup_and_shared_revocation() {
         200,
     )
     .await;
+    assert!(connect().await.is_err());
     send(
         a.client.get(a.url("/api/v1/auth/me")).bearer_auth(token),
         401,
@@ -175,7 +220,7 @@ async fn changing_membership_takes_effect_without_new_login() {
         400,
     )
     .await;
-    let role=send(create(json!({"name":"Delegated","permissions":["users:read","users:update","groups:read","groups:update"]})),201).await;
+    let role=send(create(json!({"name":"Delegated","permissions":["users:create","users:read","users:update","groups:read","groups:update"]})),201).await;
     let gid = role["id"].as_i64().unwrap();
     let user = send(
         s.client
@@ -194,6 +239,19 @@ async fn changing_membership_takes_effect_without_new_login() {
     )
     .await;
     let limited = login["access_token"].as_str().unwrap();
+    s.app
+        .db
+        .set_setting("ldap_default_group", "Administrators")
+        .await
+        .unwrap();
+    send(
+        s.client
+            .post(s.url("/api/v1/auth/ldap/provision"))
+            .bearer_auth(limited)
+            .json(&json!({"username":"fixture"})),
+        403,
+    )
+    .await;
     send(
         s.client.get(s.url("/api/v1/users")).bearer_auth(limited),
         200,
@@ -257,6 +315,24 @@ async fn scoped_api_keys_are_one_time_only_and_revocable() {
     let raw = key["key"].as_str().unwrap();
     assert!(raw.starts_with("bb_"));
     assert_ne!(key["user_id"], 999);
+    let response = s
+        .client
+        .get(s.url("/api/v1/auth/me"))
+        .header("host", "not-configured.invalid")
+        .header("x-api-key", raw)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert!(
+        s.app
+            .db
+            .get("api_keys", key["id"].as_i64().unwrap())
+            .await
+            .unwrap()["last_used"]
+            .is_null(),
+        "a rejected host must not record a credential use"
+    );
     let list = send(s.client.get(&url).bearer_auth(&admin), 200).await;
     assert_eq!(list[0]["name"], "Kiosk");
     assert!(list[0].get("key_hash").is_none() && list[0].get("key").is_none());
@@ -268,6 +344,15 @@ async fn scoped_api_keys_are_one_time_only_and_revocable() {
     )
     .await;
     assert_eq!(me["id"], 0);
+    assert_eq!(me["is_kiosk"], false);
+    assert_eq!(me["is_admin"], false);
+    assert!(
+        !me["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "users:update")
+    );
     send(s.client.get(&url).bearer_auth(raw), 403).await;
     send(
         s.client
@@ -744,7 +829,14 @@ async fn ldap_provision_and_login_preserve_manual_memberships() {
             )
         };
         let mut attrs = attr("uid", "fixture");
-        attrs.extend(attr("mail", "directory@example.invalid"));
+        attrs.extend(attr(
+            "mail",
+            if include_group {
+                "directory@example.invalid"
+            } else {
+                "OWNER@example.invalid"
+            },
+        ));
         if include_group {
             attrs.extend(attr("memberOf", "cn=operations"));
         }
@@ -756,6 +848,15 @@ async fn ldap_provision_and_login_preserve_manual_memberships() {
     }
     let s = Server::start().await;
     let admin = setup(&s).await;
+    s.app
+        .db
+        .update_where(
+            "users",
+            json!({"username":"Owner"}),
+            json!({"email":"owner@example.invalid"}),
+        )
+        .await
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ldap://{}", listener.local_addr().unwrap());
     for (key, value) in [
@@ -834,6 +935,7 @@ async fn ldap_provision_and_login_preserve_manual_memberships() {
     .await;
     assert_eq!(login["user"]["permissions"], json!(["stats:read"]));
     assert_eq!(login["user"]["groups"][0]["name"], "Manual");
+    assert_eq!(login["user"]["email"], "directory@example.invalid");
     tokio::time::timeout(std::time::Duration::from_secs(5), server)
         .await
         .unwrap()
@@ -869,4 +971,167 @@ async fn expired_keys_do_not_record_a_successful_use() {
     )
     .await;
     assert!(after["last_used"].is_null());
+}
+
+#[tokio::test]
+async fn setup_requires_eight_characters_even_with_all_classes() {
+    let s = Server::start().await;
+    for (password, status) in [("Test1!a", 400), ("Test1!ab", 200)] {
+        send(
+            s.client.post(s.url("/api/v1/auth/setup")).json(&json!({
+                "auth_enabled":true,"admin_username":"Owner","admin_password":password
+            })),
+            status,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn omitted_email_is_preserved_and_null_clears_it() {
+    let s = Server::start().await;
+    let admin = setup(&s).await;
+    let me = send(
+        s.client.get(s.url("/api/v1/auth/me")).bearer_auth(&admin),
+        200,
+    )
+    .await;
+    let url = s.url(&format!("/api/v1/users/{}", me["id"]));
+    let email = json!("owner@example.invalid");
+    for (patch, expected) in [
+        (json!({"email":email}), &email),
+        (json!({"is_active":true}), &email),
+        (json!({"email":null}), &Value::Null),
+    ] {
+        send(s.client.patch(&url).bearer_auth(&admin).json(&patch), 200).await;
+        assert_eq!(
+            send(s.client.get(&url).bearer_auth(&admin), 200)
+                .await
+                .get("email"),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn anonymous_mode_honors_explicit_key_scope() {
+    let s = Server::start().await;
+    let key = send(
+        s.client
+            .post(s.url("/api/v1/api-keys"))
+            .json(&json!({"name":"Station","printer_ids":[4]})),
+        200,
+    )
+    .await;
+    let url = s.url("/api/v1/groups");
+    send(s.client.get(&url), 200).await;
+    let raw = key["key"].as_str().unwrap();
+    send(s.client.get(&url).header("x-api-key", raw), 403).await;
+    send(
+        s.client.get(s.url("/api/v1/printers/5")).bearer_auth(raw),
+        403,
+    )
+    .await;
+    send(s.client.get(&url).header("x-api-key", "invalid"), 401).await;
+}
+
+#[tokio::test]
+async fn deleted_user_cleanup_retries_after_filesystem_failure() {
+    let s = Server::start().await;
+    let db = &s.app.db;
+    let admin = setup(&s).await;
+    let user = send(
+        s.client
+            .post(s.url("/api/v1/users"))
+            .bearer_auth(&admin)
+            .json(&json!({"username":"Tester","password":"Demo-123a"})),
+        201,
+    )
+    .await;
+    let printer = db
+        .insert(
+            "printers",
+            json!({"name":"Local fixture","provider":"moonraker","is_active":false}),
+        )
+        .await
+        .unwrap();
+    let account=db.insert("slicer_profile_accounts",json!({"source":"standard","remote_account_id":"bundled","sharing_state":"shared","consent_at":layercove_rs::now()})).await.unwrap();
+    let profile=db.insert("slicer_profiles",json!({"account_id":account["id"],"profile_type":"filament","remote_profile_id":"fixture","display_name":"Fixture"})).await.unwrap();
+    let revision=db.insert("slicer_profile_revisions",json!({"profile_id":profile["id"],"review_state":"approved","content_hash":"a".repeat(64),"content":{}})).await.unwrap();
+    let session=db.insert("calibration_sessions",json!({"owner_id":user["id"],"printer_id":printer["id"],"filament_profile_id":profile["id"],"filament_revision_id":revision["id"],"nozzle_diameter":0.4,"tool_index":0,"parameters":{},"setting_limits":{},"results":{},"runs":{},"prints":{},"version":1})).await.unwrap();
+    let dir = s
+        .app
+        .data_dir
+        .join("calibration")
+        .join(session["id"].to_string());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"not a directory").unwrap();
+    send(
+        s.client
+            .delete(s.url(&format!("/api/v1/users/{}", user["id"])))
+            .bearer_auth(admin),
+        204,
+    )
+    .await;
+    assert!(
+        db.one("calibration_sessions", json!({"id":session["id"]}))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("photo"), b"fixture").unwrap();
+    layercove_rs::auth::seed(&s.app).await.unwrap();
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn ldap_failure_logs_distinguish_config_and_service_without_login_data() {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Capture::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let s = Server::start().await;
+    setup(&s).await;
+    let db = &s.app.db;
+    db.set_setting("ldap_enabled", "true").await.unwrap();
+    let login = |name: &str| {
+        s.client
+            .post(s.url("/api/v1/auth/login"))
+            .json(&json!({"username":name,"password":"Demo-123a"}))
+    };
+    send(login("owner"), 200).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    db.set_setting(
+        "ldap_server_url",
+        &format!("ldap://{}", listener.local_addr().unwrap()),
+    )
+    .await
+    .unwrap();
+    db.set_setting("ldap_security", "none").await.unwrap();
+    let close = tokio::spawn(async move { drop(listener.accept().await.unwrap()) });
+    assert_eq!(
+        send(login("private-identity"), 401).await["detail"],
+        "Incorrect username or password"
+    );
+    close.await.unwrap();
+    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(output.contains("LDAP configuration") && output.contains("LDAP operation"));
+    assert!(!output.contains("private-identity") && !output.contains("Demo-123a"));
 }

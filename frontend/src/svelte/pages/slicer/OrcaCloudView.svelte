@@ -3,7 +3,7 @@
   import { api } from '../../../api/client';
   import { type OrcaOAuthProvider } from '../../../api/client';
   import { t } from '../../i18n';
-  import { hasPermission } from '../../auth.svelte';
+  import { auth, hasPermission } from '../../auth.svelte';
   import { showToast } from '../../toast.svelte';
   import { createQuery, createMutation, queryClient } from '../inventory/query.svelte';
   import Button from '../../Button.svelte';
@@ -21,14 +21,16 @@
   let passwordEmail = $state('');
   let passwordValue = $state('');
   let passwordError = $state<string | null>(null);
+  const user = $derived(auth.user?.id ?? null);
   const statusQuery = createQuery(() => ({
-    queryKey: ['orcaCloudStatus'],
+    queryKey: ['orcaCloudStatus', user],
     queryFn: api.orcaCloudStatus,
   }));
   const { data: status, isLoading: statusLoading } = $derived(statusQuery.current);
   const connected = $derived(!!status?.connected);
+  const scope = $derived([user, status?.user_id ?? status?.email ?? null] as const);
   const profilesDataQuery = createQuery(() => ({
-    queryKey: ['orcaCloudProfiles'],
+    queryKey: ['orcaCloudProfiles', ...scope, 'list'],
     queryFn: api.orcaCloudListProfiles,
     enabled: connected,
     retry: false,
@@ -97,10 +99,12 @@
   const logoutMutation = createMutation({
     mutationFn: api.orcaCloudLogout,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['orcaCloudStatus'] });
-      queryClient.removeQueries({ queryKey: ['orcaCloudProfiles'] });
+      queryClient.setQueryData(['orcaCloudStatus', user], { connected: false, email: null, user_id: null });
+      queryClient.removeQueries({ queryKey: ['orcaCloudProfiles', user] });
+      void queryClient.invalidateQueries({ queryKey: ['orcaCloudStatus', user] });
       showToast($t('profiles.orcaCloud.toast.disconnected'));
     },
+    onError: (error) => showToast(error.message || $t('common.error'), 'error'),
   });
   const handleSubmitPaste = (e: SubmitEvent) => {
     e.preventDefault();
@@ -141,6 +145,9 @@
   <div class="flex items-center justify-center py-16">
     <Loader2 class="w-8 h-8 text-bambu-green animate-spin" />
   </div>
+{:else if statusQuery.current.error || !status}
+  <p role="alert">{statusQuery.current.error?.message || $t('common.errorLoading')}</p>
+  <Button onclick={() => void statusQuery.current.refetch()}>{$t('profiles.orcaCloud.retry')}</Button>
 {:else}
   <div>
     {#if connected}
@@ -210,13 +217,16 @@
           </div>
         {:else}
           {#if profilesData}
-            <OrcaCloudProfilesView
-              settings={profilesData}
-              {lastSyncTime}
-              onRefresh={() => refetchProfiles()}
-              isRefreshing={profilesRefetching}
-              t={$t}
-            />
+            {#key JSON.stringify(scope)}
+              <OrcaCloudProfilesView
+                {scope}
+                settings={profilesData}
+                {lastSyncTime}
+                onRefresh={() => refetchProfiles()}
+                isRefreshing={profilesRefetching}
+                t={$t}
+              />
+            {/key}
           {/if}
         {/if}
       {/if}

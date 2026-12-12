@@ -16,6 +16,10 @@
   const sbState = $derived(kiosk.sbState);
   let activeTab = $state.raw<Tab>('existing');
   let selectedSpool = $state.raw<InventorySpool | null>(null);
+  let selectedSource = $state<'local' | 'spoolman'>('local');
+  let pending = $state.raw<{ deviceId: string; spoolId: number } | null>(null);
+  let queuing = $state(false);
+  let cancelling = $state(false);
   let searchQuery = $state.raw('');
   let writeStatus = $state.raw<WriteStatus>('idle');
   let writeMessage = $state.raw('');
@@ -33,10 +37,11 @@
     staleTime: 5 * 60 * 1000,
   }));
   const { data: spoolmanSettings } = $derived(spoolmanSettingsQuery.current);
-  const spoolmanModeReady = $derived(spoolmanSettings !== undefined);
+  const spoolmanModeReady = $derived(spoolmanSettings !== undefined && !spoolmanSettingsQuery.current.isError);
   const spoolmanMode = $derived(
     spoolmanSettings?.spoolman_enabled === 'true' && !!spoolmanSettings?.spoolman_url,
   );
+  const source = $derived(spoolmanMode ? 'spoolman' : 'local');
   const spoolsQuery = createQuery(() => ({
     queryKey: [spoolmanMode ? 'spoolman-inventory-spools' : 'inventory-spools', 'write-tag'],
     queryFn: () => (spoolmanMode ? api.getSpoolmanInventorySpools(false) : api.getSpools(false)),
@@ -59,16 +64,18 @@
     queryFn: api.getSettings,
   }));
   const { data: settings } = $derived(settingsQuery.current);
-  const device = $derived(devices[0]);
-  const deviceOnline = $derived(sbState.deviceOnline || !!device?.online);
+  const device = $derived(sbState.deviceId
+    ? devices.find((candidate) => candidate.device_id === sbState.deviceId)
+    : devices.length === 1 ? devices[0] : undefined);
+  const deviceOnline = $derived(!!device && (sbState.deviceOnline || device.online));
   const currencySymbol = $derived(getCurrencySymbol(settings?.currency || 'USD'));
   // Filter spools based on tab
   const filteredSpools = $derived.by(() => {
     let list: InventorySpool[];
     if (activeTab === 'existing') {
-      list = spools.filter((s) => !s.tag_uid && !s.archived_at);
+      list = spools.filter((s) => !isReplaceTagged(s) && !s.archived_at);
     } else if (activeTab === 'replace') {
-      list = spools.filter((s) => (s.tag_uid || s.tray_uuid) && !s.archived_at);
+      list = spools.filter((s) => isReplaceTagged(s) && !s.archived_at);
     } else {
       return [];
     }
@@ -105,9 +112,14 @@
     tagOnReader = false;
     tagUid = null;
   };
+  function matchesWrite(event: Event) {
+    const detail = (event as CustomEvent).detail;
+    return pending !== null && (detail?.device_id ?? detail?.data?.device_id) === pending.deviceId &&
+      (detail?.spool_id ?? detail?.data?.spool_id) === pending.spoolId;
+  }
   const handleTagWritten = (e: Event) => {
-    const detail = (e as CustomEvent).detail;
-    if (detail.spool_id === selectedSpool?.id || detail.data?.spool_id === selectedSpool?.id) {
+    if (matchesWrite(e)) {
+      pending = null;
       writeStatus = 'success';
       writeMessage = t('spoolbuddy.writeTag.writeSuccess', 'Tag written successfully!');
       refetchSpools();
@@ -120,7 +132,8 @@
   };
   const handleWriteFailed = (e: Event) => {
     const detail = (e as CustomEvent).detail;
-    if (detail.spool_id === selectedSpool?.id || detail.data?.spool_id === selectedSpool?.id) {
+    if (matchesWrite(e)) {
+      pending = null;
       writeStatus = 'error';
       writeMessage =
         detail.message ?? detail.data?.message ?? t('spoolbuddy.writeTag.writeFailed', 'Write failed');
@@ -150,15 +163,24 @@
     writeMessage = '';
     searchQuery = '';
   });
+  $effect.pre(() => {
+    if (selectedSpool && selectedSource !== source && !pending && spoolmanModeReady) {
+      selectedSpool = null;
+    }
+  });
   const handleWriteTag = async () => {
-    if (!selectedSpool || !device) return;
+    if (!selectedSpool || !device || !canWrite || pending || queuing) return;
+    dismissTimer.cancel();
+    const target = { deviceId: device.device_id, spoolId: selectedSpool.id };
+    pending = target;
+    queuing = true;
     writeStatus = 'writing';
     writeMessage = t('spoolbuddy.writeTag.waiting', 'Waiting for SpoolBuddy...');
     try {
       const resp = await spoolbuddyApi.writeTag(
-        device.device_id,
-        selectedSpool.id,
-        spoolmanMode ? 'spoolman' : 'local',
+        target.deviceId,
+        target.spoolId,
+        selectedSource,
       );
       if (resp?.warnings?.length) {
         for (const w of resp.warnings) {
@@ -166,27 +188,38 @@
         }
       }
     } catch {
+      if (pending !== target) return;
+      pending = null;
       writeStatus = 'error';
       writeMessage = t('spoolbuddy.writeTag.queueFailed', 'Failed to queue write command');
+    } finally {
+      queuing = false;
     }
   };
   const handleCancelWrite = async () => {
-    if (!device) return;
+    const target = pending;
+    if (!target || cancelling || queuing) return;
+    cancelling = true;
     try {
-      await spoolbuddyApi.cancelWrite(device.device_id);
-    } catch {
-      /* ignore */
+      await spoolbuddyApi.cancelWrite(target.deviceId);
+      if (pending !== target) return;
+      pending = null;
+      writeStatus = 'idle';
+      writeMessage = '';
+    } catch (reason) {
+      if (pending === target) writeMessage = reason instanceof Error ? reason.message : t('common.error');
+    } finally {
+      cancelling = false;
     }
-    writeStatus = 'idle';
-    writeMessage = '';
   };
   const handleUntagSpool = async () => {
-    if (!selectedSpool || !isReplaceTagged(selectedSpool)) return;
+    if (!selectedSpool || !isReplaceTagged(selectedSpool) || pending || untagging ||
+        !spoolmanModeReady || selectedSource !== source) return;
     untagging = true;
     writeStatus = 'idle';
     writeMessage = '';
     try {
-      if (spoolmanMode) {
+      if (selectedSource === 'spoolman') {
         // Spoolman variant doesn't accept data_origin (managed Spoolman-side).
         await api.linkTagToSpoolmanSpool(selectedSpool.id, {
           tag_uid: '',
@@ -214,14 +247,17 @@
       untagging = false;
     }
   };
-  const handleSpoolCreated = (createdSpool: InventorySpool) => {
+  const handleSpoolCreated = (createdSpool: InventorySpool, createdInSpoolman: boolean) => {
+    if (pending || activeTab !== 'new' || createdInSpoolman !== spoolmanMode) return;
+    selectedSource = createdInSpoolman ? 'spoolman' : 'local';
     selectedSpool = createdSpool;
     writeStatus = 'idle';
     writeMessage = '';
     void refetchSpools();
   };
   const canWrite = $derived(
-    selectedSpool && deviceOnline && writeStatus !== 'writing' && writeStatus !== 'success',
+    selectedSpool && deviceOnline && spoolmanModeReady && selectedSource === source &&
+      !untagging && !pending && writeStatus !== 'success',
   );
 </script>
 
@@ -229,6 +265,7 @@
   <div class="flex border-b border-bambu-dark-tertiary shrink-0">
     {#each [{ key: 'existing' as Tab, label: t('spoolbuddy.writeTag.tabExisting', 'Existing Spool') }, { key: 'new' as Tab, label: t('spoolbuddy.writeTag.tabNew', 'New Spool') }, { key: 'replace' as Tab, label: t('spoolbuddy.writeTag.tabReplace', 'Replace Tag') }] as tab (tab.key)}
       <button
+        disabled={!!pending || untagging || !spoolmanModeReady}
         onclick={() => (activeTab = tab.key)}
         class={`flex-1 py-3 text-sm font-medium transition-colors ${
           activeTab === tab.key
@@ -242,14 +279,20 @@
   </div>
 
   <div class="flex flex-1 overflow-hidden">
-    <div class="flex-1 flex flex-col overflow-hidden border-r border-bambu-dark-tertiary">
-      {#if activeTab === 'new'}<NewSpoolTouchForm
+    <div inert={!!pending || untagging} class="flex-1 flex flex-col overflow-hidden border-r border-bambu-dark-tertiary">
+      {#if spoolmanSettingsQuery.current.isError}
+        <div role="alert">{spoolmanSettingsQuery.current.error.message}
+          <button onclick={() => void spoolmanSettingsQuery.current.refetch()}>{t('common.retry')}</button>
+        </div>
+      {:else if !spoolmanModeReady}
+        <p role="status">{t('common.loading')}</p>
+      {:else if activeTab === 'new'}{#key source}<NewSpoolTouchForm
           {currencySymbol}
           onCreated={handleSpoolCreated}
           {selectedSpool}
           {spoolmanMode}
           {t}
-        />{:else}
+        />{/key}{:else}
         <div class="p-3 shrink-0">
           <input
             type="text"
@@ -271,6 +314,9 @@
                 selected={selectedSpool?.id === spool.id}
                 showTag={activeTab === 'replace'}
                 onClick={() => {
+                  if (pending || untagging) return;
+                  dismissTimer.cancel();
+                  selectedSource = source;
                   selectedSpool = spool;
                   writeStatus = 'idle';
                   writeMessage = '';
@@ -291,7 +337,8 @@
         {deviceOnline}
         canWrite={!!canWrite}
         isReplace={activeTab === 'replace'}
-        canUntag={activeTab === 'replace' && !!selectedSpool && isReplaceTagged(selectedSpool)}
+        canUntag={spoolmanModeReady && selectedSource === source && activeTab === 'replace' && !!selectedSpool && isReplaceTagged(selectedSpool)}
+        cancelDisabled={queuing || cancelling}
         {untagging}
         onWrite={handleWriteTag}
         onUntag={handleUntagSpool}

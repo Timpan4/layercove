@@ -382,7 +382,7 @@ pub(super) async fn combine(results: Vec<Output>, source: Option<PathBuf>) -> Ap
                     written.insert(name);
                 }
             }
-            if !written.contains(&format!("{prefix}.gcode")) {
+            if !has_gcode(&mut z, n as u64) {
                 return Err(ApiError::new(502, format!("Slicer omitted plate {n}")));
             }
             if let Some(src) = preview.as_mut() {
@@ -420,8 +420,24 @@ pub(super) struct Summary {
     pub mm: f64,
     pub preview: Option<Vec<u8>>,
 }
-pub(super) fn inspect(file: File, plate: u64) -> ApiResult<Summary> {
+fn has_gcode(z: &mut ZipArchive<File>, plate: u64) -> bool {
+    z.by_name(&format!("Metadata/plate_{}.gcode", plate.max(1)))
+        .is_ok_and(|entry| entry.size() > 0)
+}
+
+pub(super) fn inspect_output(file: File, plate: u64) -> ApiResult<Summary> {
     let mut z = archive(file)?;
+    if !has_gcode(&mut z, plate) {
+        return Err(ApiError::new(502, "Missing or empty plate G-code"));
+    }
+    summarize(z, plate)
+}
+
+pub(super) fn inspect(file: File, plate: u64) -> ApiResult<Summary> {
+    summarize(archive(file)?, plate)
+}
+
+fn summarize(mut z: ZipArchive<File>, plate: u64) -> ApiResult<Summary> {
     let mut summary = Summary {
         settings: config(&mut z),
         ..Default::default()

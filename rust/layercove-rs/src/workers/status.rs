@@ -26,7 +26,11 @@ fn snapshot(printer_id: i64, row: Option<Value>) -> Value {
         && row["status"].is_object()
         && (row["status"]["id"].is_null() || row["status"]["id"] == printer_id)
     {
-        return row["status"].take();
+        let mut status = row["status"].take();
+        if let Some(obj) = status.as_object_mut() {
+            obj.remove("_event_id");
+        }
+        return status;
     }
     json!({"id":printer_id,"connected":false,"state":"offline","telemetry_stale":true})
 }
@@ -35,11 +39,19 @@ impl App {
     /// Return the provider's shared snapshot or an offline status without
     /// stale job, progress or material information.
     pub async fn status(&self, printer_id: i64) -> ApiResult<Value> {
+        Ok(self.status_revision(printer_id).await?.0)
+    }
+
+    pub(crate) async fn status_revision(&self, printer_id: i64) -> ApiResult<(Value, i64)> {
         let row = self
             .db
             .one("printer_snapshots", json!({"printer_id":printer_id}))
             .await?;
-        Ok(snapshot(printer_id, row))
+        let revision = row
+            .as_ref()
+            .and_then(|r| r["status"]["_event_id"].as_i64())
+            .unwrap_or_default();
+        Ok((snapshot(printer_id, row), revision))
     }
 }
 

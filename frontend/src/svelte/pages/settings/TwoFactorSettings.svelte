@@ -133,10 +133,16 @@
     onError: (e: Error) => showToast(e.message, 'error'),
   });
 
+  let activating = $state(false);
   const hasEmail = $derived(!!user?.email);
 </script>
 
-{#if isLoading}
+{#if statusRequest.current.isError && !statusRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {statusRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => statusRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading}
   <div class="flex items-center justify-center py-12">
     <RefreshCw class="w-6 h-6 animate-spin text-bambu-green" />
   </div>
@@ -176,21 +182,14 @@
             <div class="flex items-center justify-between mb-2">
               <h4 class="text-white font-medium">{$t('settings.twoFa.setupAuthApp')}</h4>
               <button
-                onclick={() => {
-                  showTOTPSetup = false;
-                  queryClient.removeQueries({ queryKey: ['totp-setup'] });
-                }}
+                disabled={activating}
+                onclick={() => (showTOTPSetup = false)}
                 class="text-bambu-gray hover:text-white"
               >
                 <X class="w-5 h-5" />
               </button>
             </div>
-            <TOTPSetupWizard
-              onDone={() => {
-                showTOTPSetup = false;
-                queryClient.removeQueries({ queryKey: ['totp-setup'] });
-              }}
-            />
+            <TOTPSetupWizard bind:activating onDone={() => (showTOTPSetup = false)} />
           </div>{:else}{#if showDisableTOTP}<div class="space-y-4">
               <p class="text-bambu-gray-light text-sm">{$t('settings.twoFa.disableConfirmHint')}</p>
               <CodeInput

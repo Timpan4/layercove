@@ -327,24 +327,68 @@ async fn query(app: &App, actor: &Actor, f: Filters, search: bool) -> Data {
             "Search query must contain at least two characters",
         ));
     }
-    let mut rows = visible_rows(app, actor).await?;
-    comparison::mark_duplicates(&mut rows);
-    rows.retain(|r| {
-        if !f.matches(r, range) {
-            return false;
+    reader(actor)?;
+    let mut visibility = json!({"deleted_at":null});
+    if !actor.has("archives:read_all") {
+        visibility["created_by_id"] = json!(actor.user_id.ok_or_else(absent)?);
+    }
+    let mut tx = app.db.read().await?;
+    let mut q = tx.select(ARCHIVES, &visibility)?;
+    if let Some(ids) = &actor.printer_ids {
+        q.in_ids("printer_id", ids)?;
+    }
+    if let Some(id) = f.printer_id {
+        q.filter(&json!({"printer_id":id}))?;
+    }
+    if let Some(id) = f.project_id {
+        q.filter(&json!({"project_id":id}))?;
+    }
+    if let Some(status) = f.status {
+        q.filter(&json!({"status":status}))?;
+    }
+    if let Some(start) = range.from {
+        q.at_or_after("created_at", &start.to_rfc3339())?;
+    }
+    if let Some(end) = range.to {
+        if let Some(next) = end
+            .checked_add_signed(TimeDelta::nanoseconds(1))
+            .filter(|_| {
+                f.date_to
+                    .as_deref()
+                    .is_some_and(|s| s.parse::<NaiveDate>().is_ok())
+            })
+        {
+            q.before("created_at", &next.to_rfc3339())?;
+        } else {
+            q.archive_through(&end.to_rfc3339())?;
         }
-        if !search {
-            return true;
-        }
-        let content = searchable(r);
-        term.split_whitespace().all(|word| content.contains(word))
-    });
-    let page = rows
+    }
+    if search {
+        q.archive_terms(&term)?;
+    }
+    q.order("created_at", true)?;
+    q.page(f.limit.unwrap_or(50), f.offset);
+    let mut page = q.rows(&mut tx).await?;
+    let duplicates = tx
+        .archive_duplicates(&visibility, actor.printer_ids.as_deref(), &page)
+        .await?;
+    drop(tx);
+    let mut by_id = duplicates
         .into_iter()
-        .skip(f.offset)
-        .take(f.limit.unwrap_or(50))
-        .collect();
-    Ok(Json(Value::Array(responses(app, page).await?)))
+        .map(|d| Ok((id(&d)?, d)))
+        .collect::<ApiResult<HashMap<_, _>>>()?;
+    for row in &mut page {
+        if let Some(mut d) = by_id.remove(&id(row)?) {
+            for key in [
+                "duplicate_count",
+                "duplicate_sequence",
+                "original_archive_id",
+            ] {
+                row[key] = d[key].take();
+            }
+        }
+    }
+    Ok(Json(Value::Array(responses(app, actor, page).await?)))
 }
 async fn rebuild(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Data {
     actor.require("archives:update_all")?;
@@ -369,29 +413,26 @@ async fn names(
     ids: HashSet<i64>,
 ) -> ApiResult<HashMap<i64, Value>> {
     let mut values = HashMap::new();
-    if ids.len() == 1 {
-        if let Some(row) = app.db.one(table, json!({"id":ids.iter().next()})).await? {
+    if !ids.is_empty() {
+        let mut tx = app.db.read().await?;
+        let mut q = tx.select(table, &json!({}))?;
+        q.in_ids("id", &ids.into_iter().collect::<Vec<_>>())?;
+        for row in q.rows(&mut tx).await? {
             values.insert(id(&row)?, row[key].clone());
-        }
-    } else if !ids.is_empty() {
-        for row in app.db.list(table).await? {
-            let i = id(&row)?;
-            if ids.contains(&i) {
-                values.insert(i, row[key].clone());
-            }
         }
     }
     Ok(values)
 }
 
-pub(crate) async fn responses(app: &App, mut rows: Vec<Value>) -> ApiResult<Vec<Value>> {
+pub(crate) async fn responses(
+    app: &App,
+    actor: &Actor,
+    mut rows: Vec<Value>,
+) -> ApiResult<Vec<Value>> {
     if rows.is_empty() {
         return Ok(rows);
     }
-    let wanted = rows
-        .iter()
-        .filter_map(|a| a["id"].as_i64())
-        .collect::<HashSet<_>>();
+    let wanted = rows.iter().map(id).collect::<ApiResult<Vec<_>>>()?;
     let users = names(
         app,
         "users",
@@ -411,16 +452,15 @@ pub(crate) async fn responses(app: &App, mut rows: Vec<Value>) -> ApiResult<Vec<
             .collect(),
     )
     .await?;
-    let logs = if rows.len() == 1 {
-        app.db
-            .find(RUNS, json!({"archive_id":id(&rows[0])?}))
-            .await?
-    } else {
-        app.db.list(RUNS).await?
-    };
+    let mut tx = app.db.read().await?;
+    let mut logs = tx.select(RUNS, &json!({}))?;
+    logs.in_ids("archive_id", &wanted)?;
+    if let Some(ids) = &actor.printer_ids {
+        logs.in_ids("printer_id", ids)?;
+    }
     let mut aggregates = HashMap::<i64, Aggregate>::new();
-    for run in logs {
-        let Some(i) = run["archive_id"].as_i64().filter(|i| wanted.contains(i)) else {
+    for run in logs.rows(&mut tx).await? {
+        let Some(i) = run["archive_id"].as_i64() else {
             continue;
         };
         let a = aggregates.entry(i).or_default();
@@ -482,9 +522,12 @@ pub(crate) async fn responses(app: &App, mut rows: Vec<Value>) -> ApiResult<Vec<
     }
     Ok(rows)
 }
-async fn response(app: &App, row: Value) -> Data {
+async fn response(app: &App, actor: &Actor, row: Value) -> Data {
     Ok(Json(
-        responses(app, vec![row]).await?.pop().ok_or_else(absent)?,
+        responses(app, actor, vec![row])
+            .await?
+            .pop()
+            .ok_or_else(absent)?,
     ))
 }
 async fn show(
@@ -496,7 +539,7 @@ async fn show(
     let d = comparison::matches(&app, &actor, &a).await?;
     a["duplicate_count"] = json!(d.len());
     a["duplicates"] = Value::Array(d);
-    response(&app, a).await
+    response(&app, &actor, a).await
 }
 async fn warning(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Data {
     let cutoff = Utc::now() - TimeDelta::days(30);
@@ -574,6 +617,7 @@ async fn update(
             .await?
             .iter()
             .max_by_key(|r| r["id"].as_i64())
+        && scoped(&actor, last)
     {
         tx.update(RUNS, id(last)?, mirror).await?;
     }
@@ -583,7 +627,7 @@ async fn update(
         tx.update(ARCHIVES, i, changes).await?
     };
     tx.commit().await?;
-    response(&app, updated).await
+    response(&app, &actor, updated).await
 }
 async fn favorite(
     Extension(app): Extension<App>,
@@ -596,7 +640,7 @@ async fn favorite(
         .update(ARCHIVES, i, json!({"is_favorite":a["is_favorite"]!=true}))
         .await?;
     tx.commit().await?;
-    response(&app, row).await
+    response(&app, &actor, row).await
 }
 fn split(s: &str) -> impl Iterator<Item = &str> {
     s.split(',').map(str::trim).filter(|v| !v.is_empty())

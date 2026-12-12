@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { X, AlertTriangle } from '@lucide/svelte';
   import { buildApiKeyQrPayload } from '../../../utils/apiKeyQr';
   import Button from '../../Button.svelte';
@@ -19,26 +20,10 @@
 
   const payload = $derived(buildApiKeyQrPayload(origin, apiKey));
 
-  // Close on Escape key
-  $effect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+
 </script>
 
-<div
-  role="presentation"
-  class="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
-  onclick={onClose}
->
-  <div
-    role="presentation"
-    class="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-sm"
-    onclick={(e) => e.stopPropagation()}
-  >
+<Modal label={$t('settings.apiKeyQrTitle')} close={onClose} class="max-w-sm">
     <!-- Header -->
     <div class="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
       <h2 class="text-lg font-semibold text-white">{$t('settings.apiKeyQrTitle')}</h2>
@@ -67,5 +52,4 @@
         {$t('common.close')}
       </Button>
     </div>
-  </div>
-</div>
+</Modal>

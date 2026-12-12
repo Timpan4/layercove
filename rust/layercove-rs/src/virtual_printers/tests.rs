@@ -92,18 +92,22 @@ async fn separate_virtual_printers_share_the_trusted_ca() {
         let client = connector(ca.to_der().unwrap());
         let socket = tokio::net::TcpListener::bind((IP, 0)).await.unwrap();
         let port = socket.local_addr().unwrap().port();
-        let (_, mut conn) = tokio::join!(
-            async {
-                let (stream, _) = socket.accept().await.unwrap();
-                let mut s = acceptor.accept(stream).await.unwrap();
-                s.write_all(b"ready").await.unwrap();
-                s.shutdown().await.unwrap();
-            },
-            tls(&client, port)
-        );
-        let mut bytes = Vec::new();
-        conn.read_to_end(&mut bytes).await.unwrap();
-        assert_eq!(bytes, b"ready");
+        timeout(Duration::from_secs(8), async {
+            let (_, mut conn) = tokio::join!(
+                async {
+                    let (stream, _) = socket.accept().await.unwrap();
+                    let mut s = acceptor.accept(stream).await.unwrap();
+                    s.write_all(b"ready").await.unwrap();
+                    s.shutdown().await.unwrap();
+                },
+                tls(&client, port)
+            );
+            let mut bytes = Vec::new();
+            conn.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, b"ready");
+        })
+        .await
+        .expect("virtual printer TLS exchange timed out");
     }
 }
 
@@ -358,7 +362,11 @@ async fn proxy_preserves_printer_tls_and_stops_when_the_printer_is_disabled() {
             assert_eq!(&line, b"NOOP\r\n");
             session.write_all(b"200 OK\r\n").await.unwrap();
             let mut byte = [0u8; 1];
-            assert!(!matches!(session.read(&mut byte).await, Ok(1)));
+            match session.read(&mut byte).await {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
+                other => panic!("expected a closed forwarding tunnel, got {other:?}"),
+            }
         });
         let mut control = BufReader::new(tls(&client, local[0]).await);
         let mut greeting = String::new();
@@ -370,7 +378,18 @@ async fn proxy_preserves_printer_tls_and_stops_when_the_printer_is_disabled() {
             .await
             .unwrap();
         target.await.unwrap();
-        assert!(TcpStream::connect((IP, local[0])).await.is_err());
+        timeout(Duration::from_secs(3), async {
+            loop {
+                match TcpStream::connect((IP, local[0])).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+                    Err(e) => panic!("unexpected listener error {e}"),
+                    Ok(stream) => drop(stream),
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("forwarding listener still accepts connections");
         assert!(app.db.list("device_commands").await.unwrap().is_empty());
         assert!(app.db.list("print_queue").await.unwrap().is_empty());
         app.shutdown.cancel();
@@ -490,8 +509,28 @@ async fn authenticated_slicer_uploads_and_live_reconfiguration() {
         ftp(&mut ctl, "STOR /cache/unfinished.3mf", "150").await;
         let mut partial = tls(&client, port).await;
         partial.write_all(&bytes[..100]).await.unwrap();
+        partial.flush().await.unwrap();
+        let partial_path = timeout(Duration::from_secs(3), async {
+            loop {
+                for entry in std::fs::read_dir(app.data_dir.join("archive/unassigned"))
+                    .unwrap()
+                    .flatten()
+                {
+                    let path = entry.path().join("unfinished.3mf");
+                    if entry.file_name().to_string_lossy().starts_with("vp-")
+                        && path.metadata().is_ok_and(|m| m.len() == 100)
+                    {
+                        return path;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker never staged the partial upload");
         app.shutdown.cancel();
         worker.await.unwrap().unwrap();
+        assert!(!partial_path.exists() && !partial_path.parent().unwrap().exists());
         assert!(app.db.list(RUNTIME).await.unwrap().is_empty());
         assert_eq!(app.db.list("print_archives").await.unwrap().len(), 2);
         assert_eq!(

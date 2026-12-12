@@ -22,6 +22,8 @@ export default defineConfig({
       exclude: [
         'src/**/*.test.ts',
         'src/**/*.spec.ts',
+        'src/**/*.test.svelte.ts',
+        'src/**/*.spec.svelte.ts',
         'src/__tests__/**',
         'src/svelte/main.ts',
         'src/vite-env.d.ts',

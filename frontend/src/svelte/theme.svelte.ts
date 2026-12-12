@@ -1,3 +1,4 @@
+import { preferences } from '../utils/browserStorage';
 import { MediaQuery } from 'svelte/reactivity';
 import { api, type AppSettings } from '../api/client';
 import { auth } from './auth.svelte';
@@ -17,16 +18,18 @@ export type LightBackground = AppSettings['light_background'];
 export type ThemeAccent = AppSettings['dark_accent'];
 
 function saved<T extends string>(key: string, values: readonly T[], fallback: T): T {
-  const value = localStorage.getItem(key) ?? (key === 'theme-mode' && localStorage.getItem('theme'));
+  const value = preferences.getItem(key) ?? (key === 'theme-mode' && preferences.getItem('theme'));
   return values.find((item) => item === value) ?? fallback;
 }
 
 class Theme {
   mode = $state(saved('theme-mode', modes, 'dark'));
   kiosk = $state(false);
-  resolvedMode = $derived(
-    this.kiosk ? 'dark' : this.mode === 'system' ? (systemDark.current ? 'dark' : 'light') : this.mode,
-  );
+  resolvedMode = $derived.by(() => {
+    if (this.kiosk) return 'dark';
+    if (this.mode !== 'system') return this.mode;
+    return systemDark.current ? 'dark' : 'light';
+  });
   darkStyle = $state(saved('dark-style', styles, 'vibrant'));
   darkBackground = $state(saved('dark-background', darkBackgrounds, 'cool'));
   darkAccent = $state(saved('dark-accent', accents, 'green'));
@@ -34,6 +37,7 @@ class Theme {
   lightBackground = $state(saved('light-background', lightBackgrounds, 'neutral'));
   lightAccent = $state(saved('light-accent', accents, 'green'));
   settings = $state.raw<AppSettings>();
+  settingsReady = $state(false);
   wordmark = $derived(
     this.resolvedMode === 'dark' ? '/img/layercove-wordmark-light.svg' : '/img/layercove-wordmark-dark.svg',
   );
@@ -73,11 +77,16 @@ export async function refreshSettings() {
     if (accents.includes(data.light_accent)) theme.lightAccent = data.light_accent;
   } catch {
     // Settings may be unavailable to a delegated account. Keep the local palette.
+  } finally {
+    if (request === revision) theme.settingsReady = true;
   }
 }
 
-export function syncTheme() {
+export function syncTheme(session: () => number) {
   $effect(() => {
+    session();
+    theme.settings = undefined;
+    theme.settingsReady = false;
     void refreshSettings();
     return () => {
       revision++;
@@ -97,13 +106,13 @@ export function syncTheme() {
       'bg-' + (dark ? theme.darkBackground : theme.lightBackground),
       'accent-' + (dark ? theme.darkAccent : theme.lightAccent),
     );
-    localStorage.setItem('theme-mode', theme.mode);
-    localStorage.removeItem('theme');
-    localStorage.setItem('dark-style', theme.darkStyle);
-    localStorage.setItem('dark-background', theme.darkBackground);
-    localStorage.setItem('dark-accent', theme.darkAccent);
-    localStorage.setItem('light-style', theme.lightStyle);
-    localStorage.setItem('light-background', theme.lightBackground);
-    localStorage.setItem('light-accent', theme.lightAccent);
+    preferences.setItem('theme-mode', theme.mode);
+    preferences.removeItem('theme');
+    preferences.setItem('dark-style', theme.darkStyle);
+    preferences.setItem('dark-background', theme.darkBackground);
+    preferences.setItem('dark-accent', theme.darkAccent);
+    preferences.setItem('light-style', theme.lightStyle);
+    preferences.setItem('light-background', theme.lightBackground);
+    preferences.setItem('light-accent', theme.lightAccent);
   });
 }

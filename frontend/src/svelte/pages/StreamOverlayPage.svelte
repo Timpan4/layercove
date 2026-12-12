@@ -161,7 +161,11 @@
 {#if !id}<div class="min-h-screen bg-black flex items-center justify-center">
     <p class="text-white">{$t('streamOverlay.invalidPrinterId')}</p>
   </div>{:else}{#if !status}<div class="min-h-screen bg-black flex items-center justify-center">
-      <p class="text-gray-400">{$t('common.loading')}</p>
+      {#if statusQuery.current.isError}
+        <p role="alert" class="text-gray-400">{$t('slicerCatalog.printerUnavailable')}</p>
+      {:else}
+        <p class="text-gray-400">{$t('common.loading')}</p>
+      {/if}
     </div>{:else}<div class="min-h-screen bg-black relative overflow-hidden">
       {#if config.showCamera}{#key imageKey}<img
             src={streamUrl}

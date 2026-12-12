@@ -17,6 +17,7 @@ export interface MatchedSpool {
 export interface SpoolBuddyState {
   weight: number | null;
   weightStable: boolean;
+  weightDeviceId: string | null;
   rawAdc: number | null;
   matchedSpool: MatchedSpool | null;
   unknownTagUid: string | null;
@@ -36,6 +37,7 @@ type Action =
 const initialState: SpoolBuddyState = {
   weight: null,
   weightStable: false,
+  weightDeviceId: null,
   rawAdc: null,
   matchedSpool: null,
   unknownTagUid: null,
@@ -45,12 +47,18 @@ const initialState: SpoolBuddyState = {
 };
 
 function reducer(state: SpoolBuddyState, action: Action): SpoolBuddyState {
+  if (action.deviceId && state.deviceId && action.deviceId !== state.deviceId) {
+    if (action.type === 'TAG_REMOVED' || action.type === 'DEVICE_OFFLINE') return state;
+    // Never combine a scan, ADC sample or online state from two devices.
+    state = { ...initialState };
+  }
   switch (action.type) {
     case 'WEIGHT_UPDATE':
       return {
         ...state,
         weight: action.weight,
         weightStable: action.stable,
+        weightDeviceId: action.deviceId || null,
         rawAdc: action.rawAdc,
         deviceId: action.deviceId,
         deviceOnline: true,
@@ -90,6 +98,7 @@ function reducer(state: SpoolBuddyState, action: Action): SpoolBuddyState {
         deviceOnline: false,
         weight: null,
         weightStable: false,
+        weightDeviceId: null,
         rawAdc: null,
       };
     default:
@@ -115,7 +124,8 @@ export function observeKioskState() {
   }));
   const current = $derived({
     ...kiosk.sbState,
-    deviceOnline: kiosk.sbState.deviceOnline || !!devices.current.data?.[0]?.online,
+    deviceOnline: kiosk.sbState.deviceOnline || !!devices.current.data?.find((device, _, list) =>
+      kiosk.sbState.deviceId ? device.device_id === kiosk.sbState.deviceId : list.length === 1)?.online,
   });
   return {
     get current() {

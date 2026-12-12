@@ -71,10 +71,21 @@ pub(super) async fn execute(
         errors.push("No matching firmware update available");
     }
     let path = if op == "firmware/upload" {
-        if text(&p["file_path"]) != format!("firmware/{}", ftp::filename(filename)?) {
+        let relative = text(&p["file_path"]);
+        let identity = relative
+            .strip_prefix("firmware/")
+            .and_then(|tail| tail.split_once('/'));
+        let name = ftp::filename(filename)?;
+        if !identity.is_some_and(|(digest, base)| {
+            base == name
+                && digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
             return Err(ApiError::bad("Firmware file mismatch"));
         }
-        Some(app.file(text(&p["file_path"]))?)
+        Some(app.file(relative)?)
     } else {
         None
     };

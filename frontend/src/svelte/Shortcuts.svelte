@@ -13,29 +13,29 @@
 
   const groups = $derived([
     {
-      title: 'Navigation',
+      title: $t('keyboardShortcuts.navigation'), navigation: true,
       rows: items
         .slice(0, 9)
-        .map((item, index) => [String(index + 1), (item.external ? 'Open ' : 'Go to ') + item.label]),
+        .map((item, index) => [String(index + 1), $t(item.external ? 'keyboardShortcuts.open' : 'keyboardShortcuts.goTo', { name: item.label })]),
     },
     {
-      title: 'Archives',
+      title: $t('keyboardShortcuts.archivesSection'),
       rows: [
-        ['/', 'Focus search'],
-        ['U', 'Open upload modal'],
-        ['Esc', 'Clear selection / blur input'],
-        ['Right-click', 'Context menu on cards'],
+        ['/', $t('keyboardShortcuts.shortcuts.focusSearch')],
+        ['U', $t('keyboardShortcuts.shortcuts.openUploadModal')],
+        ['Esc', $t('keyboardShortcuts.shortcuts.clearSelection')],
+        [$t('keyboardShortcuts.rightClick'), $t('keyboardShortcuts.shortcuts.contextMenu')],
       ],
     },
     {
-      title: 'K-Profiles',
+      title: $t('keyboardShortcuts.kProfilesSection'),
       rows: [
-        ['R', 'Refresh profiles'],
-        ['N', 'New profile'],
-        ['Esc', 'Exit selection mode'],
+        ['R', $t('keyboardShortcuts.shortcuts.refreshProfiles')],
+        ['N', $t('keyboardShortcuts.shortcuts.newProfile')],
+        ['Esc', $t('keyboardShortcuts.shortcuts.exitSelectionMode')],
       ],
     },
-    { title: 'General', rows: [['?', 'Show this help']] },
+    { title: $t('keyboardShortcuts.generalSection'), rows: [['?', $t('keyboardShortcuts.shortcuts.showHelp')]] },
   ]);
 </script>
 
@@ -45,11 +45,11 @@
   </kbd>
 {/snippet}
 
-<Modal label="Keyboard Shortcuts" {close}>
+<Modal label={$t('keyboardShortcuts.title')} {close}>
   <div class="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
     <div class="flex items-center gap-2">
       <Keyboard class="w-5 h-5 text-bambu-green" />
-      <h2 class="text-xl font-semibold text-white">Keyboard Shortcuts</h2>
+      <h2 class="text-xl font-semibold text-white">{$t('keyboardShortcuts.title')}</h2>
     </div>
     <button
       aria-label={$t('common.close')}
@@ -68,7 +68,7 @@
             <div class="flex items-center justify-between">
               <span class="text-white text-sm flex items-center gap-1.5">
                 {description}
-                {#if group.title === 'Navigation' && items[index].external}<ExternalLink
+                {#if group.navigation && items[index].external}<ExternalLink
                     class="w-3 h-3 text-bambu-gray"
                   />{/if}
               </span>
@@ -80,6 +80,6 @@
     {/each}
   </div>
   <div class="p-4 border-t border-bambu-dark-tertiary">
-    <p class="text-xs text-bambu-gray text-center">Press {@render keycap('Esc')} or click outside to close</p>
+    <p class="text-xs text-bambu-gray text-center">{$t('keyboardShortcuts.footer')}</p>
   </div>
 </Modal>

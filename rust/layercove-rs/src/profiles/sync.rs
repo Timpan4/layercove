@@ -242,10 +242,13 @@ pub(super) async fn ingest(tx: &mut Tx, a: &Actor, snap: Snapshot<'_>) -> ApiRes
     };
     let aid = id(&acc)?;
     let mut existing = HashMap::new();
-    let mut by_remote = HashMap::new();
+    let mut by_remote: HashMap<String, HashMap<String, i64>> = HashMap::new();
     for p in tx.find(PROFILE, json!({"account_id":aid})).await? {
         let key = string(&p["remote_profile_id"]).to_owned();
-        by_remote.insert(key.clone(), id(&p)?);
+        by_remote
+            .entry(key.clone())
+            .or_default()
+            .insert(string(&p["profile_type"]).to_owned(), id(&p)?);
         existing.insert((string(&p["profile_type"]).to_owned(), key), p);
     }
     let mut changed = !partial && acc["sync_cursor"] != json!(cursor);
@@ -296,7 +299,10 @@ pub(super) async fn ingest(tx: &mut Tx, a: &Actor, snap: Snapshot<'_>) -> ApiRes
                 )
                 .await?;
             let pid = id(&p)?;
-            by_remote.insert(item.key.clone(), pid);
+            by_remote
+                .entry(item.key.clone())
+                .or_default()
+                .insert(item.kind.clone(), pid);
             pid
         };
         let mut input = json!({"content":item.content,"metadata":item.meta});
@@ -385,7 +391,20 @@ pub(super) async fn ingest(tx: &mut Tx, a: &Actor, snap: Snapshot<'_>) -> ApiRes
         let mut refs = BTreeSet::new();
         dependencies(&item.content, &mut refs);
         dependencies(&item.meta, &mut refs);
-        let ids: BTreeSet<_> = refs.iter().filter_map(|s| by_remote.get(s)).collect();
+        let ids: BTreeSet<_> = refs
+            .iter()
+            .filter_map(|key| {
+                let candidates = by_remote.get(key)?;
+                if item.meta["source_inherits"] == *key {
+                    candidates.get(&item.kind)
+                } else if candidates.len() == 1 {
+                    candidates.values().next()
+                } else {
+                    // Preserve the untyped reference but never guess a profile kind.
+                    None
+                }
+            })
+            .collect();
         let rev = tx
             .insert(
                 REV,

@@ -134,7 +134,7 @@
             {$t('printers.amsBackup.modalHelp')}
           </p>
         </div>
-        <Toggle checked={isOn} onChange={onToggle} disabled={!canToggle || isUnknown || pending} />
+        <Toggle ariaLabel={$t('printers.amsBackup.modalTitle')} checked={isOn} onChange={onToggle} disabled={!canToggle || isUnknown || pending} />
       </div>
 
       <div class="flex-1 overflow-y-auto px-5 py-6">

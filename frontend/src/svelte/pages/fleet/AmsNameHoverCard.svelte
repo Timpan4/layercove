@@ -26,7 +26,6 @@
   let editValue = $state.raw('');
   let isSaving = $state.raw(false);
   let saveError = $state.raw<string | null>(null);
-  let isInputFocused = $state.raw(false);
   const triggerRef: { current: HTMLDivElement | null } = { current: null };
   const cardRef: { current: HTMLDivElement | null } = { current: null };
   const timeoutRef: { current: ReturnType<typeof setTimeout> | null } = { current: null };
@@ -54,15 +53,15 @@
   };
   const handleMouseLeave = () => {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    if (!isInputFocused) {
-      timeoutRef.current = setTimeout(() => (isVisible = false), 200);
-    }
+    timeoutRef.current = setTimeout(() => {
+      if (!triggerRef.current?.contains(document.activeElement)) isVisible = false;
+    }, 200);
   };
   onMount(() => () => {
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
   });
   const handleSave = async () => {
-    if (!canEdit) return;
+    if (!canEdit || isSaving) return;
     isSaving = true;
     saveError = null;
     try {
@@ -81,7 +80,7 @@
     }
   };
   const handleClear = async () => {
-    if (!canEdit) return;
+    if (!canEdit || isSaving) return;
     isSaving = true;
     saveError = null;
     try {
@@ -105,7 +104,10 @@
   onmouseenter={handleMouseEnter}
   onmouseleave={handleMouseLeave}
 >
-  {@render children?.()}
+  <button type="button" aria-expanded={isVisible} onclick={() => (isVisible = true)}
+    onfocus={() => (isVisible = true)}>
+    {@render children?.()}
+  </button>
 
   {#if isVisible}<div
       role="group"
@@ -154,12 +156,6 @@
             value={editValue}
             oninput={(e) => canEdit && (editValue = e.currentTarget.value)}
             onkeydown={(e) => e.key === 'Enter' && handleSave()}
-            onfocus={() => (isInputFocused = true)}
-            onblur={() => {
-              isInputFocused = false;
-              if (timeoutRef.current) clearTimeout(timeoutRef.current);
-              timeoutRef.current = setTimeout(() => (isVisible = false), 200);
-            }}
             placeholder={canEdit
               ? $t('printers.amsPopup.friendlyNamePlaceholder')
               : amsLabels?.[ams.id] || '—'}

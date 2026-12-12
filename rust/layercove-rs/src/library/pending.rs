@@ -84,13 +84,25 @@ pub(super) async fn show(
     )))
 }
 
-fn pending_path(app: &App, row: &Value) -> ApiResult<PathBuf> {
-    let path = app.file(required(row, "file_path")?)?;
-    let root = app.data_dir.canonicalize()?.join("virtual_printer/uploads");
-    if !path.starts_with(&root) || !path.is_file() {
-        return Err(ApiError::not_found("Upload file not found on disk"));
-    }
-    Ok(path)
+// None means a confirmed missing upload. Invalid paths and I/O failures
+// must remain retryable and must never be treated as missing by bulk archive.
+async fn pending_path(app: &App, row: &Value) -> ApiResult<Option<PathBuf>> {
+    let app = app.clone();
+    let name = required(row, "file_path")?.to_owned();
+    blocking(move || {
+        let path = app.file(&name)?;
+        let root = app.data_dir.canonicalize()?.join("virtual_printer/uploads");
+        if !path.starts_with(&root) {
+            return Err(ApiError::bad("Invalid upload path"));
+        }
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() => Ok(Some(path)),
+            Ok(_) => Err(ApiError::bad("Invalid upload file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    })
+    .await
 }
 
 async fn process(
@@ -99,11 +111,8 @@ async fn process(
     row: Value,
     request: &Value,
     prefer: bool,
+    path: PathBuf,
 ) -> ApiResult<Value> {
-    if row["status"] != "pending" {
-        return Err(ApiError::bad("Upload already processed"));
-    }
-    let path = pending_path(app, &row)?;
     let name = required(&row, "filename")?;
     check_name(name)?;
     let parent = storage::directory(app, "archive/unassigned").await?;
@@ -115,13 +124,18 @@ async fn process(
     let dir = tempfile::Builder::new()
         .prefix(&format!("{}_", &prefix[..prefix.floor_char_boundary(210)]))
         .tempdir_in(&parent)?;
-    let file = storage::stage_copy(&path, dir.path()).await?;
+    let file = storage::stage_copy(fs::File::open(&path).await?, dir.path()).await?;
     let dest = dir.path().join(name);
     file.path
         .persist_noclobber(&dest)
         .map_err(|e| ApiError::from(e.error))?;
-    let (meta, thumb) = media::inspect(dest.clone(), &classify(name), false).await?;
-    let base = app.data_dir.canonicalize()?;
+    let (meta, thumb) = media::inspect(
+        fs::File::open(&dest).await?.into_std().await,
+        &classify(name),
+        false,
+    )
+    .await?;
+    let base = fs::canonicalize(&app.data_dir).await?;
     let relative = |p: &DiskPath| {
         p.strip_prefix(&base)
             .map(|p| json!(p))
@@ -179,8 +193,8 @@ async fn process(
     let saved = tx.insert("print_archives", archive).await?;
     changes["archived_id"] = saved["id"].clone();
     tx.update(PENDING, uid, changes).await?;
-    tx.commit().await?;
     let _ = dir.keep();
+    tx.commit().await?;
     if fs::remove_file(path).await.is_err() {
         tracing::warn!(uid, "Archived temporary upload could not be removed");
     }
@@ -195,9 +209,23 @@ pub(super) async fn archive(
 ) -> Reply {
     actor.require("queue:create")?;
     let row = app.db.get(PENDING, uid).await?;
+    if row["status"] != "pending" {
+        return Err(ApiError::bad("Upload already processed"));
+    }
+    let path = pending_path(&app, &row)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Upload file not found on disk"))?;
     let input = request.map(|Json(v)| v).unwrap_or_default();
     Ok(Json(
-        process(&app, &actor, row, &input, prefer_filename(&app).await?).await?,
+        process(
+            &app,
+            &actor,
+            row,
+            &input,
+            prefer_filename(&app).await?,
+            path,
+        )
+        .await?,
     ))
 }
 pub(super) async fn archive_all(
@@ -208,22 +236,28 @@ pub(super) async fn archive_all(
     let prefer = prefer_filename(&app).await?;
     let (mut archived, mut failed) = (0, 0);
     for row in rows(&app).await? {
-        if pending_path(&app, &row).is_err() {
-            app.db
-                .update_where(
-                    PENDING,
-                    json!({"id":row["id"],"status":"pending"}),
-                    json!({"status":"discarded"}),
-                )
-                .await?;
-            failed += 1;
-        } else if process(&app, &actor, row, &Value::Null, prefer)
-            .await
-            .is_ok()
-        {
-            archived += 1;
-        } else {
-            failed += 1
+        match pending_path(&app, &row).await {
+            Ok(None) => {
+                app.db
+                    .update_where(
+                        PENDING,
+                        json!({"id":row["id"],"status":"pending","file_path":row["file_path"]}),
+                        json!({"status":"discarded"}),
+                    )
+                    .await?;
+                failed += 1;
+            }
+            Ok(Some(path)) => {
+                if process(&app, &actor, row, &Value::Null, prefer, path)
+                    .await
+                    .is_ok()
+                {
+                    archived += 1
+                } else {
+                    failed += 1
+                }
+            }
+            Err(_) => failed += 1,
         }
     }
     Ok(Json(json!({"archived":archived,"failed":failed})))
@@ -242,7 +276,7 @@ async fn discard_row(app: &App, row: &Value) -> ApiResult<bool> {
     {
         return Ok(false);
     }
-    if let Ok(path) = pending_path(app, row)
+    if let Ok(Some(path)) = pending_path(app, row).await
         && fs::remove_file(path).await.is_err()
     {
         tracing::warn!(uid, "Discarded temporary upload could not be removed");

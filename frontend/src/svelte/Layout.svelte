@@ -27,7 +27,9 @@
     getHiddenSidebarSystemItemIds,
     SIDEBAR_LAYOUT_CHANGED_EVENT,
   } from '../utils/sidebarLayout';
-  import { defaultNavItems } from './pages/settings/navigation';
+  import { preferences, tabStorage } from '../utils/browserStorage';
+  import { containFocus } from './focus';
+  import { defaultNavItems, notificationsAvailable } from './pages/settings/navigation';
   import { getIconByName } from './pages/settings/icons';
   import { createQueries, createQuery } from './pages/fleet/queries.svelte';
   import { applyDefaults, defaultOrder, navPermissions } from './sidebar';
@@ -36,7 +38,7 @@
   import { showToast } from './toast.svelte';
   import { checkSponsorPrompt } from './sponsor';
   import { t } from './i18n';
-  import { navigate, url } from './router';
+  import { navigate, routePath, validExternalLink, url } from './router';
   import Shortcuts from './Shortcuts.svelte';
   import ChangePassword from './ChangePassword.svelte';
   import BugReport from './BugReport.svelte';
@@ -48,9 +50,9 @@
   const phone = new MediaQuery('(max-width: 1143px)');
   const button =
     'p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white';
-  let path = $derived($url.pathname);
+  let path = $derived(routePath($url.pathname));
   let workbench = $derived(path === '/slicer/workbench');
-  let preference = $state(localStorage.getItem('sidebarExpanded') !== 'false');
+  let preference = $state(preferences.getItem('sidebarExpanded') !== 'false');
   let workbenchExpanded = $state(false);
   let expanded = $derived(phone.current || (workbench ? workbenchExpanded : preference));
   let drawer = $state(false);
@@ -61,7 +63,7 @@
   let plate = $state<string | null>(null);
   let order = $state(getSidebarOrder(defaultOrder));
   let hidden = $state(getHiddenSidebarSystemItemIds());
-  let dismissed = $state(sessionStorage.getItem('dismissedUpdateVersion'));
+  let dismissed = $state(tabStorage.getItem('dismissedUpdateVersion'));
   let ThemeIcon = $derived({ dark: Sun, light: Monitor, system: Moon }[theme.mode]);
   let themeTitle = $derived(
     $t({ dark: 'nav.switchToLight', light: 'nav.switchToSystem', system: 'nav.switchToDark' }[theme.mode]),
@@ -137,7 +139,7 @@
   function dismissUpdateBanner() {
     if (!updateCheck?.latest_version) return;
     dismissed = updateCheck.latest_version;
-    sessionStorage.setItem('dismissedUpdateVersion', dismissed);
+    tabStorage.setItem('dismissedUpdateVersion', dismissed);
   }
 
   const queue = createQuery(() => ({
@@ -182,13 +184,10 @@
       .filter((item) => {
         if (hidden.includes(item.id)) return false;
         const permissions = navPermissions.get(item.id);
-        if (permissions && !hasAnyPermission(...permissions)) return false;
-        return (
-          item.id !== 'notifications' ||
-          (auth.authEnabled &&
-            advanced.current.data?.advanced_auth_enabled &&
-            theme.settings?.user_notifications_enabled !== false)
-        );
+        const permitted = !permissions || hasAnyPermission(...permissions);
+        if (item.id !== 'notifications') return permitted;
+        return notificationsAvailable(auth.authEnabled, advanced.current.data?.advanced_auth_enabled,
+          theme.settings?.user_notifications_enabled, permitted);
       })
       .map((item) => ({
         id: item.id,
@@ -199,7 +198,7 @@
         newTab: false,
         image: null,
       }));
-    const external = (links.current.data ?? []).map((link) => ({
+    const external = (links.current.data ?? []).filter((link) => validExternalLink(link.url)).map((link) => ({
       id: 'ext-' + link.id,
       label: link.name,
       icon: getIconByName(link.icon),
@@ -216,8 +215,8 @@
   });
 
   function closeDrawer() {
-    if (sidebar?.contains(document.activeElement)) opener?.focus();
     drawer = false;
+    queueMicrotask(() => opener?.focus());
   }
 
   $effect(() => {
@@ -229,17 +228,21 @@
     } else drawer = false;
   });
 
+  $effect(() => {
+    if (phone.current && drawer && sidebar) return containFocus(sidebar, closeDrawer, opener);
+  });
+
   function toggleExpanded() {
     if (workbench) workbenchExpanded = !workbenchExpanded;
     else {
       preference = !preference;
-      localStorage.setItem('sidebarExpanded', String(preference));
+      preferences.setItem('sidebarExpanded', String(preference));
     }
   }
 
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented || document.querySelector('[aria-modal="true"],dialog[open]')) return;
-    if (event.key === 'Escape' && drawer) closeDrawer();
+    if (drawer && event.key === 'Escape') return;
     const target = event.target;
     if (
       target instanceof HTMLElement &&
@@ -320,7 +323,7 @@
 
 <div class="flex min-h-screen">
   {#if phone.current}
-    <header
+    <header inert={drawer}
       class="fixed top-0 left-0 right-0 z-40 h-14 bg-bambu-dark-secondary border-b border-bambu-dark-tertiary flex items-center px-4"
     >
       <button
@@ -526,7 +529,7 @@
     </div>
   </aside>
 
-  <main
+  <main inert={phone.current && drawer}
     class={[
       'flex-1 bg-bambu-dark overflow-auto transition-all duration-300',
       phone.current ? 'mt-14' : expanded ? 'ml-64' : 'ml-16',

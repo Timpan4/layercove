@@ -136,7 +136,12 @@ test('the installed worker precaches all marks used by the production bundle', a
   }
   globalThis.caches = {
     async open() {
-      return { async addAll(paths) { for (const path of paths) cached.add(path) } }
+      return { async addAll(paths) {
+        for (const path of paths) {
+          assert.ok(statSync(new URL(path === '/' ? 'index.html' : path.slice(1), built)).isFile(), path)
+          cached.add(path)
+        }
+      } }
     },
   }
   try {
@@ -148,5 +153,57 @@ test('the installed worker precaches all marks used by the production bundle', a
   } finally {
     delete globalThis.self
     delete globalThis.caches
+  }
+})
+
+test('the preview server serves the documentation entry at the same URLs as Rust', async () => {
+  const { preview } = await import('vite')
+  const server = await preview({ preview: { host: '127.0.0.1', port: 0, open: false } })
+  try {
+    const base = server.resolvedUrls.local[0]
+    const viewer = await fetch(new URL('/gcode-viewer/%00', base))
+    assert.equal(viewer.status, 200)
+    assert.match(await viewer.text(), /prettygcode\.css/)
+    for (const path of ['/docs', '/docs/?page=1']) {
+      const response = await fetch(new URL(path, base))
+      assert.equal(response.status, 200)
+      const html = await response.text()
+      assert.ok(html.includes('id="swagger-ui"'), path)
+    }
+  } finally {
+    await server.close()
+  }
+})
+
+test('dev proxy forwards only the local browser origin to the configured virtual host', async () => {
+  const {createServer} = await import('vite')
+  const { createServer: httpServer } = await import('node:http')
+  const received = []
+  const upstream = httpServer((req, res) => {
+    received.push([req.headers.host, req.headers.origin])
+    res.statusCode = req.headers.origin === 'http://' + req.headers.host ? 204 : 403
+    res.end()
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.2', resolve))
+  const remote = '127.0.0.2:' + upstream.address().port
+  const previous = process.env.BACKEND_URL
+  let dev
+  try {
+    process.env.BACKEND_URL = 'http://' + remote
+    dev = await createServer({ server: { host: '127.0.0.1', port: 0, open: false, hmr: false },
+      optimizeDeps: { noDiscovery: true, include: [] } })
+    await dev.listen()
+    const base = new URL(dev.resolvedUrls.local[0])
+    const send = origin => fetch(new URL('/api/v1/auth/status',base),{method:'POST',headers:{origin}})
+    assert.equal((await send(base.origin)).status,204)
+    assert.deepEqual(received,[[remote, 'http://' + remote]])
+    assert.equal((await send('https://unrelated.invalid')).status,403)
+    assert.equal(received.length,1)
+  } finally {
+    if (previous === undefined) delete process.env.BACKEND_URL
+    else process.env.BACKEND_URL = previous
+    await dev?.close()
+    upstream.closeAllConnections()
+    await new Promise(resolve => upstream.close(resolve))
   }
 })

@@ -48,14 +48,14 @@
         <option value={-1}>{t('inventory.all')}</option>
       </select>
       {#if !isShowAll}
-        <button
+        <button aria-label={t('common.firstPage')}
           onclick={() => onPageChange(0)}
           disabled={pageIndex === 0}
           class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
         >
           <ChevronsLeft class="w-4 h-4" />
         </button>
-        <button
+        <button aria-label={t('common.previous')}
           onclick={() => onPageChange(Math.max(0, pageIndex - 1))}
           disabled={pageIndex === 0}
           class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -68,14 +68,14 @@
           {t('inventory.of')}
           {totalPages}
         </span>
-        <button
+        <button aria-label={t('common.next')}
           onclick={() => onPageChange(Math.min(totalPages - 1, pageIndex + 1))}
           disabled={pageIndex >= totalPages - 1}
           class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
         >
           <ChevronRight class="w-4 h-4" />
         </button>
-        <button
+        <button aria-label={t('common.lastPage')}
           onclick={() => onPageChange(totalPages - 1)}
           disabled={pageIndex >= totalPages - 1}
           class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"

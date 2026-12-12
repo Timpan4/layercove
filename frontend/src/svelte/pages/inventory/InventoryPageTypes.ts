@@ -47,8 +47,6 @@ export const DEFAULT_COLUMNS: ColumnConfig[] = [
   { id: 'gross', label: 'Gross', visible: false },
   { id: 'added_full', label: 'Full', visible: false },
   { id: 'used', label: 'Used', visible: false },
-  { id: 'printed_total', label: 'Printed Total', visible: false },
-  { id: 'printed_since_weight', label: 'Printed Since Weight', visible: false },
   { id: 'note', label: 'Note', visible: false },
   { id: 'pa_k', label: 'PA(K)', visible: true },
   { id: 'tag_id', label: 'Tag ID', visible: false },
@@ -65,14 +63,19 @@ export function loadColumnConfig(): ColumnConfig[] {
   try {
     const stored = localStorage.getItem(COLUMN_CONFIG_KEY);
     if (stored) {
-      const parsed = JSON.parse(stored) as ColumnConfig[];
-      const defaultIds = new Set(DEFAULT_COLUMNS.map((c) => c.id));
-      const storedIds = new Set(parsed.map((c) => c.id));
-      // Keep stored columns that still exist in defaults
-      const validStored = parsed.filter((c) => defaultIds.has(c.id));
-      // Add any new default columns not in stored config
-      const newColumns = DEFAULT_COLUMNS.filter((c) => !storedIds.has(c.id));
-      return [...validStored, ...newColumns];
+      const parsed: unknown = JSON.parse(stored);
+      const remaining = new Map(DEFAULT_COLUMNS.map((column) => [column.id, column]));
+      const columns: ColumnConfig[] = [];
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry?.id !== 'string' || typeof entry.visible !== 'boolean') continue;
+          const column = remaining.get(entry.id);
+          if (!column) continue;
+          columns.push({ ...column, visible: entry.visible });
+          remaining.delete(entry.id);
+        }
+      }
+      return [...columns, ...Array.from(remaining.values(), (column) => ({ ...column }))];
     }
   } catch {
     // Ignore errors
@@ -156,8 +159,6 @@ export const columnHeaders: Record<string, (t: TFn) => string> = {
   gross: () => 'Gross',
   added_full: () => 'Full',
   used: (t) => t('inventory.weightUsed'),
-  printed_total: () => 'Printed Total',
-  printed_since_weight: () => 'Printed Since Weight',
   note: (t) => t('inventory.note'),
   pa_k: () => 'PA(K)',
   tag_id: () => 'Tag ID',
@@ -216,7 +217,13 @@ const SORT_STATE_KEY = 'bambuddy-inventory-sort';
 export function loadSortState(): SortState {
   try {
     const stored = localStorage.getItem(SORT_STATE_KEY);
-    if (stored) return JSON.parse(stored);
+    if (stored) {
+      const sort = JSON.parse(stored);
+      if (typeof sort?.column === 'string' && Object.hasOwn(columnSortValues, sort.column) &&
+          (sort.direction === 'asc' || sort.direction === 'desc')) {
+        return { column: sort.column, direction: sort.direction };
+      }
+    }
   } catch {
     /* ignore */
   }

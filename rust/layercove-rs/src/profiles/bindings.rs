@@ -111,6 +111,9 @@ impl Catalog {
             }
             snapshots.insert(positive(&row["printer_id"])?, row["status"].take());
         }
+        let ids: Vec<_> = active.values().copied().collect();
+        let mut revisions = tx.select(REV, &json!({}))?;
+        revisions.in_ids("id", &ids)?;
         Ok(Self {
             active,
             mapped,
@@ -119,8 +122,23 @@ impl Catalog {
             bindings: by_id(tx.list(BIND).await?)?,
             profiles: by_id(tx.list(PROFILE).await?)?,
             accounts: by_id(tx.list(ACCOUNT).await?)?,
-            revisions: by_id(tx.list(REV).await?)?,
+            revisions: by_id(revisions.rows(tx).await?)?,
         })
+    }
+
+    pub async fn include_history(&mut self, tx: &mut Tx, ids: &Value) -> ApiResult<()> {
+        let missing: BTreeSet<_> = [&ids["printer"], &ids["process"]]
+            .into_iter()
+            .chain(list(&ids["filaments"]))
+            .filter_map(Value::as_i64)
+            .filter(|id| !self.revisions.contains_key(id))
+            .collect();
+        if !missing.is_empty() {
+            let mut query = tx.select(REV, &json!({}))?;
+            query.in_ids("id", &missing.into_iter().collect::<Vec<_>>())?;
+            self.revisions.extend(by_id(query.rows(tx).await?)?);
+        }
+        Ok(())
     }
     pub fn printer(&self, a: &Actor, key: i64) -> ApiResult<&Value> {
         a.printer(key)?;
@@ -409,7 +427,7 @@ async fn for_printer(
 }
 async fn listing(app: &App, a: &Actor, printer: Option<i64>, check: bool) -> Reply {
     a.require("printers:read")?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.read().await?;
     let c = Catalog::load(&mut tx).await?;
     tx.commit().await?;
     if let Some(pid) = printer {
@@ -434,6 +452,33 @@ fn diameter(v: &Value) -> ApiResult<f64> {
     number(v)
         .filter(|d| *d > 0.0 && *d < 100.0 && (*d * 100.0 - (*d * 100.0).round()).abs() < 1e-8)
         .ok_or_else(|| ApiError::invalid("Invalid nozzle diameter"))
+}
+fn validate_binding(c: &Catalog, a: &Actor, key: Option<i64>, b: &Value) -> ApiResult<()> {
+    c.printer(a, positive(&b["printer_id"])?)?;
+    c.available(positive(&b["profile_id"])?, "printer", None)?;
+    for k in ["process", "filament"] {
+        let v = &b[format!("default_{k}_profile_id")];
+        if !v.is_null() {
+            c.validate_default(b, positive(v)?, k, None)?
+        }
+    }
+    let view = c.describe(b);
+    if b["enforcement_state"] == "enforced" && view["readiness"]["state"] != "ready" {
+        return Err(ApiError::structured(
+            422,
+            json!({"code":"printer_not_ready","reason_codes":view["readiness"]["reason_codes"]}),
+        ));
+    }
+    if c.bindings.iter().any(|(i, x)| {
+        Some(*i) != key
+            && ["printer_id", "profile_id", "tool_index"]
+                .iter()
+                .all(|k| b[*k] == x[*k])
+            && number(&b["expected_nozzle_diameter"]) == number(&x["expected_nozzle_diameter"])
+    }) {
+        return Err(ApiError::conflict("Exact binding already exists"));
+    }
+    Ok(())
 }
 async fn save_binding(app: &App, a: &Actor, key: Option<i64>, body: &Value) -> Reply {
     a.require("printers:update")?;
@@ -472,30 +517,7 @@ async fn save_binding(app: &App, a: &Actor, key: Option<i64>, body: &Value) -> R
     {
         return Err(ApiError::invalid("Invalid binding state or tool"));
     }
-    c.printer(a, positive(&b["printer_id"])?)?;
-    c.available(positive(&b["profile_id"])?, "printer", None)?;
-    for k in ["process", "filament"] {
-        let v = &b[format!("default_{k}_profile_id")];
-        if !v.is_null() {
-            c.validate_default(&b, positive(v)?, k, None)?
-        }
-    }
-    let view = c.describe(&b);
-    if b["enforcement_state"] == "enforced" && view["readiness"]["state"] != "ready" {
-        return Err(ApiError::structured(
-            422,
-            json!({"code":"printer_not_ready","reason_codes":view["readiness"]["reason_codes"]}),
-        ));
-    }
-    if c.bindings.iter().any(|(i, x)| {
-        Some(*i) != key
-            && ["printer_id", "profile_id", "tool_index"]
-                .iter()
-                .all(|k| b[*k] == x[*k])
-            && number(&b["expected_nozzle_diameter"]) == number(&x["expected_nozzle_diameter"])
-    }) {
-        return Err(ApiError::conflict("Exact binding already exists"));
-    }
+    validate_binding(&c, a, key, &b)?;
     let mut changes = fields(&b, &allowed);
     merge(
         &mut changes,
@@ -547,7 +569,7 @@ async fn suggest(
     Path(pid): Path<i64>,
 ) -> Reply {
     a.require("printers:read")?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.read().await?;
     let c = Catalog::load(&mut tx).await?;
     tx.commit().await?;
     let printer = c.printer(&a, pid)?;
@@ -587,7 +609,7 @@ async fn classify(
     Query(q): Query<Target>,
 ) -> Reply {
     a.require("printers:read")?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.read().await?;
     let c = Catalog::load(&mut tx).await?;
     tx.commit().await?;
     c.printer(&a, pid)?;
@@ -967,9 +989,9 @@ async fn retire(
                     changes[k] = json!(new)
                 }
             }
-            if b["profile_id"] != pid {
-                c.validate_default(b, new, kind, None)?
-            }
+            let mut proposed = b.clone();
+            merge(&mut proposed, changes.clone());
+            validate_binding(&c, &a, Some(bid), &proposed)?;
             tx.update(BIND, bid, changes).await?;
             tx.update_where(
                 RULE,

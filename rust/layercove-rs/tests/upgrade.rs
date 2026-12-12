@@ -1,6 +1,6 @@
 //! Verify first boot against a database created before the Rust service.
 use layercove_rs::{App, testing::Server};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
 #[tokio::test]
@@ -11,8 +11,7 @@ async fn upgrade_preserves_login_archive_download_and_held_print() {
         &SqliteConnectOptions::new()
             .filename(&file)
             .create_if_missing(true)
-            // Only the tables used by the fixture are in the snapshot.
-            .foreign_keys(false),
+            .foreign_keys(true),
     )
     .await
     .unwrap();
@@ -21,6 +20,8 @@ async fn upgrade_preserves_login_archive_download_and_held_print() {
         .await
         .unwrap();
     sqlx::raw_sql(r#"
+        INSERT INTO virtual_printers(name,enabled,mode,serial_suffix,position)
+        VALUES ('Legacy VP',1,'review','123456789',1);
         INSERT INTO settings (key,value) VALUES ('setup_completed','true'),('auth_enabled','true'),('currency','SEK');
         INSERT INTO users (id,username,password_hash,role,auth_source,is_active)
             VALUES (15,'Existing','$pbkdf2-sha256$29000$AAECAwQFBgcICQoLDA0ODw$nnKbJOu32P7HYhb6/Oki6TNB8bELDENM1v6sPDrIGu8','admin','local',1);
@@ -54,6 +55,25 @@ async fn upgrade_preserves_login_archive_download_and_held_print() {
 
     let url = format!("sqlite://{}", file.display());
     let first = Server::with_app(App::open(dir.path(), &url).await.unwrap()).await;
+    assert_columns(&first.app).await;
+    if let layercove_rs::Db::Sqlite(pool) = &first.app.db {
+        let hits: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM archive_fts WHERE archive_fts MATCH 'vious'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            hits, 1,
+            "legacy search index must support the same substrings as archive search"
+        );
+    }
+    let virtuals=first.app.db.find("virtual_printers",json!({"auto_dispatch":true,"tailscale_disabled":true,"queue_force_color_match":false,"gcode_injection":false})).await.unwrap();
+    assert_eq!(
+        virtuals.len(),
+        1,
+        "legacy boolean defaults must be filterable"
+    );
+    check_sizes(&first.app).await;
     let login = first
         .client
         .post(first.url("/api/v1/auth/login"))
@@ -102,4 +122,91 @@ async fn upgrade_preserves_login_archive_download_and_held_print() {
             .unwrap()
             .is_empty()
     );
+}
+
+async fn assert_columns(app: &App) {
+    let schema: Vec<Value> =
+        serde_json::from_str(include_str!("../migrations/schema.json")).unwrap();
+    let mut actual = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let columns:Vec<(String,String)>=match &app.db {
+        layercove_rs::Db::Sqlite(pool)=>sqlx::query_as(
+            "SELECT m.name, c.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type='table'"
+        ).fetch_all(pool).await.unwrap(),
+        layercove_rs::Db::Postgres(pool)=>sqlx::query_as(
+            "SELECT table_name::text,column_name::text FROM information_schema.columns WHERE table_schema=current_schema()"
+        ).fetch_all(pool).await.unwrap()
+    };
+    for (table, column) in columns {
+        actual.entry(table).or_default().push(column);
+    }
+    for table in schema {
+        let name = table["name"].as_str().unwrap();
+        for column in table["columns"].as_object().unwrap().keys() {
+            assert!(
+                actual.get(name).is_some_and(|cols| cols.contains(column)),
+                "missing {name}.{column}"
+            );
+        }
+    }
+}
+
+async fn check_sizes(app: &App) {
+    for table in ["print_archives", "library_files", "pending_uploads"] {
+        for size in [i64::from(i32::MAX), 1_i64 << 31, 1_i64 << 32] {
+            let name = format!("sample-{size}.3mf");
+            let mut fields = json!({"filename":name,"file_path":name,"file_size":size});
+            if table == "library_files" {
+                fields["file_type"] = json!("3mf");
+            }
+            let row = app.db.insert(table, fields).await.unwrap();
+            assert_eq!(row["file_size"], size);
+            let id = row["id"].as_i64().unwrap();
+            assert_eq!(app.db.get(table, id).await.unwrap()["file_size"], size);
+            app.db.delete(table, id).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn postgres_upgrades_a_complete_legacy_schema_and_preserves_large_files() {
+    use sqlx::{AssertSqlSafe, PgConnection};
+    let Ok(base) = std::env::var("LAYERCOVE_TEST_PG_SCHEMAS") else {
+        return;
+    };
+    let schema = format!("lc_legacy_{}", uuid::Uuid::new_v4().simple());
+    let mut db = PgConnection::connect(&base).await.unwrap();
+    sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&base).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &schema);
+    let mut old = PgConnection::connect(url.as_str()).await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/layercove-0.2.5-postgresql.sql"))
+        .execute(&mut old)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO settings (key,value) VALUES ('currency','SEK')")
+        .execute(&mut old)
+        .await
+        .unwrap();
+    old.close().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let app = App::open(dir.path(), url.as_str()).await.unwrap();
+        assert_eq!(
+            app.db.setting("currency").await.unwrap().as_deref(),
+            Some("SEK")
+        );
+        assert_columns(&app).await;
+        check_sizes(&app).await;
+        if let layercove_rs::Db::Postgres(pool) = &app.db {
+            pool.close().await;
+        }
+    }
+    sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&mut db)
+        .await
+        .unwrap();
 }

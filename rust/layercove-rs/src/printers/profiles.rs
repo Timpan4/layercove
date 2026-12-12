@@ -121,10 +121,7 @@ async fn labels(
         let Some(unit_id) = value_id(&unit["id"]) else {
             continue;
         };
-        let serial = unit["serial_number"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| unit["sn"].as_str());
+        let serial = unit_serial(unit);
         if let Some(label) = serial
             .and_then(|s| by_serial.get(s))
             .or_else(|| by_serial.get(format!("p{key}a{unit_id}").as_str()))
@@ -134,15 +131,33 @@ async fn labels(
     }
     Ok(Json(out))
 }
-fn serial_key(printer: i64, unit: i32, input: &Value) -> ApiResult<Value> {
+fn unit_serial(unit: &Value) -> Option<&str> {
+    ["serial_number", "sn"]
+        .into_iter()
+        .filter_map(|field| unit[field].as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+}
+async fn serial_key(app: &App, printer: i64, unit: i32, input: &Value) -> ApiResult<Value> {
     let serial = if input.get("ams_serial").is_some() {
         string(input, "ams_serial", 50)?.trim()
     } else {
         ""
     };
-    Ok(
-        json!({"ams_serial_number":if serial.is_empty(){format!("p{printer}a{unit}")}else{serial.to_owned()}}),
-    )
+    if serial.is_empty() {
+        return Ok(json!({"ams_serial_number":format!("p{printer}a{unit}")}));
+    }
+    let status = app.status(printer).await?;
+    let actual = array(&status["ams"])
+        .iter()
+        .find(|row| value_id(&row["id"]) == Some(i64::from(unit)))
+        .and_then(unit_serial);
+    if actual != Some(serial) {
+        return Err(ApiError::forbidden(
+            "AMS serial does not match this printer and unit",
+        ));
+    }
+    Ok(json!({"ams_serial_number":serial}))
 }
 async fn save_label(
     Extension(app): Extension<App>,
@@ -157,7 +172,11 @@ async fn save_label(
     }
     let data = json!({"ams_id":unit,"label":label});
     app.db
-        .upsert(LABELS, serial_key(key, unit, &input)?, data.clone())
+        .upsert(
+            LABELS,
+            serial_key(&app, key, unit, &input).await?,
+            data.clone(),
+        )
         .await?;
     Ok(Json(data))
 }
@@ -169,7 +188,7 @@ async fn delete_label(
 ) -> Reply {
     authorize(&actor, key, "printers:update")?;
     app.db
-        .delete_where(LABELS, serial_key(key, unit, &json!(q))?)
+        .delete_where(LABELS, serial_key(&app, key, unit, &json!(q)).await?)
         .await?;
     Ok(Json(json!({"success":true})))
 }
@@ -284,6 +303,13 @@ async fn get(
     )
     .await
 }
+fn profile_permission(input: &Value) -> &'static str {
+    if input.get("slot_id").is_none() && input.get("setting_id").is_none() {
+        "kprofiles:create"
+    } else {
+        "kprofiles:update"
+    }
+}
 async fn set(
     Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
@@ -294,7 +320,7 @@ async fn set(
         &app,
         &actor,
         key,
-        "kprofiles:update",
+        profile_permission(&input),
         "kprofiles/set",
         profile(&input, false)?,
     )
@@ -309,8 +335,12 @@ async fn batch(
     let items = input
         .as_array()
         .ok_or_else(|| ApiError::invalid("Expected a list of profiles"))?;
-    if items.is_empty() {
-        return Err(ApiError::bad("No profiles provided"));
+    let (first, rest) = items
+        .split_first()
+        .ok_or_else(|| ApiError::bad("No profiles provided"))?;
+    // Check the original identifiers before profile() fills in device defaults.
+    for item in rest {
+        actor.require(profile_permission(item))?;
     }
     let parsed = items
         .iter()
@@ -320,7 +350,7 @@ async fn batch(
         &app,
         &actor,
         key,
-        "kprofiles:update",
+        profile_permission(first),
         "kprofiles/batch",
         json!({"profiles":parsed}),
     )

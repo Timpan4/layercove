@@ -116,11 +116,17 @@ function Test-Docker {
     Ok 'Docker daemon is running'
 
     docker compose version *> $null
-    if ($LASTEXITCODE -eq 0) {
+    $hasCompose = $LASTEXITCODE -eq 0
+    if ($hasCompose) {
+        $composeHelp = (docker compose up --help 2>$null) -join "`n"
+        $hasCompose = $LASTEXITCODE -eq 0 -and $composeHelp -match '(?:^|\s)--wait(?:\s|$)' -and
+                      $composeHelp -match '(?:^|\s)--wait-timeout(?:\s|$)'
+    }
+    if ($hasCompose) {
         $script:DockerCompose = 'docker compose'
         Ok 'Found Docker Compose v2'
     } else {
-        Fail 'Install Docker Compose v2 with support for up --wait.'
+        Fail 'Install Docker Compose v2 with support for up --wait and --wait-timeout.'
         exit 1
     }
 }

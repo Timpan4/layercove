@@ -138,7 +138,11 @@
     saveMutation.mutate(smtpSettings);
   };
 
+  const canTest = $derived(!!existingSettings && !saveMutation.isPending &&
+    JSON.stringify(smtpSettings) === JSON.stringify({ ...existingSettings, smtp_password: '' }));
+
   const handleTest = () => {
+    if (!canTest) return;
     if (!testEmail) {
       showToast($t('settings.email.errors.enterTestEmail'), 'error');
       return;
@@ -420,13 +424,13 @@
                   class={inputClasses}
                 />
               </div>
-              <Button onclick={handleTest} disabled={testMutation.isPending} variant="secondary">
+              <Button onclick={handleTest} disabled={!canTest || testMutation.isPending} variant="secondary">
                 {#if testMutation.isPending}
                   <Loader2 class="w-4 h-4 animate-spin" />
                   {$t('settings.email.sending') || 'Sending...'}
                 {:else}
                   <Send class="w-4 h-4" />
-                  {$t('settings.email.sendTest') || 'Send Test Email'}
+                  {$t('settings.email.testSaved', 'Test saved SMTP settings')}
                 {/if}
               </Button>
             </div>

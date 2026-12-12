@@ -144,7 +144,7 @@ async fn mirror(tx: &mut Tx, pid: i64, primary: Option<&Value>) -> ApiResult<()>
     Ok(())
 }
 
-pub(super) fn sanitized(raw: &str) -> ApiResult<Url> {
+pub(super) fn validated(raw: &str) -> ApiResult<Url> {
     let fail = || ApiError::bad("Invalid camera URL");
     let mut url = Url::parse(raw).map_err(|_| fail())?;
     if !matches!(url.scheme(), "http" | "https" | "rtsp")
@@ -155,9 +155,14 @@ pub(super) fn sanitized(raw: &str) -> ApiResult<Url> {
     {
         return Err(fail());
     }
-    url.set_password(None).map_err(|_| fail())?;
-    url.set_username("").map_err(|_| fail())?;
     url.set_fragment(None);
+    Ok(url)
+}
+
+fn sanitized(raw: &str) -> ApiResult<Url> {
+    let mut url = validated(raw)?;
+    url.set_password(None).map_err(|_| no_frame())?;
+    url.set_username("").map_err(|_| no_frame())?;
     Ok(url)
 }
 
@@ -242,13 +247,21 @@ pub(super) async fn update(
     Ok(Json(response(&updated)))
 }
 
-fn equivalent(a: &Value, b: &Value) -> bool {
+fn equivalent(a: &Value, b: &Value, base: Option<&Url>) -> bool {
     let keys = |row: &Value| {
         ["stream_url", "snapshot_url"]
             .into_iter()
-            .filter_map(|k| Url::parse(row[k].as_str()?).ok())
+            .filter_map(|k| validated(row[k].as_str()?).ok())
             .map(|url| {
+                let host = url.host_str().unwrap_or_default();
+                let host = base
+                    .and_then(Url::host_str)
+                    .filter(|_| local_alias(host))
+                    .unwrap_or(host);
                 (
+                    url.scheme().to_owned(),
+                    host.to_ascii_lowercase(),
+                    url.port_or_known_default().unwrap_or(554),
                     url.path().trim_end_matches('/').to_owned(),
                     url.query().map(str::to_owned),
                 )
@@ -270,11 +283,15 @@ pub(super) async fn restore(
             "Only inactive Moonraker cameras can be restored",
         ));
     }
+    let base = tx
+        .one("moonraker_printer_configs", json!({"printer_id":ids.0}))
+        .await?
+        .and_then(|config| moonraker_base(&config));
     for existing in tx
         .find(TABLE, json!({"printer_id":ids.0,"source":"manual"}))
         .await?
     {
-        if equivalent(&row, &existing) {
+        if equivalent(&row, &existing, base.as_ref()) {
             return Ok(Json(response(&existing)));
         }
     }
@@ -342,18 +359,25 @@ async fn choose_primary(tx: &mut Tx, pid: i64) -> ApiResult<Vec<Value>> {
     Ok(rows)
 }
 
+fn moonraker_base(config: &Value) -> Option<Url> {
+    Url::parse(config["base_url"].as_str()?).ok()
+}
+
+fn local_alias(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
 fn resolve(base: &Url, raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
     if raw.is_empty() {
         return None;
     }
     let mut url = if let Ok(mut url) = Url::parse(raw) {
-        let host = url.host_str()?.trim_matches(['[', ']']);
-        if host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
-        {
+        if local_alias(url.host_str()?) {
             url.set_host(base.host_str()).ok()?;
         }
         url
@@ -396,8 +420,7 @@ async fn webcams(req: reqwest::RequestBuilder) -> ApiResult<Value> {
 }
 
 async fn discover(app: &App, config: &Value) -> ApiResult<Vec<Value>> {
-    let mut url =
-        Url::parse(config["base_url"].as_str().unwrap_or_default()).map_err(|_| invalid())?;
+    let mut url = moonraker_base(config).ok_or_else(invalid)?;
     if !matches!(url.scheme(), "http" | "https")
         || url.password().is_some()
         || !url.username().is_empty()
@@ -408,7 +431,7 @@ async fn discover(app: &App, config: &Value) -> ApiResult<Vec<Value>> {
     }
     let client = crate::klipper::http_client(&url, config["tls_verify"] != false).await?;
     let request = |method, url: &Url| -> ApiResult<reqwest::RequestBuilder> {
-        let mut req = client.request(method, url.clone());
+        let mut req = client.request(method, url.clone())?;
         for (k, h) in [
             ("api_key_ciphertext", "X-Api-Key"),
             ("authorization_ciphertext", "Authorization"),
@@ -553,11 +576,20 @@ pub async fn sync_moonraker_cameras(app: &App, pid: i64) -> ApiResult<Value> {
     let existing = tx.find(TABLE, filters).await?;
     let mut legacy = existing.is_empty() && printer["external_camera_url"].is_string();
     let old = json!({"stream_url":printer["external_camera_url"],"snapshot_url":printer["external_camera_snapshot_url"]});
+    let base = moonraker_base(&config);
+    // Discovery stores sanitized URLs. Keep a private legacy endpoint as a
+    // manual camera instead of replacing it with an unauthenticated one.
+    let private = ["stream_url", "snapshot_url"].iter().any(|&field| {
+        old[field]
+            .as_str()
+            .and_then(|raw| Url::parse(raw).ok())
+            .is_some_and(|url| !url.username().is_empty() || url.password().is_some())
+    });
     let mut seen = HashSet::new();
     for mut row in discovery {
         let uid = row["source_uid"].take();
         seen.insert(uid.as_str().ok_or_else(invalid)?.to_owned());
-        if legacy && equivalent(&old, &row) {
+        if legacy && !private && equivalent(&old, &row, base.as_ref()) {
             row["rotation"] = printer["camera_rotation"].clone();
             row["enabled"] = printer["external_camera_enabled"].clone();
             row["is_primary"] = json!(true);

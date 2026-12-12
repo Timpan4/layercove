@@ -1,5 +1,6 @@
 <script lang="ts">
   import { spoolbuddyApi, type SpoolBuddyDevice } from '../../../api/client';
+  import { createTare } from './tare.svelte';
   import { t as translations } from '../../i18n';
 
   let {
@@ -18,7 +19,18 @@
   let calStep = $state.raw<'idle' | 'tare' | 'weight'>('idle');
   let knownWeight = $state.raw('500');
   let tareRawAdc = $state.raw<number | null>(null);
-  let taring = $state.raw(false);
+  const validSample = $derived(weightStable && Number.isFinite(weight) && Number.isFinite(rawAdc));
+  let message = $state('');
+  const tare = createTare(() => device, (zero) => {
+    message = t('spoolbuddy.settings.tareComplete');
+    if (zero !== null) {
+      tareRawAdc = zero;
+      calStep = 'weight';
+    }
+  }, (timeout) => {
+    message = t(timeout ? 'spoolbuddy.settings.tareTimedOut' : 'spoolbuddy.settings.tareFailed');
+  });
+  const taring = $derived(tare.busy);
   const numpadPress = (key: string) => {
     if (key === 'backspace') {
       knownWeight = knownWeight.slice(0, -1) || '';
@@ -28,42 +40,27 @@
       knownWeight = knownWeight === '0' ? key : knownWeight + key;
     }
   };
-  const handleTare = async () => {
-    taring = true;
-    try {
-      await spoolbuddyApi.tare(device.device_id);
-    } catch (e) {
-      console.error('Failed to tare:', e);
-    } finally {
-      taring = false;
-    }
+  const handleTare = () => {
+    message = t('spoolbuddy.settings.tareSet');
+    void tare.start(calStep === 'tare' ? rawAdc : null);
   };
   const startCalibration = () => {
     calStep = 'tare';
   };
   const handleCalStep = async () => {
+    if (!validSample || calibrating || taring) return;
     if (calStep === 'tare') {
-      calibrating = true;
-      try {
-        // Capture raw ADC before taring — this is our zero reference
-        tareRawAdc = rawAdc;
-        await spoolbuddyApi.tare(device.device_id);
-        calStep = 'weight';
-      } catch (e) {
-        console.error('Failed to tare:', e);
-      } finally {
-        calibrating = false;
-      }
+      handleTare();
     } else if (calStep === 'weight') {
       const weightNum = parseFloat(knownWeight);
-      if (rawAdc === null || !weightNum || weightNum <= 0) return;
+      if (tareRawAdc === null || rawAdc === null || !weightNum || weightNum <= 0) return;
       calibrating = true;
       try {
         await spoolbuddyApi.setCalibrationFactor(
           device.device_id,
           weightNum,
           rawAdc,
-          tareRawAdc ?? undefined,
+          tareRawAdc,
         );
         calStep = 'idle';
       } catch (e) {
@@ -101,6 +98,7 @@
     </div>
   </div>
 
+  {#if message}<p role="status">{message}</p>{/if}
   {#if calStep === 'idle'}<div class="flex gap-2">
       <button
         onclick={handleTare}
@@ -110,6 +108,7 @@
         {taring ? '...' : t('spoolbuddy.weight.tare', 'Tare')}
       </button>
       <button
+        disabled={taring}
         onclick={startCalibration}
         class="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium bg-green-600 text-white hover:bg-green-700 transition-colors min-h-[44px]"
       >
@@ -149,6 +148,7 @@
         </div>{/if}
       <div class="flex gap-2">
         <button
+          disabled={taring || calibrating}
           onclick={() => (calStep = 'idle')}
           class="flex-1 px-4 py-2 rounded-lg text-sm bg-zinc-700 text-zinc-300 hover:bg-zinc-600 transition-colors min-h-[40px]"
         >
@@ -156,7 +156,7 @@
         </button>
         <button
           onclick={handleCalStep}
-          disabled={calibrating}
+          disabled={calibrating || taring || !validSample}
           class="flex-1 px-4 py-2 rounded-lg text-sm font-medium bg-green-600 text-white hover:bg-green-700 disabled:opacity-40 transition-colors min-h-[40px]"
         >
           {calibrating

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { X, Save, Loader2, Send, CheckCircle, XCircle } from '@lucide/svelte';
   import { api } from '../../../api/client';
   import {
@@ -123,23 +124,22 @@
   }));
   const { data: printers } = $derived(printersRequest.current);
 
-  // Close on Escape key
-  $effect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  const initialConfig = untrack(() => JSON.stringify(config));
+  const unchanged = $derived(!!provider && providerType === provider.provider_type && JSON.stringify(config) === initialConfig);
+  const maskedDraft = $derived(!unchanged && Object.values(config).some((value) => value === '********'));
 
-  // Test configuration mutation
   const testMutation = mutation({
-    mutationFn: () => api.testNotificationConfig({ provider_type: providerType, config }),
-    onSuccess: (result) => {
+    mutationFn: ({ type, fields, savedId }: { type: ProviderType; fields: typeof config; savedId?: number }) =>
+      savedId !== undefined
+        ? api.testNotificationProvider(savedId)
+        : api.testNotificationConfig({ provider_type: type, config: fields }),
+    onSuccess: (result, submitted) => {
+      if (submitted.type !== providerType || submitted.fields !== config) return;
       testResult = result;
       error = null;
     },
-    onError: (err: Error) => {
+    onError: (err: Error, submitted) => {
+      if (submitted.type !== providerType || submitted.fields !== config) return;
       testResult = { success: false, message: err.message };
     },
   });
@@ -430,16 +430,7 @@
   const configFields = $derived(getConfigFields(providerType));
 </script>
 
-<div
-  role="presentation"
-  class="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 overflow-y-auto"
-  onclick={onClose}
->
-  <div
-    role="presentation"
-    class="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-lg my-8 max-h-[90vh] overflow-y-auto"
-    onclick={(e) => e.stopPropagation()}
-  >
+<Modal label={providerTitle} close={onClose} class="max-w-lg">
     <!-- Header -->
     <div class="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
       <h2 class="text-lg font-semibold text-white">
@@ -549,16 +540,18 @@
         {/each}
       </div>
 
-      <!-- Test Button -->
+      {#if maskedDraft}
+          <p class="text-sm text-bambu-gray">{$t('notifications.reenterCredentials', 'Re-enter credentials to test the edited configuration.')}</p>
+        {/if}
       <div class="flex gap-2">
         <Button
           type="button"
           variant="secondary"
           onclick={() => {
             testResult = null;
-            testMutation.mutate();
+            testMutation.mutate({ type: providerType, fields: config, savedId: unchanged ? provider?.id : undefined });
           }}
-          disabled={testMutation.isPending ||
+          disabled={maskedDraft || testMutation.isPending ||
             (getRequiredFields(providerType).length > 0 && !config[getRequiredFields(providerType)[0]?.key])}
           class="flex-1"
         >
@@ -976,5 +969,4 @@
         </Button>
       </div>
     </form>
-  </div>
-</div>
+</Modal>

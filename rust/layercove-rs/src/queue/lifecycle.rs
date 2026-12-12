@@ -19,9 +19,157 @@ fn claimed(item: &Value) -> Value {
     json!({"id":item["id"],"printer_id":item["printer_id"],"status":"printing","provider_correlation_id":item["provider_correlation_id"]})
 }
 
+// Bind deferred cleanup to the exact library file that was authorized and copied.
+pub(super) fn cleanup_identity(src: &Value) -> Value {
+    use sha2::{Digest, Sha256};
+    let identity = fields(
+        src,
+        &[
+            "id",
+            "file_path",
+            "thumbnail_path",
+            "file_hash",
+            "file_size",
+            "created_by_id",
+        ],
+    );
+    json!(hex::encode(Sha256::digest(identity.to_string())))
+}
+
+async fn detach_transient(
+    app: &App,
+    tx: &mut Tx,
+    row: &Value,
+) -> ApiResult<Vec<std::path::PathBuf>> {
+    let mut cleanup = Vec::new();
+    if row["cleanup_library_after_dispatch"] != true {
+        return Ok(cleanup);
+    }
+    let (Some(key), Some(aid)) = (row["library_file_id"].as_i64(), row["archive_id"].as_i64())
+    else {
+        return Ok(cleanup);
+    };
+    let src = tx.get(LIBRARY, key).await?;
+    let archive = tx.get(ARCHIVES, aid).await?;
+    if src["is_external"] == true
+        || !src["deleted_at"].is_null()
+        || archive["extra_data"]["queue_cleanup_source"] != cleanup_identity(&src)
+    {
+        return Ok(cleanup);
+    }
+    tx.update(QUEUE, id(row)?, json!({"library_file_id":null}))
+        .await?;
+    if tx
+        .one(QUEUE, json!({"library_file_id":key}))
+        .await?
+        .is_none()
+    {
+        tx.delete(LIBRARY, key).await?;
+        for (field, folder) in [
+            ("file_path", "archive/library/files"),
+            ("thumbnail_path", "archive/library/thumbnails"),
+        ] {
+            let Some(name) = src[field].as_str() else {
+                continue;
+            };
+            let Ok(path) = app.file(name) else { continue };
+            if archive[field].is_null()
+                || path.parent() != Some(app.data_dir.join(folder).as_path())
+            {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(&app.data_dir) else {
+                continue;
+            };
+            if tx.one(LIBRARY, json!({field:path})).await?.is_none()
+                && tx.one(LIBRARY, json!({field:relative})).await?.is_none()
+            {
+                cleanup.push(path);
+            }
+        }
+    }
+
+    Ok(cleanup)
+}
+
+async fn unlink_transient(cleanup: Vec<std::path::PathBuf>) {
+    for path in cleanup {
+        if let Err(e) = tokio::fs::remove_file(path).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("Unable to remove transient library file");
+        }
+    }
+}
+
+async fn hold(app: &App, item: &Value, options: &Value, archive: &Value) -> ApiResult<()> {
+    let mut tx = app.db.begin().await?;
+    let Some(current) = tx.one(QUEUE, claimed(item)).await? else {
+        return Ok(());
+    };
+    if current["start_reconcile_after"].is_null() || !current["cancel_requested_at"].is_null() {
+        return Ok(());
+    }
+    let reason = "Filament, nozzle or drying conditions changed during preparation. Check the printer before starting.";
+    tx.update(QUEUE,id(item)?,json!({"status":"pending","manual_start":true,"waiting_reason":reason,
+        "error_message":reason,"archive_id":options["archive_id"],"started_at":null,"start_reconcile_after":null,
+        "provider_correlation_id":null,"target_model":null})).await?;
+    tx.update(
+        ARCHIVES,
+        id(archive)?,
+        json!({"status":"failed","completed_at":now()}),
+    )
+    .await?;
+    tx.commit().await
+}
+
+async fn material_ready(
+    app: &App,
+    printer: &Value,
+    options: &Value,
+    src: &Value,
+    slice: &source::Slice,
+    status: &Value,
+) -> ApiResult<bool> {
+    if array(&status["ams"])
+        .iter()
+        .any(|a| a["dry_time"].as_i64().is_some_and(|n| n > 0))
+        && (status["supports_drying_while_printing"] != true
+            || material::enabled(app, "queue_drying_block").await?)
+        || material::score(options, printer, status).is_err()
+    {
+        return Ok(false);
+    }
+    if printer["provider"] == "bambu"
+        && !slice.filaments.is_empty()
+        && options["skip_filament_check"] != true
+        && !material::enabled(app, "disable_filament_warnings").await?
+    {
+        let stock = material::stock(app, id(printer)?, status).await?;
+        if !material::deficits(options, slice, status, &stock).is_empty() {
+            return Ok(false);
+        }
+    }
+    let check = material::check(options, printer, status, src, slice).await?;
+    Ok(array(&check["blocking"]).is_empty()
+        && (check["confirmation_key"].is_null()
+            || app
+                .db
+                .one(CONFIRMATIONS, json!({"queue_item_id":options["id"]}))
+                .await?
+                .is_some_and(|row| row["confirmation_key"] == check["confirmation_key"])))
+}
+
 /// This is the only path which starts a physical print. A worker recovering
 /// an existing claim calls observe, never send, even after an unknown result.
-pub(super) async fn send(app: &App, pid: i64, payload: &Value) -> ApiResult<()> {
+pub(super) async fn send(
+    app: &App,
+    pid: i64,
+    payload: &Value,
+    options: &Value,
+    src: &Value,
+    slice: &source::Slice,
+) -> ApiResult<()> {
     let item = &payload["options"];
     let printer = app.db.get("printers", pid).await?;
     let archive = app
@@ -49,8 +197,15 @@ pub(super) async fn send(app: &App, pid: i64, payload: &Value) -> ApiResult<()> 
         request["file_path"] = json!(file.path());
         uploading["total_bytes"] = json!(file.as_file().metadata()?.len());
     }
-    preparation::validated_status(app, pid, item).await?;
+    let status = preparation::validated_status(app, pid, item).await?;
+    if !material_ready(app, &printer, options, src, slice, &status).await? {
+        return hold(app, item, options, &archive).await;
+    }
     notify(app, uploading).await;
+    let latest = preparation::validated_status(app, pid, item).await?;
+    if scheduler::material_changed(&status, &latest) {
+        return hold(app, item, options, &archive).await;
+    }
     if app.shutdown.is_cancelled() {
         return Ok(());
     }
@@ -227,7 +382,9 @@ async fn accept(app: &App, item: &Value, pid: i64, status: &Value) -> ApiResult<
         json!({"type":"print_start","printer_id":pid,"data":data}),
     )
     .await?;
+    let cleanup = detach_transient(app, &mut tx, &row).await?;
     tx.commit().await?;
+    unlink_transient(cleanup).await;
     if let Some(aid) = row["archive_id"].as_i64() {
         let mut options = row;
         decode_arrays(&mut options);
@@ -449,10 +606,20 @@ async fn finish(
     if observed && row["auto_off_after"] == true && outcome != "completed" {
         emit(&mut tx, json!({"type":"queue_auto_off","printer_id":pid})).await?;
     }
+    let cleanup = if observed && outcome == "completed" {
+        detach_transient(app, &mut tx, &row).await?
+    } else {
+        Vec::new()
+    };
+    let accounting = if let Some(aid) = row["archive_id"].as_i64() {
+        crate::spools::stage_finish(&mut tx, pid, aid, status, outcome == "completed").await?
+    } else {
+        None
+    };
     tx.commit().await?;
-    if let Some(aid) = row["archive_id"].as_i64()
-        && let Err(e) =
-            crate::spools::print_finished(app, pid, aid, status, outcome == "completed").await
+    unlink_transient(cleanup).await;
+    if let Some(key) = accounting
+        && let Err(e) = crate::spools::deliver(app, &key).await
     {
         tracing::warn!(printer_id=pid,status=?e.status,"Spoolman completion accounting failed");
     }

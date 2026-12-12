@@ -120,6 +120,7 @@ fn printer(s: &str) -> &str {
 }
 #[derive(Default)]
 struct Plate {
+    groups: HashMap<usize, usize>,
     name: Option<String>,
     seconds: Option<u32>,
     grams: Option<f64>,
@@ -136,7 +137,6 @@ struct Document {
     sliced: Vec<u32>,
     printer: Option<String>,
     object_names: HashMap<String, String>,
-    groups: HashMap<usize, usize>,
     codes: BTreeSet<u32>,
     previews: BTreeSet<u32>,
     alternatives: BTreeSet<u32>,
@@ -240,7 +240,7 @@ impl Document {
                             continue;
                         };
                         if let Ok(group) = attr(&node, "group_id").parse() {
-                            self.groups.insert(slot, group);
+                            current.groups.insert(slot, group);
                         }
                         let Some(grams) = float(&attr(&node, "used_g")).filter(|v| *v > 0.) else {
                             continue;
@@ -276,7 +276,9 @@ impl Document {
             }
         }
         if slice && !current.filaments.is_empty() && self.sliced.is_empty() {
-            self.plates.entry(1).or_default().filaments = current.filaments;
+            let plate = self.plates.entry(1).or_default();
+            plate.filaments = current.filaments;
+            plate.groups = current.groups;
         }
     }
     fn preview(&self, z: &mut Archive) -> Option<Vec<u8>> {
@@ -500,6 +502,7 @@ impl Document {
             return Err(ApiError::bad(format!("Plate {i} not found in archive")));
         }
         let mut by_slot = BTreeMap::new();
+        let mut groups = HashMap::new();
         for (i, p) in &self.plates {
             if plate.is_some_and(|n| n != *i) {
                 continue;
@@ -511,6 +514,11 @@ impl Document {
                 let old = by_slot.entry(slot).or_insert(Value::Null);
                 if number(old, "used_grams") < number(f, "used_grams") {
                     *old = f.clone();
+                    if let Some(&group) = p.groups.get(&slot) {
+                        groups.insert(slot, group);
+                    } else {
+                        groups.remove(&slot);
+                    }
                 }
             }
         }
@@ -531,36 +539,10 @@ impl Document {
                 );
             }
         }
-        let physical = array(&cfg["physical_extruder_map"]);
-        let active = array(&cfg["extruder_nozzle_stats"])
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| {
-                v.as_str().is_some_and(|s| {
-                    s.split('|').any(|p| {
-                        p.split_once('#')
-                            .is_some_and(|(_, n)| n != "0" && !n.is_empty())
-                    })
-                })
-            })
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        let single_group = self.groups.values().collect::<HashSet<_>>().len() <= 1;
-        for (&slot, f) in &mut by_slot {
+        crate::library::apply_nozzles(cfg, &groups, &mut by_slot);
+        for f in by_slot.values_mut() {
             f["used_grams"] = json!(rounded(number(f, "used_grams"), 10.));
             f["used_in_plate"] = json!(true);
-            if physical.len() > 1 {
-                let group = if active.len() == 1 && single_group {
-                    active.first().copied()
-                } else {
-                    self.groups.get(&slot).copied().or_else(|| {
-                        integer(array(&cfg["filament_nozzle_map"]).get(slot.checked_sub(1)?)?)
-                    })
-                };
-                if let Some(nozzle) = group.and_then(|n| physical.get(n)).and_then(integer) {
-                    f["nozzle_id"] = json!(nozzle);
-                }
-            }
         }
         Ok(by_slot.into_values().collect())
     }

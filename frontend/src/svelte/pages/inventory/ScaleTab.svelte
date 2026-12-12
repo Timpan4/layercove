@@ -1,8 +1,8 @@
 <script lang="ts">
   import { spoolbuddyApi, type SpoolBuddyDevice } from '../../../api/client';
   import StepIndicator from './StepIndicator.svelte';
-  import { queryClient } from './query.svelte';
-  import { onMount } from 'svelte';
+  import { createTimer } from './timer';
+  import { createTare } from './tare.svelte';
   import { t as translations } from '../../i18n';
   import { formatDateTime } from './SpoolBuddySettingsPageTypes';
 
@@ -21,65 +21,25 @@
   let calStep = $state.raw<'idle' | 'tare' | 'weight'>('idle');
   let knownWeight = $state.raw('500');
   let tareRawAdc = $state.raw<number | null>(null);
-  let busy = $state.raw(false);
+  let calibrating = $state(false);
+  const validSample = $derived(weightStable && Number.isFinite(weight) && Number.isFinite(rawAdc));
   let status = $state.raw<{ type: 'ok' | 'error'; msg: string } | null>(null);
-  // Snapshot of device.last_calibrated_at taken when a tare is dispatched.
-  // The completion watcher below polls the device list and flips the banner
-  // to "Tare complete!" (or "Tare timed out") once the daemon writes back
-  // a new last_calibrated_at. Without this watcher the banner just sat at
-  // "Waiting for device..." forever (#1536).
-  let awaitingTareSince = $state.raw<{ snapshot: string | null; startedAtMs: number } | null>(null);
-  let dismissTimerRef: ReturnType<typeof setTimeout> | null = null;
-  // Clear any pending auto-dismiss when status changes manually or on unmount.
-  onMount(() => {
-    return () => {
-      if (dismissTimerRef) clearTimeout(dismissTimerRef);
-    };
-  });
-  const scheduleStatusDismiss = (ms: number) => {
-    if (dismissTimerRef) clearTimeout(dismissTimerRef);
-    dismissTimerRef = setTimeout(() => (status = null), ms);
-  };
-  // Tare-completion watcher: aggressively re-fetch device data while waiting,
-  // detect when last_calibrated_at advances past the snapshot, then settle
-  // the banner. Fails open on a 15s timeout so a dead daemon doesn't leave
-  // the user staring at "Waiting for device..." indefinitely.
-  $effect(() => {
-    if (!awaitingTareSince) return;
-    const TARE_TIMEOUT_MS = 15000;
-    const POLL_INTERVAL_MS = 1000;
-    const elapsed = Date.now() - awaitingTareSince.startedAtMs;
-
-    const pollHandle = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ['spoolbuddy-devices'] });
-    }, POLL_INTERVAL_MS);
-    const timeoutHandle = setTimeout(
-      () => {
-        awaitingTareSince = null;
-        status = {
-          type: 'error',
-          msg: t('spoolbuddy.settings.tareTimedOut', 'Tare timed out — is the SpoolBuddy daemon running?'),
-        };
-        scheduleStatusDismiss(5000);
-      },
-      Math.max(0, TARE_TIMEOUT_MS - elapsed),
-    );
-
-    return () => {
-      clearInterval(pollHandle);
-      clearTimeout(timeoutHandle);
-    };
-  });
-  // When fresh device data arrives, check whether last_calibrated_at moved.
-  $effect(() => {
-    if (!awaitingTareSince) return;
-    const current = device?.last_calibrated_at ?? null;
-    if (current !== awaitingTareSince.snapshot) {
-      awaitingTareSince = null;
-      status = { type: 'ok', msg: t('spoolbuddy.settings.tareComplete', 'Tare complete!') };
-      scheduleStatusDismiss(3000);
+  const dismiss = createTimer();
+  const scheduleStatusDismiss = (ms: number) => dismiss.schedule(() => (status = null), ms);
+  const tare = createTare(() => device, (zero) => {
+    if (zero !== null) {
+      tareRawAdc = zero;
+      calStep = 'weight';
+      status = { type: 'ok', msg: t('spoolbuddy.settings.zeroSet') };
+    } else {
+      status = { type: 'ok', msg: t('spoolbuddy.settings.tareComplete') };
     }
+    scheduleStatusDismiss(3000);
+  }, (timeout) => {
+    status = { type: 'error', msg: t(timeout ? 'spoolbuddy.settings.tareTimedOut' : 'spoolbuddy.settings.tareFailed') };
+    scheduleStatusDismiss(5000);
   });
+  const busy = $derived(calibrating || tare.busy);
   const numpadPress = (key: string) => {
     if (key === 'backspace') {
       knownWeight = knownWeight.slice(0, -1) || '';
@@ -89,56 +49,27 @@
       knownWeight = knownWeight === '0' ? key : knownWeight + key;
     }
   };
-  const handleTare = async () => {
-    busy = true;
-    status = null;
-    if (dismissTimerRef) {
-      clearTimeout(dismissTimerRef);
-      dismissTimerRef = null;
-    }
-    const snapshot = device?.last_calibrated_at ?? null;
-    try {
-      await spoolbuddyApi.tare(device.device_id);
-      status = {
-        type: 'ok',
-        msg: t('spoolbuddy.settings.tareSet', 'Tare command sent. Waiting for device...'),
-      };
-      awaitingTareSince = { snapshot, startedAtMs: Date.now() };
-    } catch {
-      status = { type: 'error', msg: t('spoolbuddy.settings.tareFailed', 'Failed to send tare command') };
-      scheduleStatusDismiss(5000);
-    } finally {
-      busy = false;
-    }
+  const handleTare = () => {
+    if (busy) return;
+    dismiss.cancel();
+    status = { type: 'ok', msg: t('spoolbuddy.settings.tareSet') };
+    void tare.start(calStep === 'tare' ? rawAdc : null);
   };
   const handleCalStep = async () => {
+    if (busy || !validSample) return;
     if (calStep === 'tare') {
-      busy = true;
-      status = null;
-      try {
-        tareRawAdc = rawAdc;
-        await spoolbuddyApi.tare(device.device_id);
-        status = {
-          type: 'ok',
-          msg: t('spoolbuddy.settings.zeroSet', 'Zero point set. Place known weight on scale.'),
-        };
-        calStep = 'weight';
-      } catch {
-        status = { type: 'error', msg: t('spoolbuddy.settings.tareFailed', 'Failed to send tare command') };
-      } finally {
-        busy = false;
-      }
+      handleTare();
     } else if (calStep === 'weight') {
       const weightNum = parseFloat(knownWeight);
-      if (rawAdc === null || !weightNum || weightNum <= 0) return;
-      busy = true;
+      if (tareRawAdc === null || rawAdc === null || !weightNum || weightNum <= 0) return;
+      calibrating = true;
       status = null;
       try {
         await spoolbuddyApi.setCalibrationFactor(
           device.device_id,
           weightNum,
           rawAdc,
-          tareRawAdc ?? undefined,
+          tareRawAdc,
         );
         status = { type: 'ok', msg: t('spoolbuddy.settings.calibrationDone', 'Calibration complete!') };
         scheduleStatusDismiss(3000);
@@ -147,7 +78,7 @@
         status = { type: 'error', msg: t('spoolbuddy.settings.calibrationFailed', 'Calibration failed') };
         scheduleStatusDismiss(5000);
       } finally {
-        busy = false;
+        calibrating = false;
       }
     }
   };
@@ -200,6 +131,7 @@
         {t('spoolbuddy.weight.tare', 'Tare')}
       </button>
       <button
+        disabled={busy}
         onclick={() => {
           calStep = 'tare';
           status = null;
@@ -274,6 +206,7 @@
 
       <div class="flex gap-2">
         <button
+          disabled={busy}
           onclick={() => {
             calStep = 'idle';
             status = null;
@@ -284,7 +217,7 @@
         </button>
         <button
           onclick={handleCalStep}
-          disabled={busy}
+          disabled={busy || !validSample}
           class="flex-1 px-4 py-2 rounded-lg text-sm font-medium bg-green-600 text-white hover:bg-green-700 disabled:opacity-40 transition-colors h-[40px] flex items-center justify-center gap-2"
         >
           {#if busy}<svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">

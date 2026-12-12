@@ -695,24 +695,6 @@
     },
     onError: (error: Error) => showToast(error.message || $t('printers.toast.failedToSendCommand'), 'error'),
   });
-  const unlinkSpoolMutation = createMutation({
-    mutationFn: (spoolId: number) => api.unlinkSpool(spoolId),
-    onSuccess: (result) => {
-      showToast($t('spoolman.unlinkSuccess') || result?.message, 'success');
-      queryClient.invalidateQueries({
-        queryKey: ['linked-spools'],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ['unlinked-spools'],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ['spoolman-slot-assignments'],
-      });
-    },
-    onError: (error: Error) => {
-      showToast(error.message || $t('spoolman.unlinkFailed'), 'error');
-    },
-  });
   const startDryingMutation = createMutation({
     mutationFn: ({
       amsId,
@@ -1206,37 +1188,36 @@
   const handleTogglePlateDetection = () => {
     plateDetectionMutation.mutate(!printer.plate_detection_enabled);
   };
+  const restorePlateLight = async () => {
+    if (!plateCheckLightWasOff) return;
+    plateCheckLightWasOff = false;
+    try {
+      await api.setChamberLight(printer.id, false);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : $t('printers.toast.failedToSendCommand'), 'error');
+    }
+  };
   const handleOpenPlateManagement = async () => {
     isCheckingPlate = true;
     plateCheckResult = null;
-    const lightWasOff = status?.chamber_light === false;
-    plateCheckLightWasOff = lightWasOff;
-    if (lightWasOff) {
-      await api.setChamberLight(printer.id, true);
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-    }
     try {
-      const result = await api.checkPlateEmpty(printer.id, {
-        includeDebugImage: true,
-      });
-      plateCheckResult = result;
+      if (status?.chamber_light === false) {
+        await api.setChamberLight(printer.id, true);
+        plateCheckLightWasOff = true;
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+      }
+      plateCheckResult = await api.checkPlateEmpty(printer.id, { includeDebugImage: true });
       fetchPlateReferences();
     } catch (error) {
       showToast(error instanceof Error ? error.message : $t('printers.toast.failedToCheckPlate'), 'error');
-      if (lightWasOff) {
-        await api.setChamberLight(printer.id, false);
-        plateCheckLightWasOff = false;
-      }
+      await restorePlateLight();
     } finally {
       isCheckingPlate = false;
     }
   };
   const closePlateCheckModal = async () => {
     plateCheckResult = null;
-    if (plateCheckLightWasOff) {
-      await api.setChamberLight(printer.id, false);
-      plateCheckLightWasOff = false;
-    }
+    await restorePlateLight();
   };
   const handleCalibratePlate = async (label?: string) => {
     isCalibrating = true;
@@ -3259,9 +3240,6 @@
                                           };
                                         }
                                       : undefined,
-                                  onUnlinkSpool: linkedSpool?.id
-                                    ? () => unlinkSpoolMutation.mutate(linkedSpool.id)
-                                    : undefined,
                                 }}
                                 inventory={(() => {
                                   if (spoolmanEnabled) {
@@ -3651,9 +3629,6 @@
                                         };
                                       }
                                     : undefined,
-                                onUnlinkSpool: htLinkedSpool?.id
-                                  ? () => unlinkSpoolMutation.mutate(htLinkedSpool.id)
-                                  : undefined,
                               }}
                               inventory={(() => {
                                 if (spoolmanEnabled) {
@@ -3987,9 +3962,6 @@
                                             };
                                           }
                                         : undefined,
-                                    onUnlinkSpool: extLinkedSpool?.id
-                                      ? () => unlinkSpoolMutation.mutate(extLinkedSpool.id)
-                                      : undefined,
                                   }}
                                   inventory={(() => {
                                     if (spoolmanEnabled) {
@@ -4164,13 +4136,13 @@
                     onclick={() => toggleAutoOffMutation.mutate(!smartPlug.auto_off)}
                     disabled={toggleAutoOffMutation.isPending ||
                       smartPlug.auto_off_executed ||
-                      !hasPermission('smart_plugs:control')}
-                    title={!hasPermission('smart_plugs:control')
+                      !hasPermission('smart_plugs:update')}
+                    title={!hasPermission('smart_plugs:update')
                       ? $t('printers.permission.noSmartPlugControl')
                       : smartPlug.auto_off_executed
                         ? $t('printers.autoOffExecuted')
                         : $t('printers.autoOffAfterPrint')}
-                    class={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${!hasPermission('smart_plugs:control') ? 'bg-bambu-dark-tertiary/50 text-bambu-gray/50' : smartPlug.auto_off || smartPlug.auto_off_executed ? 'bg-bambu-green/20 text-bambu-green hover:bg-bambu-green/30' : 'bg-bambu-dark-tertiary text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary/80'}`}
+                    class={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${!hasPermission('smart_plugs:update') ? 'bg-bambu-dark-tertiary/50 text-bambu-gray/50' : smartPlug.auto_off || smartPlug.auto_off_executed ? 'bg-bambu-green/20 text-bambu-green hover:bg-bambu-green/30' : 'bg-bambu-dark-tertiary text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary/80'}`}
                   >
                     <Clock class="w-4 h-4" />
                   </button>

@@ -26,7 +26,7 @@ export function inlineStyles(values: Record<string, string | number | undefined>
   if (!values) return '';
   return Object.entries(values)
     .flatMap(([name, value]) => {
-      if (value == null) return [];
+      if (value === null || value === undefined) return [];
       const key = name.replace(/[A-Z]/g, (letter) => '-' + letter.toLowerCase());
       const suffix = typeof value === 'number' && value !== 0 && !unitless.has(name) ? 'px' : '';
       return [key + ':' + value + suffix];
@@ -50,6 +50,20 @@ export function backdrop(node: HTMLElement, dismiss: (() => void) | undefined) {
     destroy() {
       node.removeEventListener('click', handle);
     },
+  };
+}
+
+// Bubble from focused descendants so an open nested dropdown dismisses first.
+export function dismissOnEscape(node: HTMLElement, dismiss: (() => void) | undefined) {
+  function handle(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || !dismiss) return;
+    event.stopPropagation();
+    dismiss();
+  }
+  node.addEventListener('keydown', handle);
+  return {
+    update(next: typeof dismiss) { dismiss = next; },
+    destroy() { node.removeEventListener('keydown', handle); },
   };
 }
 

@@ -13,7 +13,6 @@ export interface FilamentData {
 export interface SpoolmanConfig {
   enabled: boolean;
   onLinkSpool?: () => void;
-  onUnlinkSpool?: () => void;
   linkedSpoolId?: number | null;
   spoolmanUrl?: string | null;
   syncMode?: string | null;

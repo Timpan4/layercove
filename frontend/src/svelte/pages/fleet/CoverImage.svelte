@@ -4,7 +4,7 @@
   import { currentMediaToken } from './live.svelte';
   import { t } from '../../i18n';
   import { auth } from '../../auth.svelte';
-  import { untrack } from 'svelte';
+  import Modal from '../../Modal.svelte';
 
   let {
     url,
@@ -20,9 +20,6 @@
   const authEnabled = $derived(auth.authEnabled);
   const authLoading = $derived(auth.loading);
   const mediaToken = $derived(currentMediaToken());
-  let loaded = $state.raw(false);
-  let error = $state.raw(false);
-  let showOverlay = $state.raw(false);
   const cacheBustedUrl = $derived.by(() => {
     if (!url) return null;
     const sep = url.includes('?') ? '&' : '?';
@@ -31,12 +28,14 @@
   const imageUrl = $derived(
     !authLoading && (!authEnabled || mediaToken) && cacheBustedUrl ? withMediaToken(cacheBustedUrl) : null,
   );
-  $effect(() => {
-    void [imageUrl];
-    return untrack(() => {
-      loaded = false;
-      error = false;
-    });
+  let loaded = $state.raw(false);
+  let error = $state.raw(false);
+  let showOverlay = $state.raw(false);
+  $effect.pre(() => {
+    void imageUrl;
+    loaded = false;
+    error = false;
+    showOverlay = false;
   });
 </script>
 
@@ -48,36 +47,31 @@
   onclick={() => imageUrl && loaded && (showOverlay = true)}
 >
   {#if imageUrl && !error}
+    {#key imageUrl}
     <img
       src={imageUrl}
       alt={$t('printers.printPreview')}
       class={`w-full h-full object-cover ${loaded ? 'block' : 'hidden'}`}
-      onload={() => (loaded = true)}
-      onerror={() => (error = true)}
+      onload={(event) => { if (event.currentTarget.isConnected) loaded = true; }}
+      onerror={(event) => { if (event.currentTarget.isConnected) error = true; }}
     />
+    {/key}
     {#if !loaded}<Box class="w-8 h-8 text-bambu-gray" />{/if}
   {:else}<Box class="w-8 h-8 text-bambu-gray" />{/if}
 </button>
 
-{#if showOverlay && imageUrl}<div
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onkeydown={(event) => {
-      if (event.key === 'Escape') showOverlay = false;
-    }}
-    {@attach (el) => {
-      el.focus();
-    }}
-    class="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-8"
-    onclick={() => (showOverlay = false)}
-  >
-    <div class="relative max-w-2xl max-h-full">
+{#if showOverlay && imageUrl}
+  <Modal label={$t('printers.printPreview')} close={() => (showOverlay = false)} class="max-w-2xl p-4">
+    <button class="block ml-auto mb-2 text-white" onclick={() => (showOverlay = false)}>
+      {$t('common.close')}
+    </button>
+    <button class="block mx-auto" onclick={() => (showOverlay = false)}>
       <img
         src={imageUrl}
         alt={$t('printers.printPreview')}
         class="max-w-full max-h-[80vh] rounded-lg shadow-2xl"
       />
+    </button>
       {#if printName}<p class="text-white text-center mt-4 text-lg">{printName}</p>{/if}
-    </div>
-  </div>{/if}
+  </Modal>
+{/if}

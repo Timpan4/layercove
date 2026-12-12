@@ -96,7 +96,7 @@
     queryFn: api.getSpoolmanSettings,
     staleTime: 300000,
   }));
-  const sourceReady = $derived(sourceQuery.current.data !== undefined);
+  const sourceReady = $derived(sourceQuery.current.data !== undefined && !sourceQuery.current.isError);
   const source = $derived(
     sourceQuery.current.data?.spoolman_enabled === 'true' && sourceQuery.current.data.spoolman_url
       ? 'spoolman'
@@ -174,8 +174,24 @@
     void spoolFilter;
     void stockFilter;
     void search;
-
+    void storageLocationFilter;
+    void pageIndex;
+    void pageSize;
+    void sortState;
+    void groupSimilar;
+    void viewMode;
+    void source;
     selectedIds = new Set();
+    bulkEditOpen = false;
+    bulkConfirmAction = null;
+  });
+  $effect.pre(() => {
+    void source;
+    void sourceReady;
+    formModal = null;
+    confirmAction = null;
+    labelPickerSpoolIds = null;
+    csvImportOpen = false;
   });
   // Pagination state (pageSize persisted to localStorage)
   let pageIndex = $state.raw(0);
@@ -203,6 +219,7 @@
   const refreshSpoolQueries = () => invalidateInventory(queryClient, source);
   const spoolsQuery = createQuery(() => ({
     queryKey: spoolsQueryKey,
+    enabled: sourceReady,
     queryFn: inventory.getSpools,
     refetchInterval: 30000,
   }));
@@ -841,6 +858,18 @@
       ? displayItems
       : displayItems.slice(safePageIndex * effectivePageSize, (safePageIndex + 1) * effectivePageSize),
   );
+  $effect(() => {
+    if (spools === undefined) return;
+    if (pageIndex !== safePageIndex) pageIndex = safePageIndex;
+    if (!selectedIds.size) return;
+    const visible = new Set(pagedItems.flatMap((item) =>
+      item.type === 'group' ? item.spools.map((s) => s.id) : [item.spool.id]));
+    if ([...selectedIds].some((id) => !visible.has(id))) {
+      selectedIds = new Set([...selectedIds].filter((id) => visible.has(id)));
+      bulkConfirmAction = null;
+      bulkEditOpen = false;
+    }
+  });
   const toggleGroupSimilar = () => {
     const next = !groupSimilar;
     groupSimilar = next;
@@ -890,6 +919,14 @@
   }
 </script>
 
+{#if sourceQuery.current.isError}
+  <div role="alert" class="p-4">
+    {sourceQuery.current.error.message}
+    <Button onclick={() => void sourceQuery.current.refetch()}>{t('common.retry')}</Button>
+  </div>
+{:else if !sourceReady}
+  <p role="status" class="p-4">{t('common.loading')}</p>
+{:else}
 <div class="p-4 md:p-8 space-y-6">
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
     <div>
@@ -1674,6 +1711,7 @@
                   }}
                   onEdit={(s) => (formModal = { spool: s, mode: 'edit' })}
                   onCopy={(s) => (formModal = { spool: s, mode: 'copy' })}
+                  onRestore={(id) => restoreMutation.mutate(id)}
                   onArchive={(id) => (confirmAction = { type: 'archive', spoolId: id })}
                   onDelete={(id) => (confirmAction = { type: 'delete', spoolId: id })}
                   onPrintLabel={(id) => (labelPickerSpoolIds = [id])}
@@ -1748,12 +1786,13 @@
               onclick={() => (pageIndex = 0)}
               disabled={safePageIndex === 0}
               class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              title="First page"
+              aria-label={t('common.firstPage')}
             >
               <ChevronsLeft class="w-4 h-4" />
             </button>
             <button
-              onclick={() => (pageIndex = Math.max(0, pageIndex - 1))}
+              aria-label={t('common.previous')}
+              onclick={() => (pageIndex = Math.max(0, safePageIndex - 1))}
               disabled={safePageIndex === 0}
               class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >
@@ -1766,7 +1805,8 @@
               {totalPages}
             </span>
             <button
-              onclick={() => (pageIndex = Math.min(totalPages - 1, pageIndex + 1))}
+              aria-label={t('common.next')}
+              onclick={() => (pageIndex = Math.min(totalPages - 1, safePageIndex + 1))}
               disabled={safePageIndex >= totalPages - 1}
               class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
             >
@@ -1776,7 +1816,7 @@
               onclick={() => (pageIndex = totalPages - 1)}
               disabled={safePageIndex >= totalPages - 1}
               class="p-1.5 rounded text-bambu-gray hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              title="Last page"
+              aria-label={t('common.lastPage')}
             >
               <ChevronsRight class="w-4 h-4" />
             </button>
@@ -1916,3 +1956,4 @@
     onPickLocation={(id) => setStorageLocationFilter(String(id))}
   />
 </div>
+{/if}

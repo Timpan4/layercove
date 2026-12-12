@@ -340,6 +340,22 @@ async fn authenticate(app: &App, a: &Actor, body: &Value, verify: bool) -> Reply
     }
     Ok(Json(result))
 }
+async fn token_identity(app: &App, region: &str, token: &str) -> ApiResult<Option<String>> {
+    let url = endpoint(app, host(region), "/v1/design-user-service/my/preference").await?;
+    let resp = send(app.http.get(url).bearer_auth(token)).await?;
+    if !resp.status().is_success() {
+        return Err(ApiError::unauthorized("Invalid token"));
+    }
+    if resp.status() == StatusCode::NO_CONTENT {
+        return Ok(None);
+    }
+    let data = response_json(resp).await?;
+    Ok([&data, &data["data"]].into_iter().find_map(|user| {
+        ["uid", "user_id", "userId"]
+            .into_iter()
+            .find_map(|key| scalar(&user[key]).filter(|v| !v.trim().is_empty()))
+    }))
+}
 async fn token(
     Extension(app): Extension<App>,
     Extension(a): Extension<Actor>,
@@ -348,10 +364,9 @@ async fn token(
     gate(&a, AUTH, true)?;
     let region = region(&body)?;
     let token = required(&body, "access_token")?;
-    let url = endpoint(&app, host(region), "/v1/design-user-service/my/preference").await?;
-    let resp = send(app.http.get(url).bearer_auth(token)).await?;
-    if !resp.status().is_success() {
-        return Err(ApiError::unauthorized("Invalid token"));
+    // A valid session remains usable even if this provider omits its account ID.
+    if token_identity(&app, region, token).await?.is_none() {
+        tracing::warn!("Bambu sign-in succeeded without a catalog identity");
     }
     save(
         &app,
@@ -653,9 +668,23 @@ async fn update(
         "name": name,
         "setting": setting
     });
-    // Bambu Studio replaces a preset by deleting the old setting and posting a new one.
-    cloud.delete(&key).await?;
-    Ok(Json(cloud.create(payload).await?))
+    // A failed or ambiguous creation must always leave the original intact.
+    let replacement = cloud.create(payload.clone()).await?;
+    let new_key = scalar(&replacement["setting_id"])
+        .ok_or_else(|| ApiError::new(502, "Cloud did not confirm replacement"))?;
+    let confirmed = cloud.detail(&new_key).await?;
+    if ["name", "type", "base_id", "setting"]
+        .iter()
+        .any(|k| confirmed[*k] != payload[*k])
+        || scalar(&confirmed["setting_id"]).is_some_and(|id| id != new_key)
+    {
+        // A successful POST alone does not establish that the preset exists.
+        return Err(ApiError::new(502, "Cloud did not confirm replacement"));
+    }
+    if new_key != key {
+        cloud.delete(&key).await?;
+    }
+    Ok(Json(replacement))
 }
 async fn delete(
     Extension(app): Extension<App>,
@@ -686,35 +715,51 @@ async fn devices(Extension(app): Extension<App>, Extension(a): Extension<Actor>)
 }
 async fn firmware(Extension(app): Extension<App>, Extension(a): Extension<Actor>) -> Reply {
     let cloud = Bambu::new(&app, &a, "firmware:read", false).await?;
-    let data = cloud
+    tokio::time::timeout(std::time::Duration::from_secs(30), firmware_checks(&cloud))
+        .await
+        .map_err(|_| ApiError::new(504, "Firmware checks timed out"))?
+}
+async fn firmware_checks(cloud: &Bambu<'_>) -> Reply {
+    use futures_util::{StreamExt, TryStreamExt, stream};
+    let mut data = cloud
         .request(Method::GET, "/v1/iot-service/api/user/bind", &[], None)
         .await?;
-    let mut updates = vec![];
-    let mut count = 0;
-    for d in list(&data["devices"]) {
-        let key = string(&d["dev_id"]);
-        let result = cloud
-            .request(
-                Method::GET,
-                "/v1/iot-service/api/user/device/version",
-                &[("device_id", key)],
-                None,
-            )
-            .await
-            .unwrap_or_default();
-        let fw = result.get("data").unwrap_or(&result);
-        if fw["update_available"] == true {
-            count += 1;
-        }
-        updates.push(json!({
-            "device_id": key,
-            "device_name": d["name"].as_str().unwrap_or("Unknown"),
-            "current_version": fw["current_version"],
-            "latest_version": fw["latest_version"],
-            "update_available": fw["update_available"]==true,
-            "release_notes": fw["release_notes"]
-        }));
-    }
+    let invalid = || ApiError::new(502, "Invalid firmware response");
+    let Value::Array(devices) = data.get_mut("devices").ok_or_else(invalid)?.take() else {
+        return Err(invalid());
+    };
+    let updates: Vec<Value> = stream::iter(devices)
+        .map(|d| async move {
+            let key = d["dev_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid)?;
+            let result = cloud
+                .request(
+                    Method::GET,
+                    "/v1/iot-service/api/user/device/version",
+                    &[("device_id", key)],
+                    None,
+                )
+                .await?;
+            let fw = result.get("data").unwrap_or(&result);
+            let available = fw["update_available"].as_bool().ok_or_else(invalid)?;
+            Ok::<_, ApiError>(json!({
+                "device_id":key,
+                "device_name":d["name"].as_str().unwrap_or("Unknown"),
+                "current_version":fw["current_version"],
+                "latest_version":fw["latest_version"],
+                "update_available":available,
+                "release_notes":fw["release_notes"]
+            }))
+        })
+        .buffered(4)
+        .try_collect()
+        .await?;
+    let count = updates
+        .iter()
+        .filter(|row| row["update_available"] == true)
+        .count();
     Ok(Json(json!({"updates":updates,"updates_available":count})))
 }
 async fn builtins(Extension(a): Extension<Actor>) -> Reply {
@@ -830,11 +875,16 @@ pub(super) async fn sync_catalog(
     if email.is_empty() {
         return Err(ApiError::conflict("Cloud account identity is unavailable"));
     }
-    let remote = format!(
-        "{}:{}",
-        string(&cloud.creds["cloud_region"]),
-        email.to_lowercase()
-    );
+    let region = string(&cloud.creds["cloud_region"]);
+    let remote = if email == "token-auth" {
+        // Revalidate the exact credential used for this snapshot, including legacy tokens.
+        let uid = token_identity(&app, region, string(&cloud.creds["cloud_token"]))
+            .await?
+            .ok_or_else(|| ApiError::conflict("Cloud account identity is unavailable"))?;
+        format!("{region}:token:{}", digest(&json!([a.user_id, uid])))
+    } else {
+        format!("{region}:{}", email.to_lowercase())
+    };
     let current = sync::before(&app, "cloud", &remote, a.user_id).await?;
     let result = async {
         let slots = presets::bambu_slots(&cloud.rows(VERSION).await?);

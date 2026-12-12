@@ -103,7 +103,13 @@ fn update_unit(unit: &mut Value, raw: &Value, map: &mut Value) {
     unit["tray"] = Value::Array(trays);
 }
 
-pub(super) fn apply(s: &mut Value, d: &Value, report: &Value, versions: &HashMap<i64, Value>) {
+pub(super) fn apply(
+    s: &mut Value,
+    d: &Value,
+    report: &Value,
+    versions: &HashMap<i64, Value>,
+    model: &str,
+) {
     let ams = d.get("ams").unwrap_or(&report["ams"]);
     if let Some(status) = int(&d["ams_status"]).or_else(|| int(&ams["ams_status"])) {
         s["ams_status_main"] = json!((status >> 8) & 255);
@@ -120,32 +126,51 @@ pub(super) fn apply(s: &mut Value, d: &Value, report: &Value, versions: &HashMap
         s["fila_switch"] = json!({"installed":true,"in_slots":ints("in"),"out_extruders":ints("out"),"stat":int(&switch["stat"]).unwrap_or(0),"info":int(&switch["info"]).unwrap_or(0)});
     }
     let slots = list(&d["vir_slot"]);
-    if !slots.is_empty() {
-        let mut external = Vec::new();
-        for (i, raw) in slots.iter().take(2).enumerate() {
-            let id = if slots.len() == 1 {
-                254
-            } else {
-                int(&raw["id"]).unwrap_or(254 + i as i64)
-            };
-            if matches!(id, 254 | 255) {
-                update_tray(entry(&mut external, id), raw);
-            }
-        }
-        s["vt_tray"] = Value::Array(external);
-    } else if let Some(trays) = d.get("vt_tray")
-        && !(trays.is_object() && list(&s["vt_tray"]).len() > 1)
+    let trays = if !slots.is_empty() {
+        slots
+    } else if d["vt_tray"].is_object() {
+        std::slice::from_ref(&d["vt_tray"])
+    } else {
+        list(&d["vt_tray"])
+    };
+    let single = (status::bed_slinger(model)
+        || matches!(
+            model,
+            "P1P"
+                | "P1S"
+                | "P2S"
+                | "N7"
+                | "X1"
+                | "X1C"
+                | "X1E"
+                | "C11"
+                | "C12"
+                | "C13"
+                | "H2S"
+                | "O1S"
+        ))
+        && list(&s["nozzles"]).len() == 1
+        && list(&s["vt_tray"]).len() < 2
+        && trays.len() == 1;
+    if !trays.is_empty()
+        && let Some(external) = s["vt_tray"].as_array_mut()
     {
-        let raw = if trays.is_object() {
-            std::slice::from_ref(trays)
-        } else {
-            list(trays)
-        };
-        let mut external = vec![];
-        for tray in raw.iter().take(2) {
-            update_tray(entry(&mut external, int(&tray["id"]).unwrap_or(254)), tray);
+        for (i, raw) in trays.iter().take(2).enumerate() {
+            let id = match int(&raw["id"]) {
+                Some(255) if single => 254,
+                Some(id @ (254 | 255)) => id,
+                None if raw["id"].is_null() => {
+                    if i == 0 {
+                        254
+                    } else {
+                        255
+                    }
+                }
+                _ => continue,
+            };
+            update_tray(entry(external, id), raw);
         }
-        s["vt_tray"] = Value::Array(external);
+        external.sort_by_key(|tray| int(&tray["id"]));
     }
 
     if let Some(now) = int(&ams["tray_now"]).filter(|n| (0..=255).contains(n)) {

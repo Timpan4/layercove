@@ -240,13 +240,15 @@ async fn by_material(
 ) -> Response {
     let mut best = None;
     if let Some(hex) = q.hex.trim_start_matches('#').get(..6) {
-        let key = format!("#{hex}");
         let material = q.material.as_deref().unwrap_or("").trim();
         let mut rows = app.db.list(COLORS).await?;
         rows.sort_by_key(|r| r["id"].as_i64());
         let mut score = None;
         for row in rows {
-            if !text(&row, "hex_color").eq_ignore_ascii_case(&key)
+            if !text(&row, "hex_color")
+                .trim_start_matches('#')
+                .get(..6)
+                .is_some_and(|rgb| rgb.eq_ignore_ascii_case(hex))
                 || text(&row, "color_name").is_empty()
             {
                 continue;
@@ -312,10 +314,14 @@ async fn search(
     )))
 }
 
-async fn sync_page(app: &App, page: u64) -> ApiResult<(u64, u64, Option<u64>, bool)> {
+async fn sync_page(
+    app: &App,
+    endpoint: &str,
+    page: u64,
+) -> ApiResult<(u64, u64, Option<u64>, bool)> {
     let res = app
         .http
-        .get("https://filamentcolors.xyz/api/swatch/")
+        .get(endpoint)
         .query(&[("page", page)])
         .header(
             "user-agent",
@@ -351,7 +357,7 @@ async fn sync_page(app: &App, page: u64) -> ApiResult<(u64, u64, Option<u64>, bo
         added,
         skipped,
         data["count"].as_u64(),
-        !results.is_empty() && !text(&data, "next").is_empty(),
+        !text(&data, "next").is_empty(),
     ))
 }
 
@@ -360,10 +366,18 @@ async fn sync(
     Extension(actor): Extension<Actor>,
 ) -> ApiResult<axum::response::Response> {
     actor.require(UPDATE)?;
+    Ok(sync_from(
+        app,
+        "https://filamentcolors.xyz/api/swatch/".into(),
+    ))
+}
+
+fn sync_from(app: App, endpoint: String) -> axum::response::Response {
+    const MAX_PAGES: u64 = 1000;
     let stream = async_stream::stream! {
         let (mut added,mut skipped,mut total)=(0,0,0);
-        for page in 1..{
-            let result=tokio::select!{_=app.shutdown.cancelled()=>break,result=sync_page(&app,page)=>result};
+        for page in 1..=MAX_PAGES {
+            let result=tokio::select!{_=app.shutdown.cancelled()=>break,result=sync_page(&app,&endpoint,page)=>result};
             let Ok((new,duplicates,count,more))=result else{
                 yield Ok::<_,Infallible>(Event::default().data(json!({"type":"error","error":"Failed to sync FilamentColors.xyz"}).to_string()));
                 break;
@@ -371,12 +385,47 @@ async fn sync(
             added+=new;skipped+=duplicates;total=count.unwrap_or(total);
             let mut stats=json!({"type":"progress","added":added,"skipped":skipped,"total_fetched":added+skipped,"total_available":total});
             if new+duplicates>0{yield Ok(Event::default().data(stats.to_string()));}
-            if !more||added+skipped>=total{
+            if !more {
                 stats["type"]=json!("complete");
                 yield Ok(Event::default().data(stats.to_string()));
                 break;
             }
+            if page == MAX_PAGES {
+                yield Ok(Event::default().data(json!({"type":"error","error":"Swatch page limit exceeded"}).to_string()));
+            }
         }
     };
-    Ok(Sse::new(stream).into_response())
+    Sse::new(stream).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn next_page_is_authoritative_when_count_is_missing_or_stale() {
+        let s = crate::testing::Server::start().await;
+        let fixture=axum::Router::new().route("/",axum::routing::get(|Query(q):Query<HashMap<String,u64>>|async move{
+            let page=q["page"];
+            let mut data=json!({"results":[{"manufacturer":{"name":"Fixture"},"filament_type":{"name":"PLA"},"color_name":format!("Page {page}"),"hex_color":"123456"}],"next":(page<3).then_some("next")});
+            if page>1 { data["count"]=json!(1); }
+            Json(data)
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+        let response = sync_from(s.app.clone(), url);
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("\"type\":\"complete\""));
+        assert_eq!(
+            s.app
+                .db
+                .count(COLORS, json!({"manufacturer":"Fixture"}))
+                .await
+                .unwrap(),
+            3
+        );
+        task.abort();
+    }
 }

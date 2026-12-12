@@ -33,7 +33,7 @@ pub(super) async fn archives(
         .take(page.limit.unwrap_or(100))
         .collect();
     Ok(Json(Value::Array(
-        crate::archives::responses(&app, slice).await?,
+        crate::archives::responses(&app, &actor, slice).await?,
     )))
 }
 

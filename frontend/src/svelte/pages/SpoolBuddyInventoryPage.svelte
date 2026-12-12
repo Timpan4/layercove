@@ -20,6 +20,10 @@
   let filterMode = $state.raw<FilterMode>('all');
   let selectedSpoolId = $state.raw<number | null>(null);
   let showAssignAmsModal = $state.raw(false);
+  $effect.pre(() => {
+    void selectedPrinterId;
+    showAssignAmsModal = false;
+  });
   const spoolmanSettingsQuery = createQuery(() => ({
     queryKey: ['spoolman-settings'],
     queryFn: api.getSpoolmanSettings,
@@ -54,6 +58,7 @@
     mutationFn: (spoolId: number) => api.unassignSpoolmanSlot(spoolId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments-all'] });
       void queryClient.invalidateQueries({ queryKey: ['spoolman-inventory-spools'] });
     },
     onError: () => showToast(t('inventory.unassignFailed', 'Failed to unassign spool'), 'error'),
@@ -175,25 +180,28 @@
         showAssignAmsModal = false;
       }}
 
-      <SpoolDetailModal
-        spool={liveSpool}
-        assignment={assignmentMap[liveSpool.id]}
-        {sbState}
-        onSyncWeight={() => {
-          void refetchSpools();
-        }}
-        onAssignToAms={() => (showAssignAmsModal = true)}
-        onUnassignFromAms={spoolmanMode && assignmentMap[liveSpool.id]
-          ? () => unassignSpoolMutation.mutate(liveSpool.id)
-          : undefined}
-        onClose={handleCloseDetail}
-      />
-      <AssignToAmsModal
-        isOpen={showAssignAmsModal}
-        onClose={() => (showAssignAmsModal = false)}
-        spool={liveSpool}
-        printerId={selectedPrinterId}
-        {spoolmanMode}
-      />
+      {#if !showAssignAmsModal}
+        <SpoolDetailModal
+          spool={liveSpool}
+          assignment={assignmentMap[liveSpool.id]}
+          {sbState}
+          onSyncWeight={() => {
+            void refetchSpools();
+          }}
+          onAssignToAms={() => (showAssignAmsModal = true)}
+          onUnassignFromAms={spoolmanMode && assignmentMap[liveSpool.id]
+            ? () => unassignSpoolMutation.mutate(liveSpool.id)
+            : undefined}
+          onClose={handleCloseDetail}
+        />
+      {:else}
+        <AssignToAmsModal
+          isOpen={showAssignAmsModal}
+          onClose={() => (showAssignAmsModal = false)}
+          spool={liveSpool}
+          printerId={selectedPrinterId}
+          {spoolmanMode}
+        />
+      {/if}
     {/if}{/if}
 </div>

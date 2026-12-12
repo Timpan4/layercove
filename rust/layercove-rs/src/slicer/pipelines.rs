@@ -127,26 +127,46 @@ fn changes(body: &Value, new: bool) -> ApiResult<Value> {
         }
         data["fanout_strategy"] = body["fanout_strategy"].clone();
     }
-    if !body["target_printer_id"].is_null() {
-        data["target_printer_id"] = if body["target_printer_id"] == 0 {
+    if let Some(pid) = body.get("target_printer_id") {
+        data["target_printer_id"] = if pid.is_null() || *pid == 0 {
             Value::Null
         } else {
             json!(positive(&body["target_printer_id"])?)
         };
     }
-    if let Some(s) = body["target_model_class"].as_str() {
-        data["target_model_class"] = json!((!s.is_empty()).then_some(s));
+    if let Some(model) = body.get("target_model_class") {
+        data["target_model_class"] = json!(model.as_str().filter(|s| !s.is_empty()));
+    }
+    match string(&data["target_kind"]) {
+        "specific_printer" => data["target_model_class"] = Value::Null,
+        "printer_class" => data["target_printer_id"] = Value::Null,
+        _ => {}
     }
     data["updated_at"] = json!(now());
     Ok(data)
 }
 async fn list(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Reply {
     actor.require("pipelines:read")?;
-    let mut rows = app.db.find(PIPE, json!({"is_deleted":false})).await?;
+    let mut tx = app.db.pipeline_snapshot().await?;
+    let mut rows = tx.find(PIPE, json!({"is_deleted":false})).await?;
+    rows.retain(|p| scope(&actor, p).is_ok());
     rows.sort_by_key(|r| std::cmp::Reverse(r["id"].as_i64()));
-    Ok(Json(
-        json!({"pipelines":rows.iter().filter(|r|scope(&actor,r).is_ok()).map(present).collect::<Vec<_>>()}),
-    ))
+    let ids = rows.iter().map(id).collect::<ApiResult<Vec<_>>>()?;
+    let latest = tx
+        .latest_pipeline_runs(&ids, actor.printer_ids.as_deref())
+        .await?;
+    let mut by_pipeline = std::collections::HashMap::new();
+    for run in runs::visible_page(&mut tx, &actor, latest).await? {
+        by_pipeline.insert(positive(&run["pipeline_id"])?, run);
+    }
+    tx.commit().await?;
+    let mut pipelines = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut pipeline = present(&row);
+        pipeline["last_run"] = by_pipeline.remove(&id(&row)?).unwrap_or_default();
+        pipelines.push(pipeline);
+    }
+    Ok(Json(json!({"pipelines":pipelines})))
 }
 async fn create(
     Extension(app): Extension<App>,
@@ -287,14 +307,16 @@ struct Target {
     report: Value,
     candidates: Vec<i64>,
     raw: bool,
+    overridden: bool,
 }
-async fn eligibility(app: &App, actor: &Actor, p: &Value) -> ApiResult<Target> {
+async fn eligibility(app: &App, actor: &Actor, p: &Value, force: bool) -> ApiResult<Target> {
     let fixed = p["target_printer_id"].is_i64() || p["target_kind"] == "specific_printer";
     let mut report = json!({"ok":false,"target_kind":if fixed{"specific_printer"}else{"printer_class"},"target_printer_id":p["target_printer_id"],"target_printer_name":null,
         "target_model_class":null,"issues":[],"printer_reports":[]});
     let presets = array(&p["filament_presets"]);
     let mut candidates = Vec::new();
     let mut raw = false;
+    let mut overridden = false;
     if fixed {
         if let Some(key) = p["target_printer_id"].as_i64() {
             actor.printer(key)?;
@@ -304,6 +326,7 @@ async fn eligibility(app: &App, actor: &Actor, p: &Value) -> ApiResult<Target> {
                 report["ok"] = r["ok"].clone();
                 report["issues"] = r["issues"].clone();
                 raw = printer["provider"] == "moonraker";
+                overridden = r["ok"] != true;
                 candidates.push(key);
             } else {
                 report["issues"] = json!([issue("printer_not_found")]);
@@ -326,7 +349,7 @@ async fn eligibility(app: &App, actor: &Actor, p: &Value) -> ApiResult<Target> {
             if r["ok"] == true {
                 report["ok"] = json!(true);
             }
-            if printer["is_active"] == true {
+            if printer["is_active"] == true && (force || r["ok"] == true) {
                 let klipper = printer["provider"] == "moonraker";
                 if !candidates.is_empty() && klipper != raw {
                     return Err(ApiError::conflict(
@@ -334,6 +357,7 @@ async fn eligibility(app: &App, actor: &Actor, p: &Value) -> ApiResult<Target> {
                     ));
                 }
                 raw = klipper;
+                overridden |= r["ok"] != true;
                 candidates.push(id(&printer)?);
             }
             reports.push(r);
@@ -349,6 +373,7 @@ async fn eligibility(app: &App, actor: &Actor, p: &Value) -> ApiResult<Target> {
         report,
         candidates,
         raw,
+        overridden,
     })
 }
 async fn source(app: &App, actor: &Actor, body: &Value) -> ApiResult<Source> {
@@ -374,7 +399,7 @@ async fn check(
     actor.require("pipelines:read")?;
     let p = present(&load(&app, &actor, key).await?);
     source(&app, &actor, &input).await?;
-    Ok(Json(eligibility(&app, &actor, &p).await?.report))
+    Ok(Json(eligibility(&app, &actor, &p, false).await?.report))
 }
 async fn run(
     Extension(app): Extension<App>,
@@ -403,12 +428,12 @@ async fn launch(app: &App, actor: &Actor, key: i64, input: Value, parent: Option
         })
         .filter(|&n| n > 0 && n <= cap)
         .ok_or_else(|| ApiError::invalid(format!("copies must be between 1 and {cap}")))?;
-    let target = eligibility(app, actor, &p).await?;
+    let target = eligibility(app, actor, &p, input["force"] == true).await?;
     if target.report["ok"] != true && input["force"] != true {
         return Err(ApiError::structured(409, target.report));
     }
     let fixed = target.report["target_kind"] == "specific_printer";
-    if fixed && target.candidates.is_empty() || !fixed && p["target_model_class"].is_null() {
+    if target.candidates.is_empty() {
         return Err(ApiError::bad("Pipeline has no target"));
     }
     let mut req = request::normalize(&p)?;
@@ -426,30 +451,107 @@ async fn launch(app: &App, actor: &Actor, key: i64, input: Value, parent: Option
         ));
     }
     let run=tx.insert(RUN,json!({"pipeline_id":key,"source_library_file_id":input["source_library_file_id"],"source_archive_id":input["source_archive_id"],
-        "parent_run_id":parent,"copies":count,"status":"queued","created_by":actor.user_id,"eligibility_overridden":target.report["ok"]!=true})).await?;
+        "target_kind":target.report["target_kind"],"target_printer_id":target.report["target_printer_id"],
+        "target_model_class":target.report["target_model_class"],"fanout_strategy":p["fanout_strategy"],
+        "parent_run_id":parent,"copies":count,"status":"queued","created_by":actor.user_id,
+        "eligibility_overridden":target.overridden})).await?;
     let rid = id(&run)?;
+    // The scheduler's model-wide queue cannot enforce preset eligibility.
+    // Pin max-parallel copies to the least loaded eligible printer instead.
+    let mut loads = std::collections::BTreeSet::new();
+    if !fixed && p["fanout_strategy"] == "max_parallel" {
+        let mut query = tx.select(QUEUE, &json!({"status":"pending"}))?;
+        query.in_ids("printer_id", &target.candidates)?;
+        let mut counts = std::collections::HashMap::new();
+        for row in query.rows(&mut tx).await? {
+            *counts
+                .entry(positive(&row["printer_id"])?)
+                .or_insert(0usize) += 1;
+        }
+        for &pid in &target.candidates {
+            loads.insert((counts.get(&pid).copied().unwrap_or_default(), pid));
+        }
+    }
     for i in 0..count {
-        let pid = if fixed {
-            Some(target.candidates[0])
-        } else if target.candidates.is_empty() {
-            None
+        let pid = if fixed || p["fanout_strategy"] == "fill_one_first" {
+            target.candidates[0]
+        } else if let Some((load, pid)) = loads.pop_first() {
+            loads.insert((load + 1, pid));
+            pid
         } else {
-            match string(&p["fanout_strategy"]) {
-                "fill_one_first" => Some(target.candidates[0]),
-                "round_robin" => Some(target.candidates[i % target.candidates.len()]),
-                _ => None,
-            }
+            target.candidates[i % target.candidates.len()]
         };
         tx.insert(JOB,json!({"pipeline_run_id":rid,"copy_index":i,"assigned_printer_id":pid,"status":"pending"})).await?;
     }
     // Snapshot target and preset choices now. Editing a pipeline while its
     // slice is running may never redirect the resulting print.
     req["_pipeline"] = json!({"id":key,"run_id":rid,"model":if fixed{Value::Null}else{p["target_model_class"].clone()},
-        "class_queue":!fixed&&(target.candidates.is_empty()||p["fanout_strategy"]=="max_parallel")});
+        "class_queue":false});
     let job = jobs::insert(&mut tx, actor, &src, &req, &provenance).await?;
     tx.update(RUN, rid, json!({"slice_job_id":job})).await?;
     tx.commit().await?;
     let body = runs::materialize(app, rid).await?;
     runs::notify(app, &body).await;
     Ok((StatusCode::ACCEPTED, Json(body)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Server;
+
+    #[tokio::test]
+    async fn scoped_history_and_latest_skip_invisible_queues() {
+        let s = Server::start().await;
+        let db = &s.app.db;
+        let a = db
+            .insert("printers", json!({"name":"A","provider":"bambu"}))
+            .await
+            .unwrap();
+        let b = db
+            .insert("printers", json!({"name":"B","provider":"bambu"}))
+            .await
+            .unwrap();
+        let p=db.insert(PIPE,json!({"name":"Class","printer_preset_source":"standard","printer_preset_id":"p","process_preset_source":"standard","process_preset_id":"d","filament_presets_json":"[]","target_kind":"printer_class","target_model_class":"X1C","fanout_strategy":"max_parallel"})).await.unwrap();
+        let mut ids = Vec::new();
+        for printer in [&a, &b] {
+            let run=db.insert(RUN,json!({"pipeline_id":p["id"],"copies":1,"status":"dispatching","target_kind":"printer_class","target_model_class":"X1C"})).await.unwrap();
+            let queue = db
+                .insert(
+                    QUEUE,
+                    json!({"printer_id":printer["id"],"status":"printing","position":1}),
+                )
+                .await
+                .unwrap();
+            db.insert(JOB,json!({"pipeline_run_id":run["id"],"copy_index":0,"assigned_printer_id":a["id"],"queue_entry_id":queue["id"],"status":"queued"})).await.unwrap();
+            ids.push(run["id"].clone());
+        }
+        let actor = Actor {
+            user_id: None,
+            username: None,
+            api_key_id: None,
+            printer_ids: Some(vec![id(&a).unwrap()]),
+            is_admin: false,
+            auth_enabled: true,
+            permissions: ["pipelines:read".to_owned()].into_iter().collect(),
+        };
+        let Json(page) = list_all(
+            Extension(s.app.clone()),
+            Extension(actor.clone()),
+            Query(
+                serde_json::from_value(
+                    json!({"limit":1,"status":"in_progress","target_model_class":"X1C"}),
+                )
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["runs"][0]["id"], ids[0]);
+        let Json(pipelines) = list(Extension(s.app.clone()), Extension(actor))
+            .await
+            .unwrap();
+        assert_eq!(pipelines["pipelines"][0]["last_run"], page["runs"][0]);
+    }
 }

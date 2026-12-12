@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "Impossibile preparare lo slicing storico.",
+    enqueueError: "Impossibile mettere in coda lo slicing storico.",
+    unknown: "Origine dello slicing sconosciuta",
+    legacy: "Le revisioni esatte di questo vecchio lavoro non sono state conservate. Non è possibile ripetere lo slicing identico.",
+    pinned: "Revisioni fissate del catalogo",
+    revisions: "Stampante {{printer}} · Processo {{process}} · Filamento {{filaments}}",
+    none: "nessuna",
+    exact: "Ripeti esattamente",
+    upgrade: "Aggiorna catalogo",
+    safetyTitle: "Conferma destinazione e ugello attuali",
+    safety: "I dati della destinazione o dell’ugello richiedono conferma. La sicurezza verrà ricontrollata alla messa in coda. Non è possibile ignorare un’incompatibilità confermata.",
+    tombstoneTitle: "Revisioni storiche ritirate",
+    tombstone: "Alcune revisioni fissate sono state ritirate. Continua solo se accetti queste revisioni conservate. Lo slicing non verrà aggiornato.",
+    acknowledge: "Accetta e visualizza anteprima",
+    confirmExact: "Conferma slicing storico identico",
+    confirmUpgrade: "Conferma aggiornamento catalogo",
+    preview: "Anteprima delle revisioni da mettere in coda. Stampante {{printer}}, processo {{process}}, filamenti {{filaments}}.",
+    confirm: "Conferma nuovo slicing",
+    saved: "Risultato dello slicing salvato",
+    progress: "Slicing in corso",
+    failed: "Slicing non riuscito",
+    cancelled: "Slicing annullato",
+    back: "Torna all’origine",
+    print: "Stampa risultato salvato",
+    settingsHint: "Queste impostazioni appartengono a questo lavoro. Ripeti lo slicing per modificare il risultato.",
+    unverified: "Impossibile verificare le impostazioni salvate. Torna all’origine per ripetere lo slicing.",
+    settings: "Impostazioni di slicing salvate",
+    printer: "Profilo stampante",
+    process: "Profilo processo",
+    filaments: "Profili filamento",
+    unavailable: "Non disponibile",
+    plate: "Piatto",
+    allPlates: "Tutti i piatti",
+    bed: "Tipo di piano",
+    arrange: "Disponi",
+    on: "Attivo",
+    off: "Disattivo",
+    overrides: "Modifiche al processo",
+    objects: "Oggetti salvati",
+    position: "Posizione",
+    rotation: "Rotazione",
+    scale: "Scala",
+    hidden: "Nascosto",
+    flat: "Appoggia sul piano",
+    toolpath: "Anteprima del percorso salvato",
+    noToolpath: "Percorso salvato non disponibile.",
+    nonRectangular: "Il piatto non è rettangolare. L’anteprima non può verificare se il percorso rientra nel piatto.",
+    estimates: "Stime di slicing",
+    time: "Tempo stimato",
+    material: "Filamento stimato",
+    output: "File di slicing salvato",
+    savedLibrary: "Salvato nel gestore file",
+    savedArchive: "Salvato negli archivi di stampa",
+    openLibrary: "Apri gestore file",
+    openArchive: "Apri archivi di stampa",
+    download: "Scarica slicing",
+    stale: "Questo è lo slicing precedente. Ripeti lo slicing per salvare le modifiche.",
+    downloadError: "Impossibile scaricare lo slicing. Riprova.",
+    storageError: "Impossibile salvare i modelli in questo browser.",
+  },
   slicerCatalog: {
     savedMappings: "Associazioni di compatibilità salvate",
     profileUnavailable: "Profilo non disponibile",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} oggetti",
   },
   printerSlicerBindings: {
+    mixedBatch: 'Questo gruppo contiene altri profili. Controlla l’intero gruppo in Profili.',
     title: "Profilo slicer",
     subtitle: "Quale profilo stampante dello slicer corrisponde a questa stampante. Necessario prima che LayerCove possa fare lo slicing per essa.",
     permissionRequired: "Le modifiche alle associazioni richiedono PRINTERS_UPDATE.",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: 'Prima pagina',
+    lastPage: 'Ultima pagina',
     save: 'Salva',
     saving: 'Salvataggio...',
     cancel: 'Annulla',
@@ -692,7 +756,7 @@ export default {
       manualEntry: 'Inserimento manuale',
       addFromCloud: 'Aggiungi da Cloud',
       subnetToScan: 'Sottorete da scansionare',
-      dockerNote: 'Docker rilevato. Inserisci la sottorete della stampante in notazione CIDR. Richiede network_mode: host in docker-compose.yml.',
+      dockerNote: 'Il rilevamento richiede che il contenitore riceva gli annunci delle stampanti locali. Altrimenti, aggiungi la stampante tramite indirizzo.',
       scanSubnet: 'Scansiona sottorete per stampanti',
       discoverNetwork: 'Trova stampanti in rete',
       scanningSubnet: 'Scansione sottorete per stampanti Bambu...',
@@ -702,7 +766,7 @@ export default {
       failedToStart: 'Avvio ricerca non riuscito',
       customSubnetOption: 'Sottorete personalizzata...',
       customSubnetLabel: 'Sottorete personalizzata (CIDR)',
-      customSubnetNote: 'Usa una sottorete personalizzata se la tua stampante è su una rete diversa da questo server. Le porte FTP (990) e MQTT (8883) devono essere raggiungibili attraverso il confine di routing.',
+      customSubnetNote: 'Scegli una sottorete locale. Per le stampanti su un’altra rete, inserisci l’indirizzo manualmente.',
     },
     // AMS Drying
     drying: {
@@ -1874,6 +1938,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: 'Prova le impostazioni SMTP salvate',
       smtpSettings: 'Configurazione SMTP',
       smtpHost: 'Server SMTP',
       smtpPort: 'Porta SMTP',
@@ -3074,6 +3139,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: 'Sostituire la sessione attuale con questa sessione chiosco di SpoolBuddy?',
     title: 'Login LayerCove',
     subtitle: 'Accedi al tuo account',
     username: 'Nome utente',
@@ -3192,7 +3258,7 @@ export default {
       setupCompleted: 'Configurazione completata',
       enterBothCredentials: 'Inserisci nome utente e password admin, oppure lascia entrambi vuoti per usare admin esistenti',
       passwordsDoNotMatch: 'Le password non coincidono',
-      passwordTooShort: 'La password deve essere di almeno 6 caratteri',
+      passwordTooShort: 'La password deve essere di almeno 8 caratteri',
     },
   },
 
@@ -3202,11 +3268,11 @@ export default {
     currentPassword: 'Password attuale',
     currentPasswordPlaceholder: 'Inserisci password attuale',
     newPassword: 'Nuova password',
-    newPasswordPlaceholder: 'Inserisci nuova password (min 6 caratteri)',
+    newPasswordPlaceholder: 'Inserisci nuova password (min 8 caratteri)',
     confirmPassword: 'Conferma nuova password',
     confirmPasswordPlaceholder: 'Conferma nuova password',
     passwordsDoNotMatch: 'Le password non coincidono',
-    passwordTooShort: 'La password deve essere di almeno 6 caratteri',
+    passwordTooShort: 'La password deve essere di almeno 8 caratteri',
     changing: 'Modifica in corso...',
     success: 'Password cambiata con successo',
     failed: 'Modifica password fallita',
@@ -5433,6 +5499,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: 'Reinserisci gli URL e le intestazioni nascosti per provare la connessione.',
+    reenterPassword: 'Reinserisci la password per testare la connessione.',
     offline: 'Offline',
     admin: 'Amministrazione',
     openPlugAdminPage: 'Apri pagina amministrazione presa',
@@ -5593,6 +5661,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: 'Reinserisci le credenziali per testare la configurazione modificata.',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5884,6 +5953,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: 'Vai a {{name}}',
+    open: 'Apri {{name}}',
+    rightClick: 'Clic destro',
     title: 'Scorciatoie da tastiera',
     navigation: 'Navigazione',
     archivesSection: 'Archivi',

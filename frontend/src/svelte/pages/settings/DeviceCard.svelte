@@ -28,6 +28,7 @@
   import { showToast } from '../../toast.svelte';
 
   function formatUptime(seconds: number): string {
+    if (!Number.isFinite(seconds)) return '—';
     if (seconds < 60) return `${seconds}s`;
     const m = Math.floor(seconds / 60);
     if (m < 60) return `${m}m`;
@@ -55,6 +56,7 @@
 
   let { device, onUnregister, isDeleting }: DeviceCardProps = $props();
 
+  const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
   const stats = $derived(device.system_stats);
 
   const mem = $derived(stats?.memory);
@@ -205,26 +207,26 @@
     <!-- System stats -->
     {#if stats}<div class="pt-2 border-t border-bambu-dark-tertiary">
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          {#if stats.cpu_temp_c !== undefined}<div class="flex items-center gap-2">
+          {#if finite(stats.cpu_temp_c)}<div class="flex items-center gap-2">
               <Thermometer class="w-3.5 h-3.5 text-bambu-gray" />
               <div>
                 <div class="text-bambu-gray">{$t('settings.spoolbuddy.cpuTemp')}</div>
                 <div class="text-white">{stats.cpu_temp_c.toFixed(1)}°C</div>
               </div>
             </div>{/if}
-          {#if stats.load_avg && stats.load_avg.length > 0}<div class="flex items-center gap-2">
+          {#if Array.isArray(stats.load_avg) && finite(stats.load_avg[0])}<div class="flex items-center gap-2">
               <Activity class="w-3.5 h-3.5 text-bambu-gray" />
               <div>
                 <div class="text-bambu-gray">{$t('settings.spoolbuddy.cpuLoad')}</div>
                 <div class="text-white">
                   {stats.load_avg[0].toFixed(2)}
-                  {stats.cpu_count
+                  {finite(stats.cpu_count) && stats.cpu_count > 0
                     ? ` / ${stats.cpu_count} (${Math.round((stats.load_avg[0] / stats.cpu_count) * 100)}%)`
                     : ''}
                 </div>
               </div>
             </div>{/if}
-          {#if mem && mem.percent !== undefined}<div class="flex items-center gap-2">
+          {#if mem && finite(mem.percent) && finite(mem.used_mb) && finite(mem.total_mb)}<div class="flex items-center gap-2">
               <Cpu class="w-3.5 h-3.5 text-bambu-gray" />
               <div>
                 <div class="text-bambu-gray">{$t('settings.spoolbuddy.memory')}</div>
@@ -233,7 +235,7 @@
                 </div>
               </div>
             </div>{/if}
-          {#if disk && disk.percent !== undefined}<div class="flex items-center gap-2">
+          {#if disk && finite(disk.percent) && finite(disk.used_gb) && finite(disk.total_gb)}<div class="flex items-center gap-2">
               <HardDrive class="w-3.5 h-3.5 text-bambu-gray" />
               <div>
                 <div class="text-bambu-gray">{$t('settings.spoolbuddy.disk')}</div>
@@ -242,7 +244,7 @@
                 </div>
               </div>
             </div>{/if}
-          {#if stats.system_uptime_s !== undefined}<div class="flex items-center gap-2">
+          {#if finite(stats.system_uptime_s)}<div class="flex items-center gap-2">
               <Clock class="w-3.5 h-3.5 text-bambu-gray" />
               <div>
                 <div class="text-bambu-gray">{$t('settings.spoolbuddy.systemUptime')}</div>

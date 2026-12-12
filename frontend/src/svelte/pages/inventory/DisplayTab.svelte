@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createTimer } from './timer';
   import { spoolbuddyApi, type SpoolBuddyDevice } from '../../../api/client';
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { t as translations } from '../../i18n';
   import { BLANK_OPTIONS } from './SpoolBuddySettingsPageTypes';
 
@@ -17,11 +17,16 @@
   let brightness = $state.raw(untrack(() => device.display_brightness));
   let blankTimeout = $state.raw(untrack(() => device.display_blank_timeout));
   let saved = $state.raw(false);
-  let debounceRef: ReturnType<typeof setTimeout> | undefined = undefined;
-  // Sync local state when device data updates from server
+  const debounce = createTimer();
+  let editing = false;
+  let revision = 0;
+  let writes = Promise.resolve();
+  onDestroy(() => { revision++; });
   $effect(() => {
-    brightness = device.display_brightness;
-    blankTimeout = device.display_blank_timeout;
+    const { display_brightness, display_blank_timeout } = device;
+    if (editing) return;
+    brightness = display_brightness;
+    blankTimeout = display_blank_timeout;
   });
   const showSaved = () => {
     saved = true;
@@ -29,12 +34,21 @@
   };
   const sendDisplayUpdate = (b: number, bt: number) => {
     const id = device.device_id;
-    if (debounceRef) clearTimeout(debounceRef);
-    debounceRef = setTimeout(() => {
-      spoolbuddyApi
-        .updateDisplay(id, b, bt)
-        .then(() => showSaved())
-        .catch((e) => console.error('Failed to update display:', e));
+    const edit = ++revision;
+    editing = true;
+    saved = false;
+    debounce.schedule(() => {
+      writes = writes.then(async () => {
+        if (edit !== revision) return;
+        try {
+          await spoolbuddyApi.updateDisplay(id, b, bt);
+          if (edit === revision) showSaved();
+        } catch (error) {
+          console.error('Failed to update display:', error);
+        } finally {
+          if (edit === revision) editing = false;
+        }
+      });
     }, 300);
   };
   const handleBrightnessChange = (value: number) => {
@@ -110,7 +124,7 @@
               : 'bg-zinc-700 text-zinc-300 hover:bg-zinc-600'
           }`}
         >
-          {opt.label}
+          {opt.value === 0 ? t('common.off') : opt.label}
         </button>
       {/each}
     </div>

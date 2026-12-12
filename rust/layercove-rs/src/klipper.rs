@@ -17,14 +17,18 @@ use client::{Client, config, invalid_response, send};
 
 /// Only an explicit per-printer opt-out applies to that Moonraker origin.
 /// The pinned addresses and redirect policy still apply to every request.
-pub(crate) async fn http_client(url: &url::Url, verify_tls: bool) -> ApiResult<reqwest::Client> {
+pub(crate) async fn http_client(
+    url: &url::Url,
+    verify_tls: bool,
+) -> ApiResult<crate::network::Client> {
     if verify_tls || url.scheme() != "https" {
         return crate::network::client(url).await;
     }
-    Ok(crate::network::builder(url)
-        .await?
-        .danger_accept_invalid_certs(true)
-        .build()?)
+    crate::network::with_builder(
+        url,
+        reqwest::Client::builder().danger_accept_invalid_certs(true),
+    )
+    .await
 }
 
 /// Probe only a validated printer configuration, before or after onboarding.

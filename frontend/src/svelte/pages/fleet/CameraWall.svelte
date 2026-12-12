@@ -76,7 +76,7 @@
             for (const entry of entries) {
               const id = Number((entry.target as HTMLElement).dataset.printerId);
               if (!Number.isFinite(id)) continue;
-              if (entry.isIntersecting) next.add(id);
+              if (entry.isIntersecting && entry.intersectionRatio >= 0.4) next.add(id);
               else next.delete(id);
             }
             return next;

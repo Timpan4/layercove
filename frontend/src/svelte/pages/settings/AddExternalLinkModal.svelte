@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { auth, hasPermission } from '../../auth.svelte';
   import { X, Save, Loader2, Upload, Trash2 } from '@lucide/svelte';
   import { api } from '../../../api/client';
   import { type ExternalLink, type ExternalLinkCreate, type ExternalLinkUpdate } from '../../../api/client';
@@ -14,6 +15,8 @@
     onClose: () => void;
   }
 
+  let createdId = $state<number>();
+  const canUpload = $derived(!auth.authEnabled || hasPermission('external_links:update'));
   let { link, onClose }: AddExternalLinkModalProps = $props();
 
   const isEditing = $derived(!!link);
@@ -50,12 +53,15 @@
   // Create mutation
   const createMutation = mutation({
     mutationFn: async (data: ExternalLinkCreate) => {
-      const created = await api.createExternalLink(data);
-      // If there's a pending icon file, upload it
-      if (pendingIconFile) {
-        return await api.uploadExternalLinkIcon(created.id, pendingIconFile);
+      if (createdId === undefined) {
+        const created = await api.createExternalLink(data);
+        createdId = created.id;
+        if (pendingIconFile) void queryClient.invalidateQueries({ queryKey: ['external-links'] });
       }
-      return created;
+      if (pendingIconFile) {
+        await api.uploadExternalLinkIcon(createdId, pendingIconFile);
+        void queryClient.invalidateQueries({ queryKey: ['external-link', String(createdId)] });
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['external-links'] });
@@ -69,21 +75,20 @@
   // Update mutation
   const updateMutation = mutation({
     mutationFn: async (data: ExternalLinkUpdate) => {
-      let updated = await api.updateExternalLink(link!.id, data);
-      // Handle icon changes
-      if (pendingIconFile) {
-        // Upload new icon
-        updated = await api.uploadExternalLinkIcon(link!.id, pendingIconFile);
-      } else if (!useCustomIcon && link?.custom_icon) {
-        // Remove custom icon if switching to preset
-        updated = await api.deleteExternalLinkIcon(link!.id);
+      const id = link!.id;
+      await api.updateExternalLink(id, data);
+      try {
+        if (pendingIconFile) {
+          await api.uploadExternalLinkIcon(id, pendingIconFile);
+        } else if (!useCustomIcon && link?.custom_icon) {
+          await api.deleteExternalLinkIcon(id);
+        }
+      } finally {
+        void queryClient.invalidateQueries({ queryKey: ['external-link', String(id)] });
+        void queryClient.invalidateQueries({ queryKey: ['external-links'] });
       }
-      return updated;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['external-links'] });
-      onClose();
-    },
+    onSuccess: () => onClose(),
     onError: (err: Error) => {
       error = err.message;
     },
@@ -217,7 +222,7 @@
       <div>
         <label for="external-link-name" class="block text-sm text-bambu-gray mb-1">Name *</label>
         <input
-          id="external-link-name"
+          id="external-link-name" disabled={createdId !== undefined}
           type="text"
           value={name}
           oninput={(e) => (name = e.currentTarget.value)}
@@ -231,7 +236,7 @@
       <div>
         <label for="external-link-url" class="block text-sm text-bambu-gray mb-1">URL *</label>
         <input
-          id="external-link-url"
+          id="external-link-url" disabled={createdId !== undefined}
           type="text"
           value={url}
           oninput={(e) => (url = e.currentTarget.value)}
@@ -248,7 +253,8 @@
         <button
           type="button"
           role="switch"
-          aria-checked={openInNewTab}
+          disabled={createdId !== undefined}
+              aria-checked={openInNewTab}
           aria-labelledby="external-link-open-in-new-tab-label"
           onclick={() => (openInNewTab = !openInNewTab)}
           class={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
@@ -267,7 +273,7 @@
       <div class="space-y-3">
         <span class="block text-sm text-bambu-gray">Icon</span>
 
-        <!-- Custom Icon Upload -->
+        {#if canUpload}<!-- Custom Icon Upload -->
         <div class="p-3 rounded-lg bg-bambu-dark border border-bambu-dark-tertiary">
           <div class="flex items-center justify-between mb-2">
             <span class="text-sm text-white">Custom Icon</span>
@@ -305,8 +311,9 @@
           <p class="text-xs text-bambu-gray">PNG, JPG, GIF, SVG, WebP, or ICO. Max 1MB.</p>
         </div>
 
+        {/if}
         <!-- Preset Icon Picker -->
-        {#if !useCustomIcon}<div>
+        {#if !useCustomIcon && createdId === undefined}<div>
             <span class="text-sm text-bambu-gray block mb-2">Or choose a preset icon</span>
             <IconPicker
               value={icon}
@@ -322,7 +329,7 @@
         <Button type="button" variant="secondary" onclick={onClose} class="flex-1">Cancel</Button>
         <Button type="submit" disabled={isPending} class="flex-1">
           {#if isPending}<Loader2 class="w-4 h-4 animate-spin" />{:else}<Save class="w-4 h-4" />{/if}
-          {isEditing ? 'Save' : 'Add'}
+          {createdId !== undefined ? $t('common.retry') : isEditing ? 'Save' : 'Add'}
         </Button>
       </div>
     </form>

@@ -106,6 +106,52 @@ fn trusted_hosts() -> Vec<String> {
     hosts
 }
 
+/// Host validation is global Laravel middleware. Attach identity only after
+/// that check so requests rejected for their Host never consume credentials.
+struct ResolveActor;
+
+impl laravel::http::Middleware for ResolveActor {
+    async fn handle(
+        &self,
+        mut request: laravel::http::Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        let Some(app) = request.extension::<App>().cloned() else {
+            return Ok(laravel::http::Response::new(ApiError::internal(
+                "Missing application state",
+            )));
+        };
+        let (headers, uri, method) = (
+            request.headers().clone(),
+            request.uri().clone(),
+            request.method().clone(),
+        );
+        // Restore handlers acquire exclusive storage access themselves. Other
+        // requests share the worker's read lock, including during authentication.
+        let restore = method == Method::POST
+            && (uri.path() == "/api/v1/settings/restore"
+                || uri
+                    .path()
+                    .strip_prefix("/api/v1/local-backup/backups/")
+                    .and_then(|path| path.strip_suffix("/restore"))
+                    .is_some_and(|name| !name.is_empty() && !name.contains('/')));
+        let _storage = if restore {
+            None
+        } else {
+            match crate::settings::storage_guard(&app) {
+                Ok(guard) => Some(guard),
+                Err(error) => return Ok(laravel::http::Response::new(error)),
+            }
+        };
+        let actor = match auth::authenticate(&app, &headers, &uri, &method).await {
+            Ok(actor) => actor,
+            Err(error) => return Ok(laravel::http::Response::new(error)),
+        };
+        request.extensions_mut().insert(actor);
+        Ok(next.run(request).await)
+    }
+}
+
 pub fn application() -> ApiResult<Application> {
     let hosts = trusted_hosts();
     let application = Application::configure()
@@ -117,6 +163,7 @@ pub fn application() -> ApiResult<Application> {
         .with_middleware(move |mw, _| {
             mw.trust_hosts(hosts);
             mw.append(LimitUploads::megabytes(1025));
+            mw.append(ResolveActor);
         })
         .with_routing(|routes, _| {
             routes.api_prefix("/api/v1").api(api);
@@ -282,8 +329,6 @@ async fn run_api(web: &Web, mut request: Request) -> ApiResult<Response> {
         let path = request.uri().path().trim_end_matches('/').to_owned();
         set_path(&mut request, &path)?;
     }
-    let actor = auth::authenticate(app, request.headers(), request.uri(), request.method()).await?;
-    request.extensions_mut().insert(actor);
     request.extensions_mut().insert(app.clone());
     // Re-enter Laravel with the normalized URI. The generated WebSocket upgrade
     // and streaming response bodies remain intact.

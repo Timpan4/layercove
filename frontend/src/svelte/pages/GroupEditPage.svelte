@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { ArrowLeft, Save, Loader2, Search, Check, Minus, Shield, AlertTriangle } from '@lucide/svelte';
   import { api } from '../../api/client';
   import { type Permission, type PermissionCategory } from '../../api/client';
@@ -23,6 +24,8 @@
   let search = $state('');
 
   let initialized = $state(false);
+  let active = true;
+  onDestroy(() => { active = false; });
 
   const groupDataRequest = createQuery(() => ({
     queryKey: ['group', id],
@@ -53,7 +56,7 @@
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['group'] });
       showToast($t('groups.toast.created'));
-      navigate('/settings?tab=users');
+      if (active) navigate('/settings?tab=users');
     },
     onError: (error: Error) => {
       showToast(error.message, 'error');
@@ -77,7 +80,7 @@
         queryClient.setQueryData(['group', id], updatedGroup);
       }
       showToast($t('groups.toast.updated'));
-      navigate('/settings?tab=users');
+      if (active) navigate('/settings?tab=users');
     },
     onError: (error: Error) => {
       showToast(error.message, 'error');
@@ -87,6 +90,7 @@
   const isSaving = $derived(createMutation.isPending || updateMutation.isPending);
 
   const handleSave = () => {
+    if (!permissionsData || (isEditing && (!groupData || !initialized)) || isSaving) return;
     if (!name.trim()) {
       showToast($t('groups.toast.enterGroupName'), 'error');
       return;
@@ -152,7 +156,13 @@
   const totalPermissions = $derived(permissionsData?.all_permissions.length ?? 0);
 </script>
 
-{#if groupLoading || permissionsLoading}
+{#if (isEditing && !groupData && groupDataRequest.current.isError) || (!permissionsData && permissionsDataRequest.current.isError)}
+  <p role="alert">{groupDataRequest.current.error?.message ?? permissionsDataRequest.current.error?.message}</p>
+  <Button onclick={() => {
+    if (isEditing && !groupData) void groupDataRequest.current.refetch();
+    if (!permissionsData) void permissionsDataRequest.current.refetch();
+  }}>{$t('common.retry')}</Button>
+{:else if groupLoading || permissionsLoading}
   <div class="flex items-center justify-center py-16">
     <Loader2 class="w-8 h-8 text-bambu-green animate-spin" />
   </div>

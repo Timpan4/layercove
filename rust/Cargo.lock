@@ -2691,6 +2691,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rumqttc",
+ "rustix",
  "serde",
  "serde_json",
  "sha1 0.10.7",

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { backdrop, activate } from './dom';
 
   import { queryKeys } from '../../../api/queryKeys';
@@ -17,6 +18,8 @@
   let pendingSkip = $state.raw<{
     id: number;
     name: string;
+    printerId: number;
+    job: string;
   } | null>(null);
   let enlarged = $state.raw(false);
   const statusQuery = createQuery(() => ({
@@ -33,6 +36,38 @@
     refetchInterval: isOpen ? 5000 : false,
   }));
   const { data: objectsData, refetch: refetchObjects } = $derived(objectsDataQuery.current);
+  const job = $derived(JSON.stringify([
+    status?.current_archive_id, status?.current_plate_id, status?.current_print,
+    status?.subtask_name, status?.gcode_file,
+  ]));
+  const canConfirm = $derived(
+    isOpen && pendingSkip !== null && pendingSkip.printerId === printerId &&
+    pendingSkip.job === job && status?.connected === true && statusQuery.current.isSuccess &&
+    (status.state === 'RUNNING' || status.state === 'PAUSE') && (status.layer_num ?? 0) > 1 &&
+    hasPermission('printers:control') && objectsDataQuery.current.isSuccess &&
+    objectsData?.objects.some((obj) => obj.id === pendingSkip?.id && obj.name === pendingSkip?.name && !obj.skipped)
+  );
+  $effect(() => {
+    if (!isOpen) enlarged = false;
+    if (pendingSkip && !canConfirm) pendingSkip = null;
+  });
+  onDestroy(() => { pendingSkip = null; });
+  let validating = $state(false);
+  async function confirmSkip() {
+    const selection = pendingSkip;
+    if (!selection || !canConfirm || validating || skipObjectsMutation.isPending) return;
+    validating = true;
+    try {
+      const [latest, objects] = await Promise.all([statusQuery.current.refetch(), refetchObjects()]);
+      if (latest.isError || objects.isError) {
+        showToast($t('printers.toast.failedToSkipObjects'), 'error');
+      } else if (pendingSkip === selection && canConfirm) {
+        skipObjectsMutation.mutate([selection.id]);
+      }
+    } finally {
+      validating = false;
+    }
+  }
   const skipObjectsMutation = createMutation({
     mutationFn: (objectIds: number[]) => api.skipObjects(printerId, objectIds),
     onSuccess: (data) => {
@@ -84,7 +119,12 @@
         </button>
       </div>
 
-      {#if !objectsData}<div class="flex items-center justify-center py-12">
+      {#if !objectsData && objectsDataQuery.current.isError}
+        <div role="alert" class="py-12 text-center">
+          {objectsDataQuery.current.error.message || $t('common.error')}
+          <button type="button" class="ml-2 underline" onclick={() => refetchObjects()}>{$t('common.retry')}</button>
+        </div>
+      {:else if !objectsData}<div class="flex items-center justify-center py-12">
           <Loader2 class="w-5 h-5 animate-spin text-bambu-gray" />
         </div>{:else}{#if objectsData.objects.length === 0}<div class="text-center py-8 px-4 text-bambu-gray">
             <p class="text-sm">{$t('printers.noObjectsFound')}</p>
@@ -244,6 +284,8 @@
                     {#if !obj.skipped}<button
                         onclick={() =>
                           (pendingSkip = {
+                            printerId,
+                            job,
                             id: obj.id,
                             name: obj.name,
                           })}
@@ -279,8 +321,8 @@
         name: pendingSkip.name,
       })}
       confirmText={$t('printers.skipObjects.skip')}
-      isLoading={skipObjectsMutation.isPending}
-      onConfirm={() => pendingSkip && skipObjectsMutation.mutate([pendingSkip.id])}
+      isLoading={validating || skipObjectsMutation.isPending}
+      onConfirm={confirmSkip}
       onCancel={() => (pendingSkip = null)}
     />{/if}
 

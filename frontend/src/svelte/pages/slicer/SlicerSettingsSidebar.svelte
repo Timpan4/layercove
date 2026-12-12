@@ -15,6 +15,8 @@
     ),
   );
   const scopes: SettingsScope[] = $derived(props.supportsObjectState ? ['global', 'object'] : ['global']);
+  const selected = $derived(props.objects?.find((object) => object.id === props.selectedObjectId));
+  const disabled = $derived(props.scope === 'object' && (!selected || selected.locked));
   // One vertical scroller keeps expanded catalogs, confirmation, and process settings reachable.
 </script>
 
@@ -125,109 +127,76 @@
             </button>
           </div>
         {/each}
-        {#each visible as field (field.key)}
-          <label
-            title={field.description}
-            class="flex min-h-12 items-center justify-between gap-3 border-t border-white/8 py-2 text-xs text-bambu-gray-light"
-          >
-            <span class="min-w-0 flex-1 truncate">{field.label}</span>
-            {#if field.kind === 'boolean'}
-              <input
-                type="checkbox"
-                checked={field.value === 'true'}
-                onchange={(event) => props.onSettingChange(field.key, String(event.currentTarget.checked))}
-                class="h-5 w-5 accent-bambu-green"
-              />
-            {:else}
-              {#if field.kind === 'number'}{#key props.scope === 'object' ? props.selectedObjectId : 'global'}
-                  <NumberSettingInput
-                    {field}
-                    onChange={(value) => props.onSettingChange(field.key, value)}
-                    className="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
-                  />
-                {/key}
-              {:else}
-                <input
-                  type="text"
-                  value={field.value}
-                  oninput={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
-                  class="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
-                />
-              {/if}
-            {/if}
-          </label>
-        {/each}
-      </div>
-    {:else}
-      <div class="flex shrink-0 overflow-x-auto border-b border-white/10 px-2">
-        {#each props.pages as item (item.id)}
-          <button
-            type="button"
-            onclick={() => props.onPageChange(item.id)}
-            class={`min-h-11 shrink-0 border-b-2 px-3 text-xs ${page?.id === item.id ? 'border-bambu-green text-white' : 'border-transparent text-bambu-gray'}`}
-          >
-            {item.label}
-          </button>
-        {/each}
-      </div>
-      <div class="px-3 pb-8">
-        {#each page?.groups as group}{@const fields = visible.filter((setting) =>
-            group.options.includes(setting.key),
-          )}
-          {#if fields.length}
-            <section class="pt-3">
-              <h3 class="border-b border-white/10 pb-1.5 text-[11px] font-semibold text-white">
-                {group.label}
-              </h3>
-              {#each fields as field (field.key)}
-                <label
-                  title={field.description}
-                  class="flex min-h-12 items-center justify-between gap-3 border-b border-white/8 py-2 text-xs text-bambu-gray-light"
-                >
-                  <span class="min-w-0 flex-1 truncate">{field.label}</span>
-                  {#if field.kind === 'boolean'}
-                    <input
-                      type="checkbox"
-                      checked={field.value === 'true'}
-                      onchange={(event) =>
-                        props.onSettingChange(field.key, String(event.currentTarget.checked))}
-                      class="h-5 w-5 accent-bambu-green"
-                    />
-                  {:else}
-                    {#if field.kind === 'select'}<select
-                        value={field.value}
-                        onchange={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
-                        class="min-h-9 max-w-40 rounded-sm border border-white/10 bg-[#35363b] px-2 text-xs text-white outline-none focus:border-bambu-green"
-                      >
-                        {#each field.choices as choice (choice.value)}
-                          <option value={choice.value}>{humanizeEnumLabel(choice.label)}</option>
-                        {/each}
-                      </select>
-                    {:else}
-                      {#if field.kind === 'number'}{#key props.scope === 'object' ? props.selectedObjectId : 'global'}
-                          <NumberSettingInput
-                            {field}
-                            onChange={(value) => props.onSettingChange(field.key, value)}
-                            className="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
-                          />
-                        {/key}
-                      {:else}
-                        <input
-                          type="text"
-                          value={field.value}
-                          oninput={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
-                          class="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
-                        />
-                      {/if}
-                    {/if}
-                  {/if}
-                </label>
-              {/each}
-            </section>
-          {/if}
-        {/each}
       </div>
     {/if}
+    <div class="flex shrink-0 overflow-x-auto border-b border-white/10 px-2">
+      {#each props.pages as item (item.id)}
+        <button
+          type="button"
+          onclick={() => props.onPageChange(item.id)}
+          class={`min-h-11 shrink-0 border-b-2 px-3 text-xs ${page?.id === item.id ? 'border-bambu-green text-white' : 'border-transparent text-bambu-gray'}`}
+        >
+          {item.label}
+        </button>
+      {/each}
+    </div>
+    <fieldset {disabled} class="min-w-0 px-3 pb-8">
+      {#each page?.groups as group}{@const fields = visible.filter((setting) =>
+          group.options.includes(setting.key),
+        )}
+        {#if fields.length}
+          <section class="pt-3">
+            <h3 class="border-b border-white/10 pb-1.5 text-[11px] font-semibold text-white">
+              {group.label}
+            </h3>
+            {#each fields as field (field.key)}
+              <label
+                title={field.description}
+                class="flex min-h-12 items-center justify-between gap-3 border-b border-white/8 py-2 text-xs text-bambu-gray-light"
+              >
+                <span class="min-w-0 flex-1 truncate">{field.label}</span>
+                {#if field.kind === 'boolean'}
+                  <input
+                    type="checkbox"
+                    checked={field.value === 'true'}
+                    onchange={(event) =>
+                      props.onSettingChange(field.key, String(event.currentTarget.checked))}
+                    class="h-5 w-5 accent-bambu-green"
+                  />
+                {:else}
+                  {#if field.kind === 'select'}<select
+                      value={field.value}
+                      onchange={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
+                      class="min-h-9 max-w-40 rounded-sm border border-white/10 bg-[#35363b] px-2 text-xs text-white outline-none focus:border-bambu-green"
+                    >
+                      {#each field.choices as choice (choice.value)}
+                        <option value={choice.value}>{humanizeEnumLabel(choice.label)}</option>
+                      {/each}
+                    </select>
+                  {:else}
+                    {#if field.kind === 'number'}{#key props.scope === 'object' ? props.selectedObjectId : 'global'}
+                        <NumberSettingInput
+                          {field}
+                          onChange={(value) => props.onSettingChange(field.key, value)}
+                          className="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
+                        />
+                      {/key}
+                    {:else}
+                      <input
+                        type="text"
+                        value={field.value}
+                        oninput={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
+                        class="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
+                      />
+                    {/if}
+                  {/if}
+                {/if}
+              </label>
+            {/each}
+          </section>
+        {/if}
+      {/each}
+    </fieldset>
     {@render props.children?.()}
   </section>
 </aside>

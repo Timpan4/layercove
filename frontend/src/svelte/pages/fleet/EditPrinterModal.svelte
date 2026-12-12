@@ -17,7 +17,7 @@
   import { t } from '../../i18n';
   import { hasPermission } from '../../auth.svelte';
   import { showToast } from '../../toast.svelte';
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
   let {
     printer,
@@ -91,6 +91,17 @@
     enabled: isMoonraker,
   }));
   const { data: spoolmanSpools = [] } = $derived(spoolmanSpoolsQuery.current);
+  const initialPort = untrack(() => moonrakerPort);
+  const connectionChanged = $derived(
+    moonraker.base_url !== (printer.moonraker_config?.base_url ?? '') ||
+    moonraker.websocket_url_override !== (printer.moonraker_config?.websocket_url_override ?? '') ||
+    moonraker.api_key !== '' || moonraker.authorization !== '' ||
+    moonraker.tls_verify !== (printer.moonraker_config?.tls_verify ?? true) ||
+    networkSiteId !== String(printer.network_site_id ?? '') ||
+    networkSiteLanIp !== (printer.network_site_lan_ip ?? '') || moonrakerPort !== initialPort
+  );
+  let dismissed = false;
+  onDestroy(() => { dismissed = true; });
   let connectionResult = $state.raw<string | null>(null);
   let checkingSave = $state.raw(false);
   let saveWarning = $state.raw<PrinterDiagnosticResult | null>(null);
@@ -124,7 +135,7 @@
     void [onClose];
     return untrack(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
+        if (e.key === 'Escape' && !confirmMidPrintSave) onClose();
       };
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
@@ -196,6 +207,7 @@
     updateMutation.mutate(data);
   };
   const testConnection = async () => {
+    if (connectionChanged) return;
     connectionResult = null;
     try {
       const result = await api.testMoonrakerConnection(printer.id);
@@ -206,6 +218,7 @@
   };
   const handleSubmit = async (e: SubmitEvent) => {
     e.preventDefault();
+    if (checkingSave || updateMutation.isPending) return;
     if (networkSiteId && !selectedNetworkSite) {
       networkSiteError = $t('common.error');
       return;
@@ -234,7 +247,7 @@
     } finally {
       checkingSave = false;
     }
-    doSave();
+    if (!dismissed) doSave();
   };
 </script>
 
@@ -478,12 +491,13 @@
           </div>
           <button
             type="button"
+            disabled={connectionChanged}
             onclick={testConnection}
             class="w-full rounded-lg border border-bambu-dark-tertiary px-3 py-2 text-sm text-bambu-gray hover:text-white"
           >
             {$t('printers.moonrakerTestConnection')}
           </button>
-          {#if connectionResult}<p role="status" class="text-sm text-bambu-gray">{connectionResult}</p>{/if}
+          {#if connectionResult && !connectionChanged}<p role="status" class="text-sm text-bambu-gray">{connectionResult}</p>{/if}
           <label
             for="edit_moonraker_external_camera_enabled"
             class="flex items-center gap-2 text-sm text-bambu-gray"

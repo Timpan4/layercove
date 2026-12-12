@@ -1,6 +1,8 @@
 use super::*;
 use tokio::io::AsyncReadExt;
 
+pub(super) const MAX_DEPTH: usize = 64;
+
 pub(super) fn descendants(rows: &[Value], roots: impl IntoIterator<Item = i64>) -> HashSet<i64> {
     let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
     for row in rows {
@@ -100,10 +102,10 @@ pub(super) async fn tree(
     fn branch(
         children: &mut HashMap<Option<i64>, Vec<Value>>,
         parent: Option<i64>,
-        depth: u32,
+        depth: usize,
     ) -> ApiResult<Value> {
         let mut nodes = children.remove(&parent).unwrap_or_default();
-        if depth > 64 && !nodes.is_empty() {
+        if depth > MAX_DEPTH && !nodes.is_empty() {
             return Err(ApiError::bad("Folder nesting is too deep"));
         }
         for node in &mut nodes {
@@ -153,16 +155,23 @@ pub(super) async fn validate_parent(
     tx: &mut Tx,
     folder: Option<i64>,
     mut parent: Option<i64>,
-) -> ApiResult<()> {
+) -> ApiResult<usize> {
     let mut seen = HashSet::new();
     while let Some(pid) = parent {
         if Some(pid) == folder || !seen.insert(pid) {
             return Err(ApiError::bad("Cannot move folder into its own subtree"));
         }
-        if seen.len() > 64 {
+        if seen.len() > MAX_DEPTH {
             return Err(ApiError::bad("Folder nesting is too deep"));
         }
         parent = tx.get(FOLDERS, pid).await?["parent_id"].as_i64();
+    }
+    Ok(seen.len())
+}
+
+pub(super) async fn check_height(tx: &mut Tx, parent: Option<i64>, levels: usize) -> ApiResult<()> {
+    if levels > 0 && validate_parent(tx, None, parent).await? + levels > MAX_DEPTH + 1 {
+        return Err(ApiError::bad("Folder nesting is too deep"));
     }
     Ok(())
 }
@@ -180,7 +189,24 @@ async fn save(app: &App, actor: &Actor, folder: Option<i64>, input: Value) -> Re
     }
     if !input["parent_id"].is_null() {
         let parent = as_id(&input["parent_id"])?;
-        validate_parent(&mut tx, folder, parent).await?;
+        let depth = validate_parent(&mut tx, folder, parent).await?;
+        if let Some(fid) = folder {
+            let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+            for row in tx.list(FOLDERS).await? {
+                if let Some(parent) = row["parent_id"].as_i64() {
+                    children.entry(parent).or_default().push(id(&row)?);
+                }
+            }
+            let mut stack = vec![(fid, depth)];
+            while let Some((id, level)) = stack.pop() {
+                if level > MAX_DEPTH {
+                    return Err(ApiError::bad("Folder nesting is too deep"));
+                }
+                if let Some(kids) = children.remove(&id) {
+                    stack.extend(kids.into_iter().map(|child| (child, level + 1)));
+                }
+            }
+        }
         changes["parent_id"] = json!(parent);
     }
     if !input["project_id"].is_null() {
@@ -251,10 +277,9 @@ pub(super) async fn readme(
         })
         .ok_or_else(|| ApiError::not_found("No markdown description in folder"))?;
     const MAX: usize = 512 * 1024;
-    let path = storage::source(&app, &markdown).await?;
+    let file = storage::source(&app, &markdown).await?;
     let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
+    tokio::fs::File::from_std(file)
         .take(524_289)
         .read_to_end(&mut bytes)
         .await?;

@@ -110,7 +110,12 @@
             <Plus class="h-4 w-4" />{$t('common.add')}
           </Button>
         </form>{/if}
-      {#if isLoading}<p class="text-sm text-bambu-gray">
+      {#if sitesRequest.current.isError && !sitesRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {sitesRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => sitesRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading}<p class="text-sm text-bambu-gray">
           {$t('common.loading')}
         </p>{:else}{#if sites.length === 0}<p class="text-sm text-bambu-gray">
             {$t('networkSites.empty')}

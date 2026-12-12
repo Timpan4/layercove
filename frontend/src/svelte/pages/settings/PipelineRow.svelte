@@ -2,8 +2,6 @@
   import { untrack } from 'svelte';
   import { AlertTriangle, Check, Edit2, Printer as PrinterIcon, Trash2, X } from '@lucide/svelte';
   import {
-    api,
-    type PipelineRun,
     type PresetRef,
     type Printer as PrinterType,
     type SlicerPipeline,
@@ -12,7 +10,6 @@
   import RunStatusBadge from './RunStatusBadge.svelte';
   import PresetLine from './PresetLine.svelte';
   import { t } from '../../i18n';
-  import { createQuery } from '../inventory/query.svelte';
 
   function resolveName(
     presets: UnifiedPresetsResponse | undefined,
@@ -44,7 +41,7 @@
       target_kind?: 'specific_printer' | 'printer_class';
       target_model_class?: string | null;
       fanout_strategy?: 'max_parallel' | 'fill_one_first' | 'round_robin';
-    }) => void;
+    }) => Promise<boolean>;
     onDelete: () => void;
     saving: boolean;
     deleting: boolean;
@@ -76,17 +73,7 @@
     Array.from(new Set(printers.map((p) => p.model).filter((m): m is string => !!m))).sort(),
   );
 
-  // Recent runs for the inline last-run summary. ``enabled: editing === false``
-  // avoids re-querying every keystroke while the editor is open.
-  const runsListRequest = createQuery(() => ({
-    queryKey: ['pipeline-runs', pipeline.id],
-    queryFn: () => api.listPipelineRuns(pipeline.id, 1),
-    enabled: !editing,
-    refetchInterval: 15_000,
-  }));
-  const { data: runsList } = $derived(runsListRequest.current);
-
-  const lastRun: PipelineRun | undefined = $derived(runsList?.runs?.[0]);
+  const lastRun = $derived(pipeline.last_run);
 
   const printerName = $derived(resolveName(presets, 'printer', pipeline.printer_preset));
 
@@ -123,29 +110,29 @@
     isClassTargeting ? !pipeline.target_model_class : pipeline.target_printer_id === null,
   );
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const trimmedName = draftName.trim();
-    if (!trimmedName) return;
-    onSave({
+    if (!trimmedName || saving) return;
+    const saved = await onSave({
       name: trimmedName,
       description: draftDescription.trim() || null,
       target_kind: draftTargetKind,
       // Backend treats 0 as "clear"; null in TS maps to that intent.
       target_printer_id: draftTargetKind === 'specific_printer' ? (draftTargetPrinterId ?? 0) : 0,
-      target_model_class: draftTargetKind === 'printer_class' ? draftTargetModelClass || null : null,
+      target_model_class: draftTargetKind === 'printer_class' ? draftTargetModelClass : '',
       fanout_strategy: draftFanout,
     });
-    editing = false;
+    if (saved) editing = false;
   };
 
-  const handleCancel = () => {
+  const handleEdit = () => {
     draftName = pipeline.name;
     draftDescription = pipeline.description ?? '';
     draftTargetPrinterId = pipeline.target_printer_id;
     draftTargetKind = pipeline.target_kind === 'printer_class' ? 'printer_class' : 'specific_printer';
     draftTargetModelClass = pipeline.target_model_class ?? '';
     draftFanout = pipeline.fanout_strategy ?? 'max_parallel';
-    editing = false;
+    editing = true;
   };
 </script>
 
@@ -334,7 +321,8 @@
           <Check class="w-4 h-4" />
         </button>
         <button
-          onclick={handleCancel}
+          disabled={saving}
+            onclick={() => (editing = false)}
           aria-label={$t('settings.pipelines.action.cancel', 'Cancel')}
           class="p-1.5 text-bambu-gray hover:bg-bambu-dark-tertiary rounded"
         >
@@ -342,7 +330,7 @@
         </button>
       {:else}
         <button
-          onclick={() => (editing = true)}
+          onclick={handleEdit}
           aria-label={$t('settings.pipelines.action.rename', 'Rename')}
           class="p-1.5 text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary rounded"
         >

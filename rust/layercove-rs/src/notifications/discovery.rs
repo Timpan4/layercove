@@ -97,9 +97,28 @@ async fn scan(
     Ok(Json(progress(&data)))
 }
 
-async fn identify(ip: String) -> Option<Value> {
-    let p = json!({"ip_address":ip});
-    let power = super::devices::tasmota(&p, "Power").await.ok()?;
+#[cfg(test)]
+#[tokio::test]
+async fn metadata_timeout_keeps_a_confirmed_outlet() {
+    let device = identify(
+        "127.0.0.1".into(),
+        Duration::from_millis(20),
+        async { Ok(json!({"POWER":"ON"})) },
+        std::future::pending(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(device["name"], "Tasmota (127.0.0.1)");
+    assert_eq!(device["state"], "ON");
+}
+
+async fn identify(
+    ip: String,
+    timeout: Duration,
+    power: impl Future<Output = ApiResult<Value>>,
+    details: impl Future<Output = ApiResult<Value>>,
+) -> Option<Value> {
+    let power = tokio::time::timeout(timeout, power).await.ok()?.ok()?;
     let state = power
         .get("POWER")
         .or_else(|| power.get("POWER1"))?
@@ -107,8 +126,10 @@ async fn identify(ip: String) -> Option<Value> {
     if !matches!(state, "ON" | "OFF") {
         return None;
     }
-    let details = super::devices::tasmota(&p, "Status 0")
+    let details = tokio::time::timeout(timeout, details)
         .await
+        .ok()
+        .and_then(Result::ok)
         .unwrap_or_default();
     let status = &details["Status"];
     let name = status["DeviceName"]
@@ -127,9 +148,19 @@ async fn batch(app: &App, data: Value) -> ApiResult<()> {
     let timeout = Duration::from_secs_f64(data["timeout"].as_f64().unwrap_or(1.).clamp(0.1, 5.));
     let network = string(&data, "network");
     let found: Vec<_> = stream::iter(start + 1..=end)
-        .map(|host| tokio::time::timeout(timeout, identify(format!("{network}.{host}"))))
+        .map(|host| async move {
+            let ip = format!("{network}.{host}");
+            let p = json!({"ip_address":ip});
+            identify(
+                ip,
+                timeout,
+                devices::tasmota(&p, "Power"),
+                devices::tasmota(&p, "Status 0"),
+            )
+            .await
+        })
         .buffer_unordered(16)
-        .filter_map(|result| async { result.ok().flatten() })
+        .filter_map(std::future::ready)
         .collect()
         .await;
     let mut tx = app.db.begin().await?;

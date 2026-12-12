@@ -165,6 +165,9 @@ async fn pending(app: &App, p: &Value) -> ApiResult<()> {
             }
         }
     }
+    // Dispatch takes this same lock before claiming the printer. Hold it
+    // through the OFF response and publication of the offline snapshot.
+    let _guard = app.printer_interlock(printer).await;
     // Consume this exact pending request before network I/O. A concurrent
     // restart, new print, reconfiguration, or manual control can invalidate it.
     let mut tx = app.db.begin().await?;
@@ -216,18 +219,23 @@ async fn claim(app: &App, key: &str, bucket: &str) -> ApiResult<bool> {
     Ok(true)
 }
 
-async fn plug_tick(app: &App, p: &Value, minute: &str) -> ApiResult<()> {
+async fn plug_tick(app: &App, p: &Value, minutes: &[String]) -> ApiResult<()> {
     if p["plug_type"] == "mqtt" {
         return Ok(());
     }
     let pid = id(p)?;
     if p["schedule_enabled"] == true {
-        for action in ["on", "off"] {
-            if p[format!("schedule_{action}_time")] == minute[11..]
-                && claim(app, &format!("schedule:{action}:{pid}"), minute).await?
+        // If both transitions elapsed, only apply the latest desired state.
+        for minute in minutes.iter().rev() {
+            if let Some(action) = ["on", "off"]
+                .into_iter()
+                .find(|action| p[format!("schedule_{action}_time")] == minute[11..])
             {
-                plugs::switch(app, p, action, false).await?;
-                return Ok(());
+                if claim(app, &format!("schedule:{action}:{pid}"), minute).await? {
+                    plugs::switch(app, p, action, false).await?;
+                    return Ok(());
+                }
+                break;
             }
         }
     }
@@ -280,7 +288,7 @@ async fn digest(app: &App, row: &Value, minute: &str) -> ApiResult<()> {
         }
         lines.push(String::new());
     }
-    delivery::send(
+    if !delivery::send(
         app,
         row,
         &delivery::Notification {
@@ -292,7 +300,10 @@ async fn digest(app: &App, row: &Value, minute: &str) -> ApiResult<()> {
             image: None,
         },
     )
-    .await?;
+    .await?
+    {
+        return Ok(());
+    }
     let mut tx = app.db.begin().await?;
     for entry in items {
         tx.delete_where(DIGEST, json!({"id":id(&entry)?,"provider_id":pid}))
@@ -301,16 +312,39 @@ async fn digest(app: &App, row: &Value, minute: &str) -> ApiResult<()> {
     tx.commit().await
 }
 
-async fn tick(app: &App) -> ApiResult<()> {
-    let minute = local_time().format("%Y-%m-%d %H:%M").to_string();
+fn schedule_minutes(previous: Option<DateTime<Utc>>, current: DateTime<Utc>) -> Vec<DateTime<Utc>> {
+    // Only catch up within this worker lifetime. Never replay a long outage.
+    let minute = |t: DateTime<Utc>| t.timestamp().div_euclid(60);
+    let elapsed = previous.map_or(1, |t| (minute(current) - minute(t)).clamp(1, 15));
+    (0..elapsed)
+        .rev()
+        .map(|n| current - chrono::Duration::minutes(n))
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn skipped_schedule_minutes_cross_midnight_without_replaying_the_previous_pass() {
+    let current = "2026-01-02T00:01:14Z".parse::<DateTime<Utc>>().unwrap();
+    let previous = current - chrono::Duration::minutes(3);
+    let minutes = schedule_minutes(Some(previous), current)
+        .into_iter()
+        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        minutes,
+        ["2026-01-01 23:59", "2026-01-02 00:00", "2026-01-02 00:01"]
+    );
+    assert_eq!(schedule_minutes(None, current), [current]);
+    assert!(schedule_minutes(Some(current - chrono::Duration::days(1)), current).len() <= 15);
+}
+
+async fn tick(app: &App, minutes: &[String]) -> ApiResult<()> {
     let plugs = app.db.find(PLUGS, json!({"enabled":true})).await?;
     stream::iter(plugs)
-        .for_each_concurrent(8, |p| {
-            let minute = &minute;
-            async move {
-                if plug_tick(app, &p, minute).await.is_err() {
-                    tracing::warn!(plug_id=?p["id"],"Smart plug automation failed");
-                }
+        .for_each_concurrent(8, |p| async move {
+            if plug_tick(app, &p, minutes).await.is_err() {
+                tracing::warn!(plug_id=?p["id"],"Smart plug automation failed");
             }
         })
         .await;
@@ -319,11 +353,16 @@ async fn tick(app: &App) -> ApiResult<()> {
         .db
         .find(
             PROVIDERS,
-            json!({"enabled":true,"daily_digest_enabled":true,"daily_digest_time":&minute[11..]}),
+            json!({"enabled":true,"daily_digest_enabled":true}),
         )
         .await?;
     for provider in providers {
-        if digest(app, &provider, &minute).await.is_err() {
+        if let Some(minute) = minutes
+            .iter()
+            .rev()
+            .find(|minute| provider["daily_digest_time"] == minute[11..])
+            && digest(app, &provider, minute).await.is_err()
+        {
             tracing::warn!(provider_id=?provider["id"],"Notification digest failed");
         }
     }
@@ -361,9 +400,16 @@ async fn energy(app: &App) -> ApiResult<()> {
 async fn schedules(app: &App) {
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut previous = None;
     loop {
         interval.tick().await;
-        if tick(app).await.is_err() {
+        let current = Utc::now();
+        let minutes = schedule_minutes(previous, current)
+            .into_iter()
+            .map(|t| local_at(t).format("%Y-%m-%d %H:%M").to_string())
+            .collect::<Vec<_>>();
+        previous = Some(current);
+        if tick(app, &minutes).await.is_err() {
             tracing::warn!("Failed to check notification schedules");
         }
     }
@@ -381,9 +427,13 @@ async fn snapshots(app: &App) {
 
 /// All long-lived futures are owned by the exclusive worker and dropped on shutdown.
 pub async fn worker(app: App) -> ApiResult<()> {
+    let receiver = app.notification_delivery.attach()?;
+    plugs::protect_legacy(&app).await?;
     templates::seed(&app).await?;
     tokio::select! {
+        biased;
         _=app.shutdown.cancelled()=>Ok(()),
+        _=events::deliveries(&app,receiver)=>Err(ApiError::internal("Notification delivery stopped")),
         _=schedules(&app)=>Err(ApiError::internal("Notification scheduler stopped")),
         _=snapshots(&app)=>Err(ApiError::internal("Energy scheduler stopped")),
         _=discovery::run(&app)=>Err(ApiError::internal("Discovery stopped")),

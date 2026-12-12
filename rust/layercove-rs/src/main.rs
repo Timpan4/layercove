@@ -36,11 +36,38 @@ async fn main() -> ExitCode {
 }
 
 async fn cli() -> ApiResult<()> {
-    const USAGE: &str = "Usage: layercove-rs [kiosk-bootstrap [--name NAME] [--force]]";
+    const USAGE: &str = "Usage: layercove-rs [kiosk-bootstrap [--name NAME] [--force] | kiosk-bind --device-id NAME --key-id NUMBER]";
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(|v| v.to_str()) {
         Some("--version") => println!("layercove-rs {}", layercove_rs::VERSION),
         Some("-h" | "--help") => println!("{USAGE}"),
+        Some("kiosk-bind") => {
+            let mut device = None;
+            let mut key = None;
+            while let Some(flag) = args.next() {
+                let value = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| ApiError::bad(USAGE))?;
+                match flag.to_str() {
+                    Some("--device-id") if device.is_none() => device = Some(value),
+                    Some("--key-id") if key.is_none() => {
+                        key = Some(
+                            value
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or_else(|| ApiError::bad(USAGE))?,
+                        );
+                    }
+                    _ => return Err(ApiError::bad(USAGE)),
+                }
+            }
+            let device = device.ok_or_else(|| ApiError::bad(USAGE))?;
+            let key = key.ok_or_else(|| ApiError::bad(USAGE))?;
+            layercove_rs::spools::bind_station(&open_app().await?, &device, key).await?;
+        }
         Some("kiosk-bootstrap") => {
             let mut name = "spoolbuddy-kiosk".to_owned();
             let mut force = false;

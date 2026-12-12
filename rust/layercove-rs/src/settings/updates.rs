@@ -7,6 +7,14 @@ mod tests {
     use super::*;
     use crate::testing::Server;
     use axum::{Router, routing::get};
+    #[test]
+    fn prereleases_sort_by_stage_then_sequence() {
+        let tags = ["1.2.3alpha10", "1.2.3b9", "1.2.3rc1", "1.2.3rc2", "1.2.3"];
+        for pair in tags.windows(2) {
+            assert!(parse(pair[0]) < parse(pair[1]), "{pair:?}");
+        }
+        assert_eq!(parse("1.2.3b1"), parse("1.2.3-beta.1"));
+    }
     #[tokio::test]
     async fn local_feed_handles_release_channels_and_persists_backoff() {
         let s = Server::start().await;
@@ -17,6 +25,9 @@ mod tests {
                 "/releases",
                 get(|| async {
                     Json(json!([
+                        {"tag_name":"v997.1.1","name":"Maintenance"},
+                        {"tag_name":"v1001.0.0","draft":true},
+                        {"tag_name":"unparseable"},
                         {"tag_name":"v999.0.0b1","name":"Beta"},
                         {"tag_name":"v998.1.0","name":"Stable"}
                     ]))
@@ -67,7 +78,15 @@ pub(super) async fn version() -> Json<Value> {
 
 // LayerCove also publishes four-component, beta and daily version strings.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
-struct Release([u64; 4], bool, u64);
+enum Stage {
+    Alpha,
+    Beta,
+    Rc,
+    Stable,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Release([u64; 4], Stage, u64);
 
 fn parse(tag: &str) -> Option<Release> {
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -77,7 +96,13 @@ fn parse(tag: &str) -> Option<Release> {
     let number = |i| m.get(i).map_or(Some(0), |s| s.as_str().parse::<u64>().ok());
     Some(Release(
         [number(1)?, number(2)?, number(3)?, number(4)?],
-        m.get(5).is_none(),
+        match m.get(5).map(|s| s.as_str()) {
+            Some("alpha") => Stage::Alpha,
+            Some("beta" | "b") => Stage::Beta,
+            Some("rc") => Stage::Rc,
+            None => Stage::Stable,
+            _ => return None,
+        },
         number(6)?,
     ))
 }
@@ -176,14 +201,21 @@ async fn fetch(app: &App, url: &str) -> ApiResult<Value> {
         if !status.is_success() {
             return Err(ApiError::unavailable("Release feed unavailable"));
         }
-        for release in serde_json::from_slice::<Vec<Value>>(&bytes)? {
-            let Some(tag) = release["tag_name"].as_str() else {
-                continue;
-            };
-            let Some(latest) = parse(tag) else { continue };
-            if release["draft"] == true || (!beta && (!latest.1 || release["prerelease"] == true)) {
-                continue;
-            }
+        let releases = serde_json::from_slice::<Vec<Value>>(&bytes)?;
+        let latest = releases
+            .iter()
+            .filter_map(|release| {
+                let tag = release["tag_name"].as_str()?;
+                let version = parse(tag)?;
+                if release["draft"] == true
+                    || (!beta && (version.1 != Stage::Stable || release["prerelease"] == true))
+                {
+                    return None;
+                }
+                Some((version, tag, release))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0));
+        if let Some((latest, tag, release)) = latest {
             let version = tag.trim_start_matches('v');
             let addon = configured("SUPERVISOR_TOKEN").is_some();
             return Ok(json!({

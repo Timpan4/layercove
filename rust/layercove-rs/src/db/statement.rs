@@ -14,11 +14,12 @@ enum Bind {
 
 /// SQL text is built solely from compiled schema names and fixed templates.
 /// Data, including JSON, is always a separate prepared statement argument.
-pub(super) struct Statement {
+pub(crate) struct Statement {
     pub sql: String,
-    pub table: &'static Table,
-    pg: bool,
+    pub(super) table: &'static Table,
+    pub(super) pg: bool,
     params: Vec<Bind>,
+    filtered: bool,
 }
 
 macro_rules! bind {
@@ -41,6 +42,7 @@ impl Statement {
             table: Table::lookup(table)?,
             pg: matches!(tx, Tx::Postgres(_)),
             params: vec![],
+            filtered: false,
         })
     }
     pub fn projection(&self) -> String {
@@ -69,7 +71,7 @@ impl Statement {
             format!("json_object({columns})")
         }
     }
-    fn bind(&mut self, kind: Kind, value: &Value) -> ApiResult<String> {
+    pub(super) fn bind(&mut self, kind: Kind, value: &Value) -> ApiResult<String> {
         let index = self.params.len() + 1;
         let placeholder = if self.pg {
             format!("${index}")
@@ -156,11 +158,94 @@ impl Statement {
             }
         }
         if !conditions.is_empty() {
-            self.sql.push_str(" WHERE ");
-            self.sql.push_str(&conditions.join(" AND "));
+            self.and_condition(&conditions.join(" AND "));
         }
         Ok(())
     }
+    // Only these helpers construct predicates. Values stay in the bind list
+    // and callers can select identifiers only from the compiled schema.
+    pub(super) fn and_condition(&mut self, sql: &str) {
+        self.sql
+            .push_str(if self.filtered { " AND " } else { " WHERE " });
+        self.sql.push_str(sql);
+        self.filtered = true;
+    }
+
+    pub(crate) fn in_ids(&mut self, field: &str, ids: &[i64]) -> ApiResult<()> {
+        let (name, kind) = self.table.column(field)?;
+        if !matches!(kind, Kind::Integer | Kind::Bigint) {
+            return Err(ApiError::internal("Expected an integer ID"));
+        }
+        if ids.is_empty() {
+            self.and_condition("1=0");
+            return Ok(());
+        }
+        let param = self.bind(Kind::Json, &serde_json::json!(ids))?;
+        let source = if self.pg {
+            format!("SELECT value::bigint FROM json_array_elements_text({param})")
+        } else {
+            format!("SELECT value FROM json_each({param})")
+        };
+        self.and_condition(&format!("\"{name}\" IN ({source})"));
+        Ok(())
+    }
+
+    fn timestamp(&self, name: &str) -> String {
+        // SQLite contains both legacy SQL datetimes and RFC3339 timestamps.
+        if self.pg {
+            format!("\"{name}\"")
+        } else {
+            format!("julianday(\"{name}\")")
+        }
+    }
+
+    fn compare_time(&mut self, field: &str, op: &str, time: &str) -> ApiResult<()> {
+        let (name, kind) = self.table.column(field)?;
+        if !matches!(kind, Kind::Timestamp | Kind::Instant) {
+            return Err(ApiError::internal("Expected a time column"));
+        }
+        let param = self.bind(kind, &Value::String(time.to_owned()))?;
+        let bound = if self.pg {
+            param
+        } else {
+            format!("julianday({param})")
+        };
+        self.and_condition(&format!("{} {op} {bound}", self.timestamp(name)));
+        Ok(())
+    }
+
+    pub(crate) fn at_or_after(&mut self, field: &str, time: &str) -> ApiResult<()> {
+        self.compare_time(field, ">=", time)
+    }
+
+    pub(crate) fn before(&mut self, field: &str, time: &str) -> ApiResult<()> {
+        self.compare_time(field, "<", time)
+    }
+
+    pub(crate) fn order(&mut self, field: &str, descending: bool) -> ApiResult<()> {
+        let (name, kind) = self.table.column(field)?;
+        let expression = if matches!(kind, Kind::Timestamp | Kind::Instant) {
+            self.timestamp(name)
+        } else {
+            format!("\"{name}\"")
+        };
+        let direction = if descending { "DESC" } else { "ASC" };
+        self.sql
+            .push_str(&format!(" ORDER BY {expression} {direction}"));
+        if name != "id" && self.table.columns.contains_key("id") {
+            self.sql.push_str(&format!(", \"id\" {direction}"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn page(&mut self, limit: usize, offset: usize) {
+        self.sql.push_str(&format!(
+            " LIMIT {} OFFSET {}",
+            limit.min(i64::MAX as usize),
+            offset.min(i64::MAX as usize)
+        ));
+    }
+
     pub fn insert(&mut self, values: &mut Map<String, Value>) -> ApiResult<()> {
         self.table.apply_defaults(values);
         let mut names = vec![];

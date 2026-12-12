@@ -1,5 +1,5 @@
 <script lang="ts" generics="T extends string">
-  import { backdrop } from './dom';
+  import { backdrop, dismissOnEscape } from './dom';
 
   import { ChevronDown } from '@lucide/svelte';
   import { type ToolbarDropdownOption } from './PrintersPageData';
@@ -17,12 +17,18 @@
     onChange: (value: T) => void;
     fullWidth?: boolean;
   } = $props();
+  let trigger = $state<HTMLButtonElement>();
+  function dismiss() {
+    isOpen = false;
+    trigger?.focus();
+  }
   let isOpen = $state.raw(false);
   const selectedOption = $derived(options.find((option) => option.value === value) ?? options[0]);
 </script>
 
-<div class={`relative ${fullWidth ? 'w-full min-w-0' : ''}`}>
+<div use:dismissOnEscape={isOpen ? dismiss : undefined} class={`relative ${fullWidth ? 'w-full min-w-0' : ''}`}>
   <button
+    bind:this={trigger}
     {id}
     aria-expanded={isOpen}
     type="button"
@@ -43,7 +49,7 @@
           type="button"
           onclick={() => {
             onChange(option.value);
-            isOpen = false;
+            dismiss();
           }}
           class={`w-full px-3 py-2 text-left text-sm transition-colors hover:bg-bambu-dark-tertiary ${option.value === value ? 'text-bambu-green' : 'text-white'}`}
         >

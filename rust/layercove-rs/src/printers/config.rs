@@ -434,7 +434,7 @@ pub(super) async fn spool(app: &App, key: i64) -> ApiResult<Value> {
     let missing = || ApiError::bad("Selected Spoolman spool was not found");
     let mut response = remote
         .http
-        .get(format!("{}/api/v1/spool/{key}", remote.base))
+        .get(format!("{}/api/v1/spool/{key}", remote.base))?
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -599,12 +599,11 @@ pub(super) async fn create(
 pub(super) async fn probe(
     Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
-    Query(q): Query<Params>,
+    Json(input): Json<Value>,
 ) -> Reply {
     actor.require("printers:create")?;
-    let host = param(&q, "ip_address")?;
+    let host = string(&input, "ip_address", 253)?;
     validate_host(host)?;
-    let input = json!(q);
     let p = json!({"provider":"bambu","ip_address":host,"serial_number":serial(&input)?,"access_code":connection_code(&app,&input)?});
     Ok(Json(fields(
         &test(&app, &p).await?,
@@ -838,21 +837,9 @@ pub(super) async fn remove(
     }
     tx.delete("printers", key).await?;
     for session in sessions {
-        let path = app.data_dir.join("calibration").join(session.to_string());
-        if path.try_exists()? {
-            let expected = app
-                .data_dir
-                .canonicalize()?
-                .join("calibration")
-                .join(session.to_string());
-            if path.canonicalize()? != expected {
-                return Err(ApiError::conflict("Unexpected calibration photo directory"));
-            }
-            tokio::fs::remove_dir_all(path).await.map_err(|_| {
-                ApiError::internal("Could not delete the calibration photos. Try again.")
-            })?;
-        }
+        crate::auth::queue_calibration_cleanup(&mut tx, session).await?;
     }
     tx.commit().await?;
+    crate::auth::retry_calibration_cleanup(&app).await;
     Ok(Json(json!({"status":"deleted","archives_deleted":delete})))
 }

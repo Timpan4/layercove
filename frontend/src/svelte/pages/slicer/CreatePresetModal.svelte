@@ -69,7 +69,6 @@
     untrack(() => (initialData?.name ? (isEditMode ? initialData.name : `${initialData.name} (Copy)`) : '')),
   );
   let baseId = $state(untrack(() => initialData?.base_id || ''));
-  let baseName = $state('');
   let settingsObj = $state<Record<string, unknown>>(untrack(() => initialData?.setting || { inherits: '' }));
   let jsonText = $state(untrack(() => JSON.stringify(initialData?.setting || { inherits: '' }, null, 2)));
   let jsonError = $state<string | null>(null);
@@ -158,21 +157,14 @@
       .filter((p) => !isUserPreset(p.setting_id)) // Only built-in presets
       .sort((a, b) => a.name.localeCompare(b.name));
   });
-  // Set inherits field when base preset changes (don't pre-fill all values - they show as placeholders)
-  // In edit mode, don't reset settingsObj - keep the saved values
-  $effect(() => {
-    if (!baseId) return;
-
-    const preset = availableBasePresets.find((p) => p.setting_id === baseId);
-    if (preset) {
-      baseName = preset.name;
-      // Don't reset settings in edit mode - keep saved values
-      if (!isEditMode) {
-        settingsObj = { inherits: preset.name };
-        jsonText = JSON.stringify({ inherits: preset.name }, null, 2);
-      }
-    }
-  });
+  const baseName = $derived(availableBasePresets.find((p) => p.setting_id === baseId)?.name ?? '');
+  function changeBase(next: string) {
+    if (next === baseId) return;
+    baseId = next;
+    settingsObj = isEditMode ? { ...settingsObj, inherits: baseName } : { inherits: baseName };
+    jsonText = JSON.stringify(settingsObj, null, 2);
+    jsonError = null;
+  }
   // Build dynamic fields list: merge API definitions with discovered fields from user presets
   const dynamicFields = $derived.by(() => {
     // Use API field definitions if available
@@ -228,7 +220,7 @@
   const addCustomField = () => {
     if (customFieldKey.trim()) {
       const key = customFieldKey.trim().toLowerCase().replace(/\s+/g, '_');
-      updateField(key, '');
+      if (!Object.hasOwn(settingsObj, key)) settingsObj = { ...settingsObj, [key]: '' };
       customFieldKey = '';
       showCustomFieldInput = false;
       showToast(t('profiles.presets.toast.fieldAdded', { key }));
@@ -399,12 +391,6 @@
     }
     return String(val);
   };
-  // Render a field input
-  // Get base preset settings for diff comparison
-  const basePresetSettings = $derived.by(() => {
-    if (!basePresetDetail?.setting) return {};
-    return basePresetDetail.setting as Record<string, unknown>;
-  });
 </script>
 
 {#snippet renderFieldInput(field: FieldDefinition)}{@const value = settingsObj[field.key] as
@@ -419,7 +405,7 @@
       type="button"
       aria-label={field.label}
       aria-pressed={isOn}
-      onclick={() => updateField(field.key, value === '1' ? '0' : '1')}
+      onclick={() => updateField(field.key, isOn ? '0' : '1')}
       class={`w-8 h-5 rounded-full transition-colors ${isOn ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'}`}
     >
       <div
@@ -474,8 +460,8 @@
   {#if showDiffModal && baseId}
     <DiffModal
       onClose={() => (showDiffModal = false)}
-      leftPreset={basePresetSettings}
-      rightPreset={settingsObj}
+      leftPreset={basePresetValues}
+      rightPreset={{ ...basePresetValues, ...settingsObj }}
       leftLabel={t('profiles.presets.baseLabel', { name: baseName || baseId })}
       rightLabel={t('profiles.presets.currentLabel', { name: name || t('profiles.presets.newPreset') })}
       {t}
@@ -548,7 +534,7 @@
             <select
               id={formId + '-1'}
               value={baseId}
-              onchange={(e) => (baseId = e.currentTarget.value)}
+              onchange={(e) => changeBase(e.currentTarget.value)}
               class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:border-bambu-green focus:outline-none"
             >
               <option value="">{t('profiles.presets.selectBasePreset')}</option>

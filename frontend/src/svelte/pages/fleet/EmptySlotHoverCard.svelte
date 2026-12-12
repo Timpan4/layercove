@@ -15,6 +15,7 @@
   }: EmptySlotHoverCardProps = $props();
   let isVisible = $state.raw(false);
   let coords = $state.raw<{
+    below: boolean;
     top: number;
     left: number;
   } | null>(null);
@@ -48,9 +49,12 @@
         const cardWidth = cardRef.current.offsetWidth;
         const centerX = triggerRect.left + triggerRect.width / 2;
         const left = Math.max(8, Math.min(centerX - cardWidth / 2, window.innerWidth - cardWidth - 8));
-        const top = triggerRect.top - cardHeight - 8;
+        const above = triggerRect.top - 56;
+        const below = above < cardHeight + 12 && window.innerHeight - triggerRect.bottom > above;
+        const top = below ? triggerRect.bottom + 8 : triggerRect.top - cardHeight - 8;
         coords = {
           top,
+          below,
           left,
         };
       };
@@ -131,12 +135,12 @@
           </div>{/if}
       </div>
       <div
-        class="
-            absolute left-1/2 -translate-x-1/2 top-full w-0 h-0
+        class={`
+            absolute left-1/2 -translate-x-1/2 w-0 h-0
             border-l-[5px] border-l-transparent
             border-r-[5px] border-r-transparent
-            border-t-[5px] border-t-bambu-dark-tertiary
-          "
+            ${coords?.below ? 'bottom-full border-b-[5px] border-b-bambu-dark-tertiary' : 'top-full border-t-[5px] border-t-bambu-dark-tertiary'}
+          `}
       ></div>
     </div>{/if}
 </div>

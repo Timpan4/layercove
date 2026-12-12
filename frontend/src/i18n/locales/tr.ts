@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "Geçmiş ayarlarla yeniden dilimleme hazırlanamadı.",
+    enqueueError: "Yeniden dilimleme işi kuyruğa eklenemedi.",
+    unknown: "Dilimleme ayarlarının kaynağı bilinmiyor",
+    legacy: "Bu eski işin özgün sürümleri saklanmamış. Aynı ayarlarla yeniden dilimlenemez.",
+    pinned: "Sabitlenmiş katalog sürümleri",
+    revisions: "Yazıcı {{printer}} · İşlem {{process}} · Filament {{filaments}}",
+    none: "yok",
+    exact: "Özgün ayarları kullan",
+    upgrade: "Kataloğu güncelle",
+    safetyTitle: "Geçerli hedefi ve nozulu doğrula",
+    safety: "Geçerli hedef veya nozul verileri onay gerektiriyor. İş kuyruğa eklenirken güvenlik yeniden denetlenecek. Doğrulanan bir uyumsuzluk geçersiz kılınamaz.",
+    tombstoneTitle: "Kullanımdan kaldırılan eski sürümler",
+    tombstone: "Bazı sabitlenmiş sürümler kullanımdan kaldırıldı. Yalnızca saklanan bu sürümleri kabul ediyorsanız devam edin. Dilimleme güncellenmeyecek.",
+    acknowledge: "Onayla ve önizle",
+    confirmExact: "Özgün ayarlarla yeniden dilimlemeyi onayla",
+    confirmUpgrade: "Katalog güncellemesini onayla",
+    preview: "Kuyruğa eklenecek sürümlerin önizlemesi. Yazıcı {{printer}}, işlem {{process}}, filament {{filaments}}.",
+    confirm: "Yeniden dilimlemeyi onayla",
+    saved: "Kaydedilen dilimleme sonucu",
+    progress: "Dilimleniyor",
+    failed: "Dilimleme başarısız",
+    cancelled: "Dilimleme iptal edildi",
+    back: "Kaynağa dön",
+    print: "Kaydedilen sonucu yazdır",
+    settingsHint: "Bu ayarlar bu işe aittir. Sonucu değiştirmek için yeniden dilimleyin.",
+    unverified: "Kayıtlı ayarlar doğrulanamadı. Yeniden dilimlemek için kaynağa dönün.",
+    settings: "Kayıtlı dilimleme ayarları",
+    printer: "Yazıcı profili",
+    process: "İşlem profili",
+    filaments: "Filament profilleri",
+    unavailable: "Kullanılamıyor",
+    plate: "Tabla",
+    allPlates: "Tüm tablalar",
+    bed: "Tabla türü",
+    arrange: "Yerleştir",
+    on: "Açık",
+    off: "Kapalı",
+    overrides: "Özel işlem ayarları",
+    objects: "Kayıtlı nesneler",
+    position: "Konum",
+    rotation: "Döndürme",
+    scale: "Ölçek",
+    hidden: "Gizli",
+    flat: "Düz yatır",
+    toolpath: "Kayıtlı takım yolu önizlemesi",
+    noToolpath: "Kayıtlı takım yolu kullanılamıyor.",
+    nonRectangular: "Tabla dikdörtgen değil. Önizleme, takım yolunun tablaya sığıp sığmadığını doğrulayamıyor.",
+    estimates: "Dilimleme tahminleri",
+    time: "Tahmini süre",
+    material: "Tahmini filament",
+    output: "Kayıtlı dilimleme çıktısı",
+    savedLibrary: "Dosya yöneticisine kaydedildi",
+    savedArchive: "Baskı arşivlerine kaydedildi",
+    openLibrary: "Dosya yöneticisini aç",
+    openArchive: "Baskı arşivlerini aç",
+    download: "Dilimlemeyi indir",
+    stale: "Bu önceki dilimlemedir. Değişiklikleri kaydetmek için yeniden dilimleyin.",
+    downloadError: "Dilimleme indirilemedi. Yeniden deneyin.",
+    storageError: "Şablonlar bu tarayıcıya kaydedilemedi.",
+  },
   slicerCatalog: {
     savedMappings: "Kaydedilmiş uyumluluk eşlemeleri",
     profileUnavailable: "Profil kullanılamıyor",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} nesne",
   },
   printerSlicerBindings: {
+    mixedBatch: 'Bu grupta başka profiller de var. Profiller bölümünde grubun tamamını inceleyin.',
     title: "Dilimleyici profili",
     subtitle: "Bu yazıcıyla eşleşen dilimleyici yazıcı profili. LayerCove'un bu yazıcı için dilimleme yapabilmesi için gereklidir.",
     permissionRequired: "Bağlama değişiklikleri PRINTERS_UPDATE gerektirir.",
@@ -158,6 +220,8 @@ export default {
 
   // Ortak
   common: {
+    firstPage: 'İlk sayfa',
+    lastPage: 'Son sayfa',
     save: 'Kaydet',
     saving: 'Kaydediliyor...',
     cancel: 'İptal',
@@ -692,7 +756,7 @@ export default {
       manualEntry: 'Manuel Giriş',
       addFromCloud: "Bulut'tan Ekle",
       subnetToScan: 'Taranacak alt ağ',
-      dockerNote: "Docker algılandı. Yazıcınızın alt ağını CIDR gösteriminde girin. docker-compose.yml'de network_mode: host gerektirir.",
+      dockerNote: 'Keşif için konteynerin yerel yazıcı duyurularını alması gerekir. Aksi halde yazıcıyı adresiyle ekleyin.',
       scanSubnet: 'Yazıcılar için Alt Ağı Tara',
       discoverNetwork: 'Ağda Yazıcıları Keşfet',
       scanningSubnet: 'Bambu yazıcıları için alt ağ taranıyor...',
@@ -702,7 +766,7 @@ export default {
       failedToStart: 'Keşif başlatılamadı',
       customSubnetOption: 'Özel alt ağ...',
       customSubnetLabel: 'Özel alt ağ (CIDR)',
-      customSubnetNote: 'Yazıcınız bu sunucudan farklı bir ağda ise özel bir alt ağ kullanın. FTP (990) ve MQTT (8883) bağlantı noktaları yönlendirme sınırı boyunca erişilebilir olmalıdır.',
+      customSubnetNote: 'Yerel bir alt ağ seçin. Başka bir ağdaki yazıcılar için adresi elle girin.',
     },
     // AMS Kurutma
     drying: {
@@ -1922,6 +1986,7 @@ export default {
     },
     // E-posta ayarları
     email: {
+      testSaved: 'Kayıtlı SMTP ayarlarını test et',
       smtpSettings: 'SMTP Yapılandırması',
       smtpHost: 'SMTP Sunucusu',
       smtpPort: 'SMTP Portu',
@@ -3090,6 +3155,7 @@ export default {
 
   // Giriş sayfası
   login: {
+    replaceWithKiosk: 'Mevcut oturumunuz bu SpoolBuddy kiosk oturumuyla değiştirilsin mi?',
     title: 'LayerCove Giriş',
     subtitle: 'Hesabınıza giriş yapın',
     username: 'Kullanıcı Adı',
@@ -3208,7 +3274,7 @@ export default {
       setupCompleted: 'Kurulum tamamlandı',
       enterBothCredentials: 'Lütfen hem yönetici kullanıcı adı hem de parola girin veya mevcut yönetici kullanıcıları kullanmak için her ikisini de boş bırakın',
       passwordsDoNotMatch: 'Parolalar eşleşmiyor',
-      passwordTooShort: 'Parola en az 6 karakter olmalı',
+      passwordTooShort: 'Parola en az 8 karakter olmalı',
     },
   },
 
@@ -3218,11 +3284,11 @@ export default {
     currentPassword: 'Mevcut Parola',
     currentPasswordPlaceholder: 'Mevcut parolayı girin',
     newPassword: 'Yeni Parola',
-    newPasswordPlaceholder: 'Yeni parolayı girin (en az 6 karakter)',
+    newPasswordPlaceholder: 'Yeni parolayı girin (en az 8 karakter)',
     confirmPassword: 'Yeni Parolayı Onayla',
     confirmPasswordPlaceholder: 'Yeni parolayı onayla',
     passwordsDoNotMatch: 'Parolalar eşleşmiyor',
-    passwordTooShort: 'Parola en az 6 karakter olmalı',
+    passwordTooShort: 'Parola en az 8 karakter olmalı',
     changing: 'Değiştiriliyor...',
     success: 'Parola başarıyla değiştirildi',
     failed: 'Parola değiştirilemedi',
@@ -5409,6 +5475,8 @@ export default {
 
   // Akıllı Prizler
   smartPlugs: {
+    reenterRest: 'Bağlantıyı sınamak için gizlenmiş URL’leri ve başlıkları yeniden girin.',
+    reenterPassword: 'Bağlantıyı test etmek için parolayı yeniden girin.',
     offline: 'Çevrimdışı',
     admin: 'Yönetici',
     openPlugAdminPage: 'Priz yönetici sayfasını aç',
@@ -5567,6 +5635,7 @@ export default {
 
   // Bildirimler
   notifications: {
+    reenterCredentials: 'Değiştirilen yapılandırmayı test etmek için kimlik bilgilerini yeniden girin.',
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
       ntfy: 'ntfy',
@@ -5840,6 +5909,9 @@ export default {
 
   // Klavye Kısayolları Modali
   keyboardShortcuts: {
+    goTo: '{{name}} sayfasına git',
+    open: '{{name}} öğesini aç',
+    rightClick: 'Sağ tık',
     title: 'Klavye Kısayolları',
     navigation: 'Navigasyon',
     archivesSection: 'Arşivler',

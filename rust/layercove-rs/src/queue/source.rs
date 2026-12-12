@@ -100,6 +100,7 @@ pub(super) fn model(value: &str) -> &str {
 #[derive(Default)]
 pub(crate) struct Slice {
     pub path: Option<PathBuf>,
+    snapshot: Option<tempfile::TempPath>,
     pub filaments: Vec<Value>,
     pub seconds: Option<i64>,
     pub bed: Option<String>,
@@ -107,6 +108,11 @@ pub(crate) struct Slice {
 }
 
 impl Slice {
+    pub(super) fn bind_path(&mut self, path: Option<PathBuf>) {
+        self.path = path;
+        self.snapshot = None;
+    }
+
     pub fn detail(&self, row: &mut Value) {
         if let Some(t) = self.seconds {
             row["print_time_seconds"] = json!(t);
@@ -143,8 +149,13 @@ impl Slice {
 }
 
 pub(crate) async fn inspect(app: &App, src: &Value, plate: &Value) -> ApiResult<Slice> {
+    let mut snapshot = None;
     let resolved = if src["is_external"] == true {
-        crate::library::file_path(app, src).await
+        crate::library::snapshot(app, src).await.map(|guard| {
+            let path = guard.to_path_buf();
+            snapshot = Some(guard);
+            path
+        })
     } else {
         app.file(text(&src["file_path"]))
     };
@@ -167,13 +178,19 @@ pub(crate) async fn inspect(app: &App, src: &Value, plate: &Value) -> ApiResult<
             .map_err(|_| ApiError::unavailable("Metadata reader unavailable"))?;
         let source = path.clone();
         let wanted = plate.as_i64();
-        result = tokio::task::spawn_blocking(move || {
+        let parsed = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            read_slice(source, wanted).unwrap_or_default()
+            read_slice(source, wanted)
         })
         .await
         .map_err(|_| ApiError::internal("Cannot read plate metadata"))?;
+        let Some(slice) = parsed else {
+            // A present but invalid archive must never produce a confirmable advisory.
+            return Ok(Slice::default());
+        };
+        result = slice;
     }
+    result.snapshot = snapshot;
     result.path = Some(path);
     Ok(result)
 }
@@ -207,10 +224,31 @@ struct Plate {
 }
 fn read_slice(path: PathBuf, wanted: Option<i64>) -> Option<Slice> {
     let mut zip = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
+    if let Some(index) = wanted
+        && !zip
+            .by_name(&format!("Metadata/plate_{index}.gcode"))
+            .is_ok_and(|entry| entry.is_file() && entry.size() > 0)
+    {
+        return Some(Slice {
+            missing_plate: true,
+            ..Slice::default()
+        });
+    }
+    let settings = if zip
+        .index_for_name("Metadata/project_settings.config")
+        .is_some()
+    {
+        let bytes = member(&mut zip, "Metadata/project_settings.config")?;
+        let settings: Value = serde_json::from_slice(&bytes).ok()?;
+        settings.as_object()?;
+        settings
+    } else {
+        Value::Null
+    };
+    if zip.index_for_name("Metadata/slice_info.config").is_none() {
+        return Some(Slice::default());
+    }
     let xml = member(&mut zip, "Metadata/slice_info.config")?;
-    let settings: Value = member(&mut zip, "Metadata/project_settings.config")
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
     let map = array(&settings["physical_extruder_map"]);
     let active: Vec<_> = array(&settings["extruder_nozzle_stats"])
         .iter()
@@ -229,8 +267,36 @@ fn read_slice(path: PathBuf, wanted: Option<i64>) -> Option<Slice> {
     let mut plates = Vec::new();
     let mut plate = Plate::default();
     let mut groups = std::collections::BTreeSet::new();
+    let mut depth = 0usize;
+    let mut root = false;
     loop {
-        match reader.read_event().ok()? {
+        let event = reader.read_event().ok()?;
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                if depth == 0 {
+                    if root || e.name().as_ref() != "config" {
+                        return None;
+                    }
+                    root = true;
+                }
+                for attribute in e.attributes() {
+                    attribute
+                        .ok()?
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .ok()?;
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => depth = depth.checked_sub(1)?,
+            Event::Text(t) if depth == 0 && !t.as_ref().trim().is_empty() => {
+                return None;
+            }
+            Event::Eof if depth != 0 || !root => return None,
+            _ => (),
+        }
+        match event {
             Event::Eof => break,
             Event::End(e) if e.name().as_ref() == "plate" => {
                 plates.push(std::mem::take(&mut plate))
@@ -239,7 +305,7 @@ fn read_slice(path: PathBuf, wanted: Option<i64>) -> Option<Slice> {
                 "metadata" => {
                     if let Some(v) = attr(&e, "value") {
                         match attr(&e, "key").as_deref() {
-                            Some("index") => plate.index = v.parse().ok(),
+                            Some("index") => plate.index = Some(v.parse().ok()?),
                             Some("prediction") => {
                                 plate.seconds =
                                     v.parse::<i32>().ok().filter(|n| *n >= 0).map(i64::from)

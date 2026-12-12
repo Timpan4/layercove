@@ -21,12 +21,12 @@
 
 <th
   class="px-4 py-3 text-left text-xs font-medium text-bambu-gray uppercase tracking-wide cursor-pointer select-none hover:text-white transition-colors"
-  onclick={() => onSort(col)}
+  aria-sort={isActive ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}
 >
-  <span class="inline-flex items-center">
+  <button type="button" class="inline-flex items-center uppercase" onclick={() => onSort(col)}>
     {@render children()}
     {#if isActive}{#if dir === 'asc'}<ArrowUp class="w-3 h-3 ml-1 text-bambu-green" />{:else}<ArrowDown
           class="w-3 h-3 ml-1 text-bambu-green"
         />{/if}{:else}<ArrowUpDown class="w-3 h-3 ml-1 opacity-40" />{/if}
-  </span>
+  </button>
 </th>

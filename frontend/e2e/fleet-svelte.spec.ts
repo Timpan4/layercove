@@ -106,13 +106,74 @@ async function controls(page: Page) {
   return card;
 }
 
-test('discovery fills the form and failed diagnostics require an explicit override', async ({ page }) => {
-  const { writes } = await mockFleet(page);
+async function openSubnetScan(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Add printer', exact: true }).click();
   await page.getByLabel('Subnet to scan').selectOption({ label: 'Custom subnet...' });
   await page.getByLabel('Custom subnet (CIDR)').fill('198.51.100.0/24');
   await page.getByRole('button', { name: 'Scan Subnet for Printers' }).click();
+}
+
+test('LAN discovery follows the worker status and releases the button after an error', async ({ page }) => {
+  await mockFleet(page);
+  await page.route('**/discovery/status*', route =>
+    route.fulfill({ json: { running: false, error: 'Worker could not open the listener' } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add printer', exact: true }).click();
+  const discover = page.getByRole('button', { name: 'Discover Printers on Network' });
+  await discover.click();
+  await expect(page.getByText('Worker could not open the listener')).toBeVisible({ timeout: 3500 });
+  await expect(discover).toBeEnabled();
+});
+
+test('a failed subnet status request eventually restores Scan', async ({ page }) => {
+  await mockFleet(page);
+  await page.route('**/discovery/scan/status*', route =>
+    route.fulfill({ status: 503, json: { detail: 'Status offline' } }));
+  await openSubnetScan(page);
+  await expect(page.getByText('Status offline')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Scan Subnet for Printers' })).toBeEnabled();
+});
+
+test('Escape dismisses only the diagnostic and preserves the add form', async ({ page }) => {
+  await mockFleet(page);
+  await openSubnetScan(page);
+  await page.getByRole('button', { name: /Studio/ }).click();
+  await page.getByLabel('Access Code', { exact: true }).fill('12345678');
+  await page.getByRole('button', { name: 'Run diagnostic' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByLabel('Serial Number')).toHaveValue('FIXTURE00000001');
+});
+
+test('cancelling an in-flight preflight cannot add a printer', async ({ page }) => {
+  const { writes } = await mockFleet(page);
+  const pending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route('**/printers/diagnostic*', async route => {
+    pending.resolve();
+    await release.promise;
+    await route.fulfill({ json: { overall: 'ok', checks: [] } });
+  });
+  await openSubnetScan(page);
+  await page.getByRole('button', { name: /Studio/ }).click();
+  await page.getByLabel('Access Code', { exact: true }).fill('12345678');
+  await page.locator('form').getByRole('button', { name: 'Add Printer', exact: true }).click();
+  await pending.promise;
+  await page.keyboard.press('Escape');
+  await expect(page.getByLabel('Serial Number')).toHaveCount(0);
+  const completed = page.waitForResponse('**/printers/diagnostic*');
+  release.resolve();
+  await (await completed).finished();
+  await page.getByRole('button', { name: 'Add printer', exact: true }).click();
+  await expect(page.getByLabel('Serial Number')).toBeVisible();
+  expect(writes.filter(w => w.path === '/printers')).toEqual([]);
+});
+
+test('discovery fills the form and failed diagnostics require an explicit override', async ({ page }) => {
+  const { writes } = await mockFleet(page);
+  await openSubnetScan(page);
   await page.getByRole('button', { name: /Studio/ }).click();
   expect(writes.find((w) => w.path === '/discovery/scan')?.body).toMatchObject({ subnet: '198.51.100.0/24' });
   await expect(page.getByLabel('Serial Number')).toHaveValue('FIXTURE00000001');
@@ -149,7 +210,7 @@ test('partial live updates retain state and the temperature chooser targets one 
   await card.getByRole('button', { name: 'Nozzle', exact: true }).press('Enter');
   await expect(page.getByText('Set Nozzle Temperature', { exact: true })).toBeVisible();
   await page.getByRole('spinbutton').fill('135');
-  await page.getByRole('button', { name: 'Set', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(page.getByText('Set Nozzle Temperature', { exact: true })).toBeHidden();
   expect(writes.map((w) => [w.path, w.query.get('nozzle'), w.query.get('target')])).toEqual([
     ['/printers/21/temperature/nozzle', '0', '135'],
@@ -310,4 +371,94 @@ test('Bambu controls show the active spool and humidity history, then confirm pa
   expect(pauses).toBe(0);
   await dialog.getByRole('button', { name: /pause/i }).click();
   await expect.poll(() => pauses).toBe(1);
+});
+
+test('dual nozzle controls send only valid submissions to the selected side', async ({ page }) => {
+  const { writes } = await mockFleet(page);
+  await page.route('**/printers/21/status', (route) =>
+    route.fulfill({ json: { connected: true, state: 'IDLE', temperatures: { nozzle: 24, nozzle_2: 25 } } }),
+  );
+  const release = Promise.withResolvers<void>();
+  let requestCount = 0;
+  await page.route('**/printers/21/temperature/nozzle?*', async (route) => {
+    requestCount++;
+    await release.promise;
+    await route.fallback();
+  });
+  const card = await controls(page);
+  const open = card.getByRole('button', { name: 'Nozzle', exact: true });
+  await open.press('Enter');
+  const inputs = page.getByRole('spinbutton');
+  await expect(inputs).toHaveCount(2);
+  const submit = (side: number) => inputs.nth(side).evaluate((input) =>
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await submit(0);
+  await inputs.nth(1).fill('350');
+  await submit(1);
+  await inputs.nth(0).fill('205');
+  await inputs.nth(0).press('Enter');
+  await expect(page.getByRole('button', { name: 'Apply', exact: true }).first()).toBeDisabled();
+  await inputs.nth(1).fill('220');
+  await submit(1);
+  release.resolve();
+  await expect(inputs).toHaveCount(0);
+  await open.press('Enter');
+  await inputs.nth(1).fill('215');
+  await inputs.nth(1).press('Enter');
+  await expect(inputs).toHaveCount(0);
+  expect(requestCount).toBe(2);
+  expect(writes.map(({ query }) => [query.get('nozzle'), query.get('target')])).toEqual([
+    ['1', '205'],
+    ['0', '215'],
+  ]);
+});
+
+test('failed chamber light setup leaves calibration available for retry', async ({ page }) => {
+  await mockFleet(page);
+  await page.route((url) => url.pathname.replace(/\/$/, '') === '/api/v1/printers', (route) =>
+    route.fulfill({ json: [{
+      id: 21, name: 'Studio', provider: 'bambu', model: 'X1C', is_active: true,
+      capabilities: { plate_selection: true, chamber_light: true },
+    }] }),
+  );
+  await page.route('**/printers/21/status', (route) =>
+    route.fulfill({ json: { connected: true, state: 'IDLE', chamber_light: false, ams: [], vt_tray: [] } }),
+  );
+  await page.route('**/printers/21/chamber-light?*', (route) =>
+    route.fulfill({ status: 503, json: { detail: 'Light unavailable' } }),
+  );
+  const card = await controls(page);
+  const manage = card.getByTitle('Manage plate detection calibration');
+  const response = page.waitForResponse('**/printers/21/chamber-light?on=true');
+  await manage.click();
+  await response;
+  await expect(manage).toBeEnabled();
+});
+
+test('auto power-off and direct power use independent permissions', async ({ page }) => {
+  await mockFleet(page, true);
+  await page.route('**/auth/me', (route) => route.fulfill({ json: {
+    id: 1, username: 'operator', permissions: ['printers:read', 'smart_plugs:read', 'smart_plugs:update'], groups: [],
+  } }));
+  await page.route('**/smart-plugs/by-printer/21', (route) =>
+    route.fulfill({ json: { id: 5, name: 'Workshop power', auto_off: false } }),
+  );
+  const card = await controls(page);
+  await expect(card.getByText('Workshop power', { exact: true })).toBeVisible();
+  await expect(card.getByTitle('Auto power-off after print')).toBeEnabled();
+  await expect(card.getByTitle('You do not have permission to control smart plugs')).toBeDisabled();
+});
+
+test('overlay reports unavailable status and recovers on the next poll', async ({ page }) => {
+  await mockFleet(page);
+  let available = false;
+  await page.route('**/printers/21/status', (route) =>
+    available
+      ? route.fulfill({ json: { state: 'RUNNING', progress: 35, connected: true } })
+      : route.fulfill({ status: 404, json: { detail: 'Missing printer' } }),
+  );
+  await page.goto('/overlay/21?camera=false&show=progress');
+  await expect(page.getByText('Printer unavailable')).toBeVisible();
+  available = true;
+  await expect(page.getByText('35%')).toBeVisible();
 });

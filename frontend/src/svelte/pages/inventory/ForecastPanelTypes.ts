@@ -113,8 +113,9 @@ export function computeHistoryRate(records: SpoolUsageRecord[]): { rate: number;
 
   const observations: { rate: number; weight: number }[] = [];
 
-  for (let i = 1; i < days.length; i++) {
-    const elapsedDays = Math.max((days[i].ms - days[i - 1].ms) / 86400000, 1);
+  for (let i = 0; i < days.length; i++) {
+    // With no earlier timestamp, the first bucket observes one calendar day.
+    const elapsedDays = i === 0 ? 1 : Math.max((days[i].ms - days[i - 1].ms) / 86400000, 1);
     const ageDays = (now - days[i].ms) / 86400000;
 
     // g/day for this inter-day interval: weight printed on day[i] / gap to previous day

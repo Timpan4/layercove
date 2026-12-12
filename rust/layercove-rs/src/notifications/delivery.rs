@@ -66,22 +66,18 @@ fn outcome(success: bool, message: &str) -> Value {
     }
 }
 
-pub(super) async fn send(app: &App, row: &Value, n: &Notification<'_>) -> ApiResult<()> {
+pub(super) async fn send(app: &App, row: &Value, n: &Notification<'_>) -> ApiResult<bool> {
     let pid = id(row)?;
-    let (success, message) = if quiet(row) {
-        (true, "Skipped - quiet hours".to_owned())
+    let result = if quiet(row) {
+        None
     } else {
-        attempt(app, row, n).await
+        Some(attempt(app, row, n).await)
     };
     let mut entry = json!({"provider_id":pid,"event_type":n.kind,"title":n.title.chars().take(255).collect::<String>(),
         "message":n.body,"printer_id":n.printer,"printer_name":n.variables["printer"].as_str().map(|name|name.chars().take(100).collect::<String>())});
     let mut tx = app.db.begin().await?;
-    if tx
-        .update_where(PROVIDERS, json!({"id":pid}), outcome(success, &message))
-        .await?
-        == 0
-    {
-        return Ok(());
+    if tx.one(PROVIDERS, json!({"id":pid})).await?.is_none() {
+        return Ok(false);
     }
     if n.kind != "daily_digest"
         && row["daily_digest_enabled"] == true
@@ -89,10 +85,23 @@ pub(super) async fn send(app: &App, row: &Value, n: &Notification<'_>) -> ApiRes
     {
         tx.insert(DIGEST, entry.clone()).await?;
     }
+    let Some((success, message)) = result else {
+        tx.upsert(
+            STATE,
+            json!({"key":format!("quiet:{pid}")}),
+            json!({"value":{"event_type":n.kind},"updated_at":now()}),
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(false);
+    };
+    tx.update(PROVIDERS, pid, outcome(success, &message))
+        .await?;
     entry["success"] = json!(success);
     entry["error_message"] = if success { Value::Null } else { json!(message) };
     tx.insert(LOGS, entry).await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(success)
 }
 
 async fn attempt(app: &App, row: &Value, n: &Notification<'_>) -> (bool, String) {
@@ -158,13 +167,17 @@ async fn deliver(app: &App, row: &Value, n: &Notification<'_>) -> Result<&'stati
                 req
             };
             if let Some(image) = n.image {
-                let response = prepare(client.put(&url))
-                    .header("Filename", "photo.jpg")
-                    .header("Message", message.replace('\n', "\\n").as_bytes())
-                    .body(image.to_owned())
-                    .send()
-                    .await
-                    .map_err(|_| "Notification delivery failed")?;
+                let response = prepare(
+                    client
+                        .request(reqwest::Method::PUT, &url)
+                        .map_err(|_| "Invalid ntfy server")?,
+                )
+                .header("Filename", "photo.jpg")
+                .header("Message", message.replace('\n', "\\n").as_bytes())
+                .body(image.to_owned())
+                .send()
+                .await
+                .map_err(|_| "Notification delivery failed")?;
                 let status = response.status();
                 if status != 400
                     || !devices::read_body(response)
@@ -178,7 +191,7 @@ async fn deliver(app: &App, row: &Value, n: &Notification<'_>) -> Result<&'stati
                     };
                 }
             }
-            prepare(client.post(url)).body(message.to_owned())
+            prepare(client.post(url).map_err(|_| "Invalid ntfy server")?).body(message.to_owned())
         }
         "pushover" => {
             if field("user_key").is_empty() || field("app_token").is_empty() {
@@ -271,6 +284,7 @@ async fn deliver(app: &App, row: &Value, n: &Notification<'_>) -> Result<&'stati
                 .await
                 .map_err(|_| "Invalid webhook URL")?
                 .post(url)
+                .map_err(|_| "Invalid webhook URL")?
                 .json(&payload);
             let auth = field("auth_header");
             if !auth.is_empty() {
@@ -302,6 +316,7 @@ async fn deliver(app: &App, row: &Value, n: &Notification<'_>) -> Result<&'stati
                 .await
                 .map_err(|_| "Invalid Home Assistant URL")?
                 .post(format!("{base}/api/services/{service}"))
+                .map_err(|_| "Invalid Home Assistant URL")?
                 .bearer_auth(token)
                 .json(&json!({"title":title,"message":message}))
         }
@@ -337,8 +352,25 @@ async fn deliver(app: &App, row: &Value, n: &Notification<'_>) -> Result<&'stati
     })
 }
 
+pub(super) fn smtp_endpoint(c: &Value) -> Result<(&str, u16, &str), &'static str> {
+    let port = if c["smtp_port"].is_null() {
+        587
+    } else {
+        c["smtp_port"]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .or_else(|| string(c, "smtp_port").parse().ok())
+            .ok_or("Invalid SMTP port")?
+    };
+    Ok((
+        string(c, "smtp_server"),
+        port,
+        nonempty(c, "security", "starttls"),
+    ))
+}
+
 async fn smtp(c: &Value, n: &Notification<'_>) -> Result<&'static str, String> {
-    let host = string(c, "smtp_server");
+    let (host, port, security) = smtp_endpoint(c)?;
     let user = string(c, "username");
     let pass = string(c, "password");
     let auth =
@@ -349,15 +381,7 @@ async fn smtp(c: &Value, n: &Notification<'_>) -> Result<&'static str, String> {
     if auth && (user.is_empty() || pass.is_empty()) {
         return Err("Username and password are required when authentication is enabled".into());
     }
-    let port = if c["smtp_port"].is_null() {
-        587
-    } else {
-        c["smtp_port"]
-            .as_u64()
-            .and_then(|v| u16::try_from(v).ok())
-            .or_else(|| string(c, "smtp_port").parse().ok())
-            .ok_or("Invalid SMTP port")?
-    };
+
     let peer = crate::network::peers(host, port)
         .await
         .map_err(|_| "Invalid SMTP host")?
@@ -368,7 +392,7 @@ async fn smtp(c: &Value, n: &Notification<'_>) -> Result<&'static str, String> {
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(peer.ip().to_string()).port(port);
     use lettre::transport::smtp::client::{Tls, TlsParameters};
     let tls = || TlsParameters::new(host.to_owned()).map_err(|_| "Invalid SMTP TLS settings");
-    builder = match nonempty(c, "security", "starttls") {
+    builder = match security {
         "ssl" => builder.tls(Tls::Wrapper(tls()?)),
         "starttls" => builder.tls(Tls::Required(tls()?)),
         "none" => builder,

@@ -86,7 +86,12 @@
   const models = $derived(data?.models || {});
 </script>
 
-{#if isLoading}
+{#if dataRequest.current.isError && !dataRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {dataRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => dataRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading}
   <Card>
     <CardContent className="py-8 flex justify-center">
       <Loader2 class="w-6 h-6 animate-spin text-bambu-green" />
@@ -197,7 +202,8 @@
                     {$t('virtualPrinter.archiveNameSource.metadata')}
                   </span>
                   <Toggle
-                    checked={useFilename}
+                    ariaLabel={$t('virtualPrinter.archiveNameSource.title')}
+              checked={useFilename}
                     onChange={(checked) =>
                       archiveNameSourceMutation.mutate(checked ? 'filename' : 'metadata')}
                     disabled={archiveNameSourceMutation.isPending}

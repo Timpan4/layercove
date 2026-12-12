@@ -32,7 +32,9 @@
     queryFn: spoolbuddyApi.getDevices,
     refetchInterval: 30000,
   }));
-  const device = $derived(devices.data?.[0]);
+  const device = $derived(kiosk.sbState.deviceId
+    ? devices.data?.find((row) => row.device_id === kiosk.sbState.deviceId)
+    : devices.data?.[0]);
   const online = $derived(kiosk.sbState.deviceOnline || !!device?.online);
   const updates = createQuery(() => ({
     queryKey: ['spoolbuddy-update-check', device?.device_id],
@@ -74,6 +76,7 @@
       kiosk.sbState = {
         weight: null,
         weightStable: false,
+        weightDeviceId: null,
         rawAdc: null,
         matchedSpool: null,
         unknownTagUid: null,

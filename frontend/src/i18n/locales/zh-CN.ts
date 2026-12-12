@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "无法准备按历史设置重新切片。",
+    enqueueError: "无法将重新切片任务加入队列。",
+    unknown: "历史切片设置来源未知",
+    legacy: "此旧任务未保留当时的确切版本，无法完全按原设置重新切片。",
+    pinned: "已固定的目录版本",
+    revisions: "打印机 {{printer}} · 工艺 {{process}} · 耗材 {{filaments}}",
+    none: "无",
+    exact: "完全按原设置切片",
+    upgrade: "升级目录",
+    safetyTitle: "确认当前目标和喷嘴",
+    safety: "当前目标或喷嘴的遥测数据需要确认。任务加入队列时将再次检查安全性。已确认的不匹配无法忽略。",
+    tombstoneTitle: "已停用的历史版本",
+    tombstone: "部分固定的目录版本已停用。仅在接受这些保留版本时继续。切片不会自动升级。",
+    acknowledge: "确认并预览",
+    confirmExact: "确认按原设置重新切片",
+    confirmUpgrade: "确认升级目录",
+    preview: "即将加入队列的版本预览。打印机 {{printer}}，工艺 {{process}}，耗材 {{filaments}}。",
+    confirm: "确认重新切片",
+    saved: "已保存的切片结果",
+    progress: "正在切片",
+    failed: "切片失败",
+    cancelled: "切片已取消",
+    back: "返回源文件",
+    print: "打印已保存的结果",
+    settingsHint: "这些设置属于此切片任务。如需更改结果，请重新切片。",
+    unverified: "无法验证已保存的设置。请返回源文件重新切片。",
+    settings: "已保存的切片设置",
+    printer: "打印机配置",
+    process: "工艺配置",
+    filaments: "耗材配置",
+    unavailable: "不可用",
+    plate: "打印板",
+    allPlates: "所有打印板",
+    bed: "热床类型",
+    arrange: "自动排列",
+    on: "开启",
+    off: "关闭",
+    overrides: "工艺覆盖设置",
+    objects: "已保存的对象",
+    position: "位置",
+    rotation: "旋转",
+    scale: "缩放",
+    hidden: "已隐藏",
+    flat: "平放",
+    toolpath: "已保存的工具路径预览",
+    noToolpath: "已保存的工具路径不可用。",
+    nonRectangular: "打印板不是矩形，预览无法验证工具路径是否在打印板范围内。",
+    estimates: "切片估算",
+    time: "预计时间",
+    material: "预计耗材用量",
+    output: "已保存的切片输出",
+    savedLibrary: "已保存到文件管理器",
+    savedArchive: "已保存到打印归档",
+    openLibrary: "打开文件管理器",
+    openArchive: "打开打印归档",
+    download: "下载切片",
+    stale: "这是上一次的切片。请重新切片以保存更改。",
+    downloadError: "无法下载切片，请重试。",
+    storageError: "无法在此浏览器中保存模板。",
+  },
   slicerCatalog: {
     savedMappings: "已保存的兼容性映射",
     profileUnavailable: "配置不可用",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} 个对象",
   },
   printerSlicerBindings: {
+    mixedBatch: '此批次包含其他配置文件。请在“配置文件”中查看整个批次。',
     title: "切片配置文件",
     subtitle: "哪个切片软件打印机配置文件与此打印机匹配。LayerCove 需要先设置它才能为该打印机切片。",
     permissionRequired: "更改绑定需要 PRINTERS_UPDATE 权限。",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: '首页',
+    lastPage: '末页',
     save: '保存',
     saving: '保存中...',
     cancel: '取消',
@@ -692,7 +756,7 @@ export default {
       manualEntry: '手动输入',
       addFromCloud: '从云端添加',
       subnetToScan: '要扫描的子网',
-      dockerNote: '检测到 Docker 环境。请以 CIDR 格式输入打印机所在子网。需要在 docker-compose.yml 中设置 network_mode: host。',
+      dockerNote: '容器必须能接收本地打印机的通告才能发现打印机。否则请通过地址添加打印机。',
       scanSubnet: '扫描子网查找打印机',
       discoverNetwork: '在网络上发现打印机',
       scanningSubnet: '正在扫描子网查找拓竹打印机...',
@@ -702,7 +766,7 @@ export default {
       failedToStart: '启动发现失败',
       customSubnetOption: '自定义子网...',
       customSubnetLabel: '自定义子网 (CIDR)',
-      customSubnetNote: '如果您的打印机与此服务器位于不同的网络中，请使用自定义子网。FTP (990) 和 MQTT (8883) 端口必须能够跨路由边界访问。',
+      customSubnetNote: '请选择本地子网。对于其他网络上的打印机，请手动输入地址。',
     },
     // AMS Drying
     drying: {
@@ -1919,6 +1983,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: '测试已保存的 SMTP 设置',
       smtpSettings: 'SMTP 配置',
       smtpHost: 'SMTP 服务器',
       smtpPort: 'SMTP 端口',
@@ -3074,6 +3139,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: '要将当前登录切换为此 SpoolBuddy 自助终端会话吗？',
     title: 'LayerCove 登录',
     subtitle: '登录您的账户',
     username: '用户名',
@@ -3192,7 +3258,7 @@ export default {
       setupCompleted: '设置完成',
       enterBothCredentials: '请输入管理员用户名和密码，或将两者留空以使用现有管理员用户',
       passwordsDoNotMatch: '密码不匹配',
-      passwordTooShort: '密码至少需要 6 个字符',
+      passwordTooShort: '密码至少需要 8 个字符',
     },
   },
 
@@ -3202,11 +3268,11 @@ export default {
     currentPassword: '当前密码',
     currentPasswordPlaceholder: '输入当前密码',
     newPassword: '新密码',
-    newPasswordPlaceholder: '输入新密码（至少 6 个字符）',
+    newPasswordPlaceholder: '输入新密码（至少 8 个字符）',
     confirmPassword: '确认新密码',
     confirmPasswordPlaceholder: '确认新密码',
     passwordsDoNotMatch: '密码不匹配',
-    passwordTooShort: '密码至少需要 6 个字符',
+    passwordTooShort: '密码至少需要 8 个字符',
     changing: '修改中...',
     success: '密码修改成功',
     failed: '密码修改失败',
@@ -5433,6 +5499,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: '请重新输入隐藏的网址和请求头以测试连接。',
+    reenterPassword: '请重新输入密码以测试连接。',
     offline: '离线',
     admin: '管理',
     openPlugAdminPage: '打开插座管理页面',
@@ -5593,6 +5661,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: '请重新输入凭据以测试修改后的配置。',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5883,6 +5952,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: '前往{{name}}',
+    open: '打开{{name}}',
+    rightClick: '右键点击',
     title: '键盘快捷键',
     navigation: '导航',
     archivesSection: '归档',

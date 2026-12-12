@@ -31,7 +31,7 @@ async fn profiles(
     Query(q): Query<Filters>,
 ) -> Reply {
     a.require("printers:read")?;
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.read().await?;
     let accounts = by_id(tx.list(ACCOUNT).await?)?;
     let mut active = HashMap::new();
     for row in tx.list(ACTIVE).await? {
@@ -61,20 +61,21 @@ async fn profiles(
         .unwrap_or(usize::MAX);
     let page: Vec<_> = rows.into_iter().skip(skip).take(take).collect();
     let mut selected = HashMap::new();
-    let wanted = page.iter().map(id).collect::<ApiResult<HashSet<_>>>()?;
+    let wanted = page.iter().map(id).collect::<ApiResult<Vec<_>>>()?;
     if !wanted.is_empty() {
-        for rev in tx.list(REV).await? {
+        let mut query = tx.select(REV, &json!({}))?;
+        if q.include_inactive {
+            query.latest_profile_revisions(&wanted)?;
+        } else {
+            let ids: Vec<_> = wanted
+                .iter()
+                .filter_map(|pid| active.get(pid).copied())
+                .collect();
+            query.in_ids("id", &ids)?;
+        }
+        for rev in query.rows(&mut tx).await? {
             let pid = positive(&rev["profile_id"])?;
-            let rid = id(&rev)?;
-            if wanted.contains(&pid)
-                && (if q.include_inactive {
-                    selected
-                        .get(&pid)
-                        .is_none_or(|old: &Value| old["id"].as_i64() < Some(rid))
-                } else {
-                    active.get(&pid) == Some(&rid)
-                })
-            {
+            if q.include_inactive || active.get(&pid) == Some(&id(&rev)?) {
                 selected.insert(pid, rev);
             }
         }

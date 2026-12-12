@@ -58,6 +58,7 @@
     mutationFn: (username: string) => api.provisionLDAPUser(username),
     onSuccess: (user) => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
+      queryClient.invalidateQueries({ queryKey: ['ldap-search'] });
       onSuccess(user);
     },
     onError: (error: Error) => {
@@ -65,13 +66,14 @@
     },
   });
 
-  const selectedResult = $derived(searchQuery.data?.find((r) => r.dn === selectedDn) ?? null);
+  const resultsCurrent = $derived(rawQuery.trim() === debouncedQuery);
+  const selectedResult = $derived(resultsCurrent ? searchQuery.data?.find((r) => r.dn === selectedDn) ?? null : null);
 
   const isShortQuery = $derived(rawQuery.trim().length > 0 && rawQuery.trim().length < MIN_QUERY_LENGTH);
 
   const isLoading = $derived(searchQuery.isFetching && debouncedQuery.length >= MIN_QUERY_LENGTH);
 
-  const hasResults = $derived(!!searchQuery.data && searchQuery.data.length > 0);
+  const hasResults = $derived(resultsCurrent && !!searchQuery.data && searchQuery.data.length > 0);
 
   const showNoResults = $derived(
     !isLoading &&
@@ -99,7 +101,11 @@
         id="settings-ldap-search-label"
         type="text"
         value={rawQuery}
-        oninput={(e) => (rawQuery = e.currentTarget.value)}
+        oninput={(e) => {
+        rawQuery = e.currentTarget.value;
+        selectedDn = null;
+        errorMessage = null;
+      }}
         class="w-full pl-9 pr-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
         placeholder={$t('users.modal.ldapSearchPlaceholder')}
         autocomplete="off"

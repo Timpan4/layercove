@@ -35,6 +35,9 @@
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
+  $effect(() => {
+    if (isLoading || (confirmDisabled && document.activeElement?.matches(':disabled'))) dialogRef?.focus();
+  });
   onMount(() => {
     previousFocusRef = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef;
@@ -51,6 +54,7 @@
       const focusable = getFocusable();
       if (focusable.length === 0) {
         event.preventDefault();
+        dialog?.focus();
         return;
       }
       const first = focusable[0];
@@ -58,14 +62,14 @@
       if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) {
         event.preventDefault();
         first.focus();
       }
     };
-    dialog?.addEventListener('keydown', trapFocus);
+    document.addEventListener('keydown', trapFocus);
     return () => {
-      dialog?.removeEventListener('keydown', trapFocus);
+      document.removeEventListener('keydown', trapFocus);
       previousFocusRef?.focus();
     };
   });

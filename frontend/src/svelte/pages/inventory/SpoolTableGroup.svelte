@@ -15,6 +15,7 @@
     onToggle,
     onEdit,
     onCopy,
+    onRestore,
     onArchive,
     onDelete,
     onPrintLabel,
@@ -40,6 +41,7 @@
     onToggle: () => void;
     onEdit: (spool: InventorySpool) => void;
     onCopy?: (spool: InventorySpool) => void;
+    onRestore: (id: number) => void;
     onArchive: (id: number) => void;
     onDelete: (id: number) => void;
     onPrintLabel?: (spoolId: number) => void;
@@ -81,9 +83,13 @@
   {#each visibleColumns as colId, idx (colId)}
     <td class="py-3 px-4">
       {#if idx === 0}<div class="flex items-center gap-2">
-          <ChevronDown
-            class={`w-4 h-4 text-bambu-gray transition-transform ${isExpanded ? '' : '-rotate-90'}`}
-          />
+          <button type="button" aria-expanded={isExpanded}
+            aria-label={`${t(isExpanded ? 'common.collapse' : 'common.expand')} ${headerSpool.material}`}
+            onclick={(event) => { event.stopPropagation(); onToggle(); }}>
+            <ChevronDown
+              class={`w-4 h-4 text-bambu-gray transition-transform ${isExpanded ? '' : '-rotate-90'}`}
+            />
+          </button>
           <InventoryCell
             {colId}
             {...{
@@ -136,7 +142,7 @@
       onToggleSelected={onToggleSelected ? () => onToggleSelected(spool.id) : undefined}
       onEdit={() => onEdit(spool)}
       onCopy={onCopy ? () => onCopy(spool) : undefined}
-      onRestore={() => {}}
+      onRestore={() => onRestore(spool.id)}
       onArchive={() => onArchive(spool.id)}
       onDelete={() => onDelete(spool.id)}
       onPrintLabel={onPrintLabel ? () => onPrintLabel(spool.id) : undefined}

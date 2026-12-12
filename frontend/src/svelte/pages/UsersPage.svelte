@@ -258,9 +258,8 @@
     if (!updateData.password) {
       delete updateData.password;
     }
-    // Remove email if empty
-    if (!updateData.email) {
-      delete updateData.email;
+    if (!formData.email && users.find((user) => user.id === id)?.email) {
+      updateData.email = null;
     }
     updateMutation.mutate({ id, data: updateData });
   };
@@ -330,6 +329,7 @@
           </p>
         </div>
       </div>
+{#if auth.isAdmin && hasPermission('users:create')}
       <Button
         onclick={() => {
           showCreateModal = true;
@@ -346,6 +346,7 @@
         <Plus class="w-4 h-4" />
         {$t('users.createUser')}
       </Button>
+{/if}
     </div>
 
     {#if isLoading}<div class="flex items-center justify-center py-12">
@@ -417,11 +418,13 @@
                   </td>
                   <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
                     <div class="flex items-center gap-2">
+{#if auth.isAdmin && hasPermission('users:update')}
                       <Button size="sm" variant="ghost" onclick={() => startEdit(user)}>
                         <Edit2 class="w-4 h-4" />
                         {$t('users.edit')}
                       </Button>
-                      {#if user.id !== currentUser?.id}<Button
+{/if}
+                      {#if auth.isAdmin && hasPermission('users:delete') && user.id !== currentUser?.id}<Button
                           size="sm"
                           variant="ghost"
                           onclick={() => handleDelete(user.id)}
@@ -429,7 +432,7 @@
                           <Trash2 class="w-4 h-4" />
                           {$t('users.delete')}
                         </Button>{/if}
-                      {#if advancedAuthStatus?.advanced_auth_enabled && user.email && user.id !== currentUser?.id}<Button
+                      {#if auth.isAdmin && advancedAuthStatus?.advanced_auth_enabled && user.email && user.auth_source === 'local' && user.id !== currentUser?.id}<Button
                           size="sm"
                           variant="ghost"
                           onclick={() => resetPasswordMutation.mutate(user.id)}

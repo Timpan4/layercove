@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { url } from '../router';
+  import { url, validExternalLink } from '../router';
   import { Loader2, AlertTriangle } from '@lucide/svelte';
   import { api } from '../../api/client';
   import { t } from '../i18n';
@@ -10,7 +10,7 @@
 
   const linkRequest = createQuery(() => ({
     queryKey: ['external-link', id],
-    queryFn: () => api.getExternalLink(Number(id)),
+    queryFn: ({ queryKey }) => api.getExternalLink(Number(queryKey[1])),
     enabled: !!id,
   }));
   const { data: link, isLoading, error } = $derived(linkRequest.current);
@@ -21,7 +21,7 @@
     <Loader2 class="w-8 h-8 text-bambu-green animate-spin" />
   </div>
 {:else}
-  {#if error || !link}
+  {#if error || !link || !validExternalLink(link.url)}
     <div class="flex flex-col items-center justify-center h-full gap-4 text-bambu-gray">
       <AlertTriangle class="w-12 h-12" />
       <p>{$t('common.linkNotFound')}</p>

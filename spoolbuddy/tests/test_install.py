@@ -17,6 +17,8 @@ DRY_RUN = r"""
 source "$1"
 shift
 SYSTEMD_DIR="$PWD"
+SERVER_ROOT="$PWD-state"
+UPDATE_HELPER="$PWD/bin/spoolbuddy-update-checkout"
 for step in check_root check_raspberry_pi check_raspberry_pi_os detect_python \
     enable_spi enable_i2c configure_boot_config install_system_packages \
     install_wifi_safeguard upgrade_system_packages strip_services strip_packages \
@@ -47,6 +49,7 @@ declare -A env mounts
 log=journal
 while [[ $1 == -* ]]; do
     case "$1" in
+        --env-file=*) [[ "${1#*=}" == "$PWD-state/.env" ]] && [[ -f "$PWD-state/.env" ]] || exit 1;;
         --volume=*) value=${1#*=}; mounts[${value#*:}]=${value%%:*};;
         --env=*) value=${1#*=}; env[${value%%=*}]=${value#*=};;
         --log-driver=*) log=${1#*=};;
@@ -56,7 +59,8 @@ done
 [[ "$1" == "$(cat pulled)" ]]
 shift
 data=${mounts[${env[DATA_DIR]}]}
-[[ "${env[DATA_DIR]}" == "$PWD/data" && "$data" == "$PWD/data" && "${mounts[/data]}" == "$data" ]]
+[[ "${env[DATA_DIR]}" == "$PWD/data" && "$data" == "$PWD-state/data" && "${mounts[/data]}" == "$data" ]]
+[[ "${mounts[/data/logs]}" == "$PWD-state/logs" && "${mounts[$PWD/data/logs]}" == "$PWD-state/logs" ]]
 [[ "${env[PUID]}:${env[PGID]}" == 881:882 ]]
 if [[ $# == 0 ]]; then
     [[ -f "$data/layercove.db" ]]
@@ -76,7 +80,7 @@ def pi(tmp_path):
     (tmp_path / "spoolbuddy").mkdir()
     commands = tmp_path / "bin"
     commands.mkdir()
-    for name in ["bash", "cat", "chmod", "dirname", "grep", "mkdir", "mktemp", "mv", "sed", "seq", "tail", "tr", "awk"]:
+    for name in ["bash", "cat", "stat", "realpath", "chmod", "dirname", "grep", "mkdir", "mktemp", "mv", "sed", "seq", "tail", "tr", "awk"]:
         (commands / name).symlink_to(shutil.which(name))
     for name, script in {
         "podman": PODMAN,
@@ -123,12 +127,15 @@ def test_companion_uses_current_config_only(pi, tmp_path):
 
 
 def test_full_bootstrap_and_service_share_storage(pi, tmp_path):
-    (tmp_path / ".env").write_text("TZ=UTC\n")
+    state = tmp_path.with_name(tmp_path.name + "-state")
+    state.mkdir()
+    (state / ".env").write_text("TZ=UTC\n")
+    (state / ".env").chmod(0o600)
     output = install(pi, "full", "--port", "8123")
     assert "bb_synthetic" not in output
     assert not (tmp_path / "journal").exists()
     assert (tmp_path / "pulled").read_text().strip() == IMAGE
-    assert (tmp_path / ".env").read_text() == "TZ=UTC\n"
+    assert (state / ".env").read_text() == "TZ=UTC\n"
     env = tmp_path / "spoolbuddy/.env"
     assert "SPOOLBUDDY_API_KEY=bb_synthetic\n" in env.read_text()
     assert pi("bash", "launch").returncode == 0
@@ -168,7 +175,7 @@ def test_failed_provisioning_preserves_config(pi, tmp_path):
     assert result.returncode != 0
     assert "bb_private" not in result.stdout + result.stderr
     assert env.read_text() == "SPOOLBUDDY_API_KEY=bb_previous\n"
-    assert (tmp_path / "data/layercove.db").exists()
+    assert (tmp_path.with_name(tmp_path.name + "-state") / "data/layercove.db").exists()
 
 
 def test_legacy_database_prevents_implicit_replacement(pi, tmp_path):
@@ -180,3 +187,53 @@ def test_legacy_database_prevents_implicit_replacement(pi, tmp_path):
     assert "DATABASE_URL" in result.stdout + result.stderr
     assert not (tmp_path / "pulled").exists()
     assert legacy.read_bytes() == b"synthetic legacy data"
+
+@pytest.mark.parametrize("entry", ["data", "logs", ".env"])
+def test_full_rejects_checkout_state_before_changes(pi, tmp_path, entry):
+    source = tmp_path / entry
+    if entry == ".env":
+        source.write_text("TZ=UTC")
+    else:
+        source.mkdir()
+    result = pi("bash", "-c", DRY_RUN, "bash", SCRIPT, "--mode", "full")
+    assert result.returncode != 0
+    assert "migration" in result.stdout.lower()
+    assert source.exists()
+    assert not (tmp_path / "pulled").exists()
+
+
+@pytest.mark.parametrize("entry", ["data", "logs", ".env"])
+def test_full_refuses_linked_server_inputs(pi, tmp_path, entry):
+    state = tmp_path.with_name(tmp_path.name + "-state")
+    state.mkdir()
+    (state / entry).symlink_to(tmp_path / "missing")
+    result = pi("bash", "-c", DRY_RUN, "bash", SCRIPT, "--mode", "full")
+    assert result.returncode != 0
+    assert not (tmp_path / "pulled").exists()
+
+
+def test_remote_update_uses_custom_checkout(pi, tmp_path):
+    install(pi, "spoolbuddy", "--bambuddy-url", "http://remote:8000", "--api-key", "bb_remote")
+    git = tmp_path / "bin/git"
+    git.write_text('#!/bin/bash\nprintf "%s %s\\n" "$PWD" "$*" >> "$PATH/operations"\n')
+    git.chmod(0o755)
+    helper = tmp_path / "bin/spoolbuddy-update-checkout"
+    assert helper.is_file()
+    for operation in ["fetch", "apply"]:
+        result = pi("bash", "-c", 'cd / && "$1" "$2" main', "bash", helper, operation)
+        assert result.returncode == 0, result.stderr
+    assert (tmp_path / "bin/operations").read_text().splitlines() == [
+        f"{tmp_path} fetch origin main",
+        f"{tmp_path} checkout main",
+        f"{tmp_path} merge --ff-only FETCH_HEAD",
+    ]
+
+@pytest.mark.parametrize("entry", ["data", "logs"])
+def test_full_rejects_writable_server_inputs(pi, tmp_path, entry):
+    state = tmp_path.with_name(tmp_path.name + "-state")
+    directory = state / entry
+    directory.mkdir(parents=True)
+    directory.chmod(0o777)
+    result = pi("bash", "-c", DRY_RUN, "bash", SCRIPT, "--mode", "full")
+    assert result.returncode != 0
+    assert not (tmp_path / "pulled").exists()

@@ -23,8 +23,8 @@ fn project([x, y, z]: Point) -> ApiResult<Point> {
         Err(invalid())
     }
 }
-fn triangles(path: &DiskPath) -> ApiResult<Vec<Triangle>> {
-    let mut file = BufReader::new(std::fs::File::open(path)?);
+fn triangles(file: std::fs::File) -> ApiResult<Vec<Triangle>> {
+    let mut file = BufReader::new(file);
     let len = file.get_ref().metadata()?.len();
     if len < 84 {
         return Err(invalid());
@@ -106,8 +106,8 @@ fn bounds<'a>(points: impl Iterator<Item = &'a Point>) -> ([f32; 2], [f32; 2]) {
     (lo, hi)
 }
 
-pub(super) fn render(path: &DiskPath) -> ApiResult<Vec<u8>> {
-    let triangles = triangles(path)?;
+pub(super) fn render(file: std::fs::File) -> ApiResult<Vec<u8>> {
+    let triangles = triangles(file)?;
     let (lo, hi) = bounds(triangles.iter().flatten());
     let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]);
     if extent < f32::EPSILON {
@@ -181,14 +181,14 @@ pub(super) struct Batch {
     all_missing: bool,
 }
 pub(super) async fn regenerate(app: &App, row: &Value) -> ApiResult<()> {
-    let path = storage::source(app, row).await?;
-    let png = blocking(move || render(&path)).await?;
+    let file = storage::source(app, row).await?;
+    let png = blocking(move || render(file)).await?;
     let (name, thumb) = storage::thumbnail_file(app, Some(png))
         .await?
         .ok_or_else(invalid)?;
     let filter = fields(row, &["id", "file_path", "thumbnail_path", "deleted_at"]);
-    if app
-        .db
+    let mut tx = app.db.begin().await?;
+    if tx
         .update_where(FILES, filter, json!({"thumbnail_path":name}))
         .await?
         != 1
@@ -198,6 +198,7 @@ pub(super) async fn regenerate(app: &App, row: &Value) -> ApiResult<()> {
         ));
     }
     storage::keep(thumb)?;
+    tx.commit().await?;
     storage::remove_managed(app, &fields(row, &["id", "thumbnail_path"])).await;
     Ok(())
 }

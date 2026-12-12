@@ -12,6 +12,7 @@
   const listRequest = createQuery(() => ({
     queryKey: ['slicer-pipelines'],
     queryFn: () => api.listSlicerPipelines(),
+    refetchInterval: 15_000,
   }));
   const { data: list, isLoading, error } = $derived(listRequest.current);
 
@@ -230,7 +231,15 @@
             pipeline={p}
             {presets}
             printers={printers ?? []}
-            onSave={(payload) => updateMutation.mutate({ id: p.id, ...payload })}
+            onSave={async (payload) => {
+              try {
+                await updateMutation.mutateAsync({ id: p.id, ...payload });
+                return true;
+              } catch {
+                // The mutation displays the error. Keep this editor open.
+                return false;
+              }
+            }}
             onDelete={() => {
               if (
                 confirm(

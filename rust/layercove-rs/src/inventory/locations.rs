@@ -72,7 +72,12 @@ pub(crate) async fn resolve(tx: &mut Tx, row: &mut Value) -> ApiResult<()> {
     Ok(())
 }
 
-async fn rename(remote: &crate::spools::Spoolman, old: &str, new: &str) -> ApiResult<()> {
+async fn rename(
+    remote: &crate::spools::Spoolman,
+    old: &str,
+    new: &str,
+    undo: &mut Vec<(i64, String)>,
+) -> ApiResult<()> {
     if !matches!(old, "." | "..") {
         let mut url = Url::parse(&format!("{}/api/v1/location", remote.base))
             .map_err(|_| invalid("location"))?;
@@ -81,7 +86,7 @@ async fn rename(remote: &crate::spools::Spoolman, old: &str, new: &str) -> ApiRe
             .push(old);
         let res = remote
             .http
-            .patch(url)
+            .request(reqwest::Method::PATCH, url)?
             .json(&json!({"name":new}))
             .timeout(Duration::from_secs(15))
             .send()
@@ -94,12 +99,29 @@ async fn rename(remote: &crate::spools::Spoolman, old: &str, new: &str) -> ApiRe
         }
     }
     // Older Spoolman versions have no bulk location endpoint.
+    let key = old.to_lowercase();
     for spool in remote.spools(true).await? {
-        if text(&spool, "location").trim() == old {
-            remote.patch(id(&spool)?, json!({"location":new})).await?;
+        let location = text(&spool, "location");
+        if location.trim().to_lowercase() == key {
+            let sid = id(&spool)?;
+            // A lost response can mean the server applied this PATCH.
+            undo.push((sid, location.to_owned()));
+            remote.patch(sid, json!({"location":new})).await?;
         }
     }
     Ok(())
+}
+
+async fn restore_locations(remote: &crate::spools::Spoolman, undo: Vec<(i64, String)>) -> bool {
+    use futures_util::{StreamExt, stream};
+    let mut replies = stream::iter(undo)
+        .map(|(sid, location)| remote.patch(sid, json!({"location":location})))
+        .buffer_unordered(4);
+    let mut restored = true;
+    while let Some(reply) = replies.next().await {
+        restored &= reply.is_ok();
+    }
+    restored
 }
 
 fn response(location: &Value, count: usize) -> Value {
@@ -224,16 +246,25 @@ async fn update(
             // transaction open during the remote call. Expire after a crash.
             let token = format!(
                 "{}:{}",
-                chrono::Utc::now().timestamp() + 90,
+                chrono::Utc::now().timestamp() + 165,
                 uuid::Uuid::new_v4()
             );
             tx.set_setting(RENAMING, &token).await?;
             tx.commit().await?;
+            // Keep the journal outside the timeout so cancellation of an
+            // in-flight PATCH still leaves enough information to undo it.
+            let mut undo = Vec::new();
+            let budget = Duration::from_secs(75);
             let result = tokio::time::timeout(
-                Duration::from_secs(75),
-                rename(&remote, text(&loc, "name"), text(&data, "name")),
+                budget,
+                rename(&remote, text(&loc, "name"), text(&data, "name"), &mut undo),
             )
             .await;
+            let failed = !matches!(result, Ok(Ok(())));
+            let restored = !failed
+                || tokio::time::timeout(budget, restore_locations(&remote, undo))
+                    .await
+                    .unwrap_or(false);
             tx = app.db.begin().await?;
             if tx
                 .delete_where("settings", json!({"key":RENAMING,"value":token}))
@@ -242,8 +273,14 @@ async fn update(
             {
                 return Err(ApiError::conflict("Location changed during rename"));
             }
-            if !matches!(result, Ok(Ok(()))) {
+            if failed {
                 tx.commit().await?;
+                if !restored {
+                    return Err(ApiError::new(
+                        502,
+                        "Spoolman rename failed and some spools could not be restored. Check remote locations.",
+                    ));
+                }
                 return Err(ApiError::new(
                     502,
                     "Spoolman rename failed; local rename rolled back",
@@ -287,13 +324,11 @@ async fn delete(
     let mut tx = app.db.begin().await?;
     check_available(&mut tx).await?;
     let loc = tx.get("locations", lid).await?;
-    let busy = if let Some(counts) = remote {
-        counts.contains_key(text(&loc, "name_key"))
-    } else {
-        tx.one("spool", json!({"location_id":lid,"archived_at":null}))
+    let busy = remote.is_some_and(|counts| counts.contains_key(text(&loc, "name_key")))
+        || tx
+            .one("spool", json!({"location_id":lid,"archived_at":null}))
             .await?
-            .is_some()
-    };
+            .is_some();
     if busy {
         return Err(ApiError::conflict(
             "Location has spools assigned and cannot be deleted",

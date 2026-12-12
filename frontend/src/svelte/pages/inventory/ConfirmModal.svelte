@@ -64,6 +64,9 @@
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
+  $effect(() => {
+    if (isLoading) dialogRef?.focus();
+  });
   onMount(() => {
     previousFocusRef = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef;
@@ -78,13 +81,14 @@
     const trapFocus = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
       const focusable = getFocusable();
-      if (focusable.length === 0) {
+      if (isLoading || focusable.length === 0) {
+        dialog?.focus();
         event.preventDefault();
         return;
       }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
+      if (event.shiftKey && (document.activeElement === dialog || document.activeElement === first || !dialog?.contains(document.activeElement))) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {

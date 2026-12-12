@@ -8,6 +8,7 @@ pub(super) fn routes(r: &mut Router) {
     r.get("/inventory/shopping-list", items);
     r.post("/inventory/shopping-list", add);
     r.patch("/inventory/shopping-list/{item_id}/status", status);
+    r.post("/inventory/shopping-list/{item_id}/receive", receive);
     r.delete("/inventory/shopping-list/{item_id}", remove);
     r.delete("/inventory/shopping-list", clear);
 }
@@ -118,7 +119,10 @@ async fn add(
     write(&actor)?;
     validate_text(&input, &[("note", 500)])?;
     validate_numbers(&input, &["quantity_spools"], &[])?;
-    if input.get("quantity_spools").is_some_and(Value::is_null) {
+    if input
+        .get("quantity_spools")
+        .is_some_and(|n| !matches!(n.as_i64(), Some(1..=100)))
+    {
         return Err(invalid("quantity_spools"));
     }
     let data = overlay(sku(&input)?, fields(&input, &["quantity_spools", "note"]));
@@ -137,6 +141,14 @@ async fn status(
     }
     let mut tx = app.db.begin().await?;
     let prev = tx.get(SHOPPING, item).await?;
+    // Legacy status-only changes can be undone. Once stock was created,
+    // a receipt is final even if another client still has the old form open.
+    if prev["status"] == "received"
+        && status != "received"
+        && tx.one("app_metadata", receipt_key(item)).await?.is_some()
+    {
+        return Err(ApiError::conflict("Stock already received"));
+    }
     let mut changes = json!({"status":status});
     if status == "pending" {
         changes["purchased_at"] = Value::Null;
@@ -147,19 +159,78 @@ async fn status(
     tx.commit().await?;
     Ok(Json(row))
 }
+fn receipt_key(item: i64) -> Value {
+    json!({"key":format!("inventory.receipt.{item}")})
+}
+
+async fn receive(
+    Extension(app): Extension<App>,
+    Extension(actor): Extension<Actor>,
+    Path(item): Path<i64>,
+    Json(input): Json<Value>,
+) -> Response {
+    actor.require(UPDATE)?;
+    let mut tx = app.db.begin().await?;
+    let order = tx.get(SHOPPING, item).await?;
+    match order["status"].as_str() {
+        Some("received") => return Ok(Json(order)),
+        Some("purchased") => {}
+        _ => return Err(ApiError::conflict("Purchase the item before receiving it")),
+    }
+    let quantity = order["quantity_spools"]
+        .as_i64()
+        .filter(|n| (1..=100).contains(n))
+        .ok_or_else(|| invalid("quantity_spools"))?;
+    let grams = input["label_weight"]
+        .as_i64()
+        .filter(|n| (1..=i32::MAX as i64).contains(n))
+        .ok_or_else(|| invalid("label_weight"))?;
+    let spool = overlay(
+        sku(&order)?,
+        json!({
+            "core_weight":0, "label_weight":grams, "category":"Stock",
+            "data_origin":"manual", "note":order["note"]
+        }),
+    );
+    let data = super::spools::payload(&spool, true)?;
+    for _ in 0..quantity {
+        tx.insert("spool", data.clone()).await?;
+    }
+    tx.insert(
+        "app_metadata",
+        overlay(receipt_key(item), json!({"value":"received"})),
+    )
+    .await?;
+    let row = tx
+        .update(SHOPPING, item, json!({"status":"received"}))
+        .await?;
+    tx.commit().await?;
+    changed(&app).await?;
+    Ok(Json(row))
+}
+
 async fn remove(
     Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
     Path(item): Path<i64>,
 ) -> Response {
     write(&actor)?;
-    if app.db.delete_where(SHOPPING, json!({"id":item})).await? == 0 {
+    let mut tx = app.db.begin().await?;
+    if tx.delete_where(SHOPPING, json!({"id":item})).await? == 0 {
         return Err(ApiError::not_found("Item not found"));
     }
+    tx.delete_where("app_metadata", receipt_key(item)).await?;
+    tx.commit().await?;
     Ok(deleted())
 }
 async fn clear(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Response {
     write(&actor)?;
-    let deleted = app.db.delete_where(SHOPPING, json!({})).await?;
+    let mut tx = app.db.begin().await?;
+    for row in tx.find(SHOPPING, json!({"status":"received"})).await? {
+        tx.delete_where("app_metadata", receipt_key(id(&row)?))
+            .await?;
+    }
+    let deleted = tx.delete_where(SHOPPING, json!({})).await?;
+    tx.commit().await?;
     Ok(Json(json!({"deleted":deleted})))
 }

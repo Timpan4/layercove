@@ -90,30 +90,6 @@ pub(crate) fn script(p: &Value) -> bool {
     p["plug_type"] == "homeassistant" && string(p, "ha_entity_id").starts_with("script.")
 }
 
-fn sensitive(k: &str, s: &str) -> bool {
-    if matches!(k, "password" | "rest_headers") {
-        return true;
-    }
-    let lower = s.to_ascii_lowercase();
-    [
-        "token",
-        "key=",
-        "password",
-        "secret",
-        "authorization",
-        "bearer ",
-        "/webhook/",
-        "api_key",
-        "apikey",
-        "signature=",
-        "auth=",
-    ]
-    .iter()
-    .any(|name| lower.contains(name))
-        || (k.ends_with("_url")
-            && url::Url::parse(s).is_ok_and(|u| u.password().is_some() || !u.username().is_empty()))
-}
-
 fn public(mut p: Value) -> Value {
     if let Some(obj) = p.as_object_mut() {
         obj.remove("auto_off_pending");
@@ -121,11 +97,29 @@ fn public(mut p: Value) -> Value {
     }
     for &k in PRIVATE.iter().chain(REST_URLS) {
         let s = string(&p, k);
-        if !s.is_empty() && (s.starts_with("fernet:") || sensitive(k, s)) {
+        if !s.is_empty() {
             p[k] = json!(MASK);
         }
     }
     p
+}
+
+/// Upgrade legacy plaintext before the worker starts polling or switching.
+pub(super) async fn protect_legacy(app: &App) -> ApiResult<()> {
+    let mut tx = app.db.begin().await?;
+    for row in tx.list(PLUGS).await? {
+        let mut changes = json!({});
+        for &key in PRIVATE.iter().chain(REST_URLS) {
+            let value = string(&row, key);
+            if !value.is_empty() && !value.starts_with("fernet:") {
+                changes[key] = json!(app.encrypt(value)?);
+            }
+        }
+        if changes.as_object().is_some_and(|fields| !fields.is_empty()) {
+            tx.update(PLUGS, id(&row)?, changes).await?;
+        }
+    }
+    tx.commit().await
 }
 
 pub(super) fn decrypted(app: &App, p: &Value) -> ApiResult<Value> {
@@ -293,17 +287,18 @@ async fn save(app: &App, actor: &Actor, plug_id: Option<i64>, input: Value) -> R
             "Re-enter the password for the new device",
         ));
     }
-    if REST_URLS.iter().any(|k| v[*k] != old[*k]) {
-        for &key in &["rest_headers", "rest_on_body", "rest_off_body"] {
-            let value = string(&old, key);
-            if !value.is_empty()
-                && sensitive(key, value)
-                && (input.get(key).is_none() || input[key] == MASK)
-            {
-                return Err(ApiError::invalid(
-                    "Re-enter credentials for the new REST endpoint",
-                ));
-            }
+    for (key, changed) in [
+        ("rest_headers", REST_URLS.iter().any(|k| v[*k] != old[*k])),
+        ("rest_on_body", v["rest_on_url"] != old["rest_on_url"]),
+        ("rest_off_body", v["rest_off_url"] != old["rest_off_url"]),
+    ] {
+        if changed
+            && !string(&old, key).is_empty()
+            && (input.get(key).is_none() || input[key] == MASK)
+        {
+            return Err(ApiError::invalid(
+                "Re-enter credentials for the new REST endpoint",
+            ));
         }
     }
     validate_printer(&mut tx, actor, &v).await?;
@@ -336,16 +331,28 @@ async fn save(app: &App, actor: &Actor, plug_id: Option<i64>, input: Value) -> R
             "MQTT broker not configured. Please set MQTT broker address in Settings → Network → MQTT Publishing.",
         ));
     }
+    // Compare plaintext, since re-encryption uses a fresh nonce even on unrelated edits.
+    let target_changed = [
+        "printer_id",
+        "plug_type",
+        "ip_address",
+        "ha_entity_id",
+        "rest_off_url",
+        "rest_off_body",
+        "rest_method",
+        "rest_headers",
+    ]
+    .iter()
+    .any(|key| old[*key] != v[*key]);
     for &k in PRIVATE.iter().chain(REST_URLS) {
         let s = string(&v, k);
-        if !s.is_empty() && sensitive(k, s) {
+        if !s.is_empty() {
             v[k] = json!(app.encrypt(s)?);
         }
     }
     let saved = if let Some(pid) = plug_id {
         if old["auto_off_pending"] == true
-            && (old["printer_id"] != v["printer_id"]
-                || old["plug_type"] != v["plug_type"]
+            && (target_changed
                 || v["enabled"] == false
                 || input["auto_off"] == false
                 || input["auto_off_after_drying"] == false)
@@ -487,7 +494,9 @@ async fn status(
                 json!({"last_checked":now(),"last_state":result["state"]}),
             )
             .await?;
-        if let Some(watts) = result["energy"]["power"].as_f64() {
+        if plug["plug_type"] != "mqtt"
+            && let Some(watts) = result["energy"]["power"].as_f64()
+        {
             check_alerts(&app, &plug, watts).await?
         }
     }
@@ -595,15 +604,9 @@ pub(crate) async fn switch(
                 ] {
                     status[key] = Value::Null;
                 }
-                app.db
-                    .upsert(
-                        "printer_snapshots",
-                        json!({"printer_id":printer}),
-                        json!({"status":status,"updated_at":now()}),
-                    )
-                    .await?;
-                app.publish(json!({"type":"printer_status","printer_id":printer,"data":status}))
-                    .await?;
+                let mut tx = app.db.begin().await?;
+                tx.store_status(printer, &status, true).await?;
+                tx.commit().await?;
             }
             for linked in app
                 .db

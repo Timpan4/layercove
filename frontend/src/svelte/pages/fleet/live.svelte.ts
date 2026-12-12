@@ -384,6 +384,7 @@ export function connectFleet(overlayPrinterId?: number) {
         debouncedInvalidate('inventory-spools');
         break;
 
+      case 'spoolbuddy_tag_link_failed':
       case 'spoolbuddy_tag_write_failed':
         window.dispatchEvent(new CustomEvent('spoolbuddy-tag-write-failed', { detail: message }));
         break;

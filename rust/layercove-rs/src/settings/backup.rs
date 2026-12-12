@@ -1,6 +1,7 @@
 //! Portable SQLite exports. Restore imports rows into the live schema in a
 //! single transaction, with reversible file moves before the commit.
 use super::*;
+pub(super) mod journal;
 use axum::{
     body::Body,
     extract::Multipart,
@@ -11,7 +12,8 @@ use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 use tempfile::{NamedTempFile, TempDir};
@@ -62,11 +64,17 @@ fn backup_error() -> ApiError {
     ApiError::internal("Backup failed. Check server logs for details.")
 }
 
-fn lock(base: &Path) -> ApiResult<File> {
-    let file = File::options()
+fn backup_lock_file(base: &Path) -> ApiResult<File> {
+    Ok(File::options()
         .create(true)
         .append(true)
-        .open(base.join(".layercove-backup.lock"))?;
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(base.join(".layercove-backup.lock"))?)
+}
+
+fn lock(base: &Path) -> ApiResult<File> {
+    let file = backup_lock_file(base)?;
     file.try_lock()
         .map_err(|_| ApiError::conflict("A backup or restore is already in progress"))?;
     Ok(file)
@@ -77,7 +85,9 @@ pub(super) async fn download(
     Extension(actor): Extension<Actor>,
 ) -> ApiResult<Response> {
     actor.require("settings:backup")?;
-    let dir = tempfile::tempdir()?;
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let name = format!(
         "layercove-backup-{}.zip",
         Utc::now().format("%Y%m%d-%H%M%S")
@@ -200,25 +210,37 @@ async fn snapshot(app: &App, dir: &Path) -> ApiResult<()> {
     Ok(())
 }
 
-fn write_zip(base: &Path, db: &Path, destination: &Path) -> ApiResult<()> {
+fn write_zip(base: &Path, db: &Path, destination: &Path, key: &str) -> ApiResult<()> {
     let parent = destination.parent().ok_or_else(backup_error)?;
     let mut temp = NamedTempFile::new_in(parent)?;
     let mut zip = ZipWriter::new(temp.as_file_mut());
     let mut paths = vec![(db.to_owned(), PathBuf::from(DATABASE))];
-    for name in DIRS.iter().copied().chain([KEY]) {
+    for &name in DIRS {
         let path = base.join(name);
         if path.try_exists()? {
             paths.push((path, PathBuf::from(name)));
         }
     }
-    let mut remaining = byte_limit();
-    let mut entries = entry_limit();
+    // The configured key can override a stale file or have no disk copy.
+    let mut remaining = byte_limit()
+        .checked_sub(key.len() as u64)
+        .ok_or_else(too_large)?;
+    let mut entries = entry_limit().checked_sub(1).ok_or_else(too_large)?;
+    zip.start_file(KEY, SimpleFileOptions::default().unix_permissions(0o600))
+        .map_err(|_| backup_error())?;
+    zip.write_all(key.as_bytes())?;
     while let Some((path, relative)) = paths.pop() {
         let meta = path.symlink_metadata()?;
         if meta.is_symlink() {
             continue;
         }
         if meta.is_dir() {
+            entries = entries.checked_sub(1).ok_or_else(too_large)?;
+            zip.add_directory(
+                relative.to_str().ok_or_else(backup_error)?,
+                SimpleFileOptions::default().unix_permissions(0o700),
+            )
+            .map_err(|_| backup_error())?;
             for entry in path.read_dir()? {
                 let entry = entry?;
                 let name = entry.file_name();
@@ -236,11 +258,7 @@ fn write_zip(base: &Path, db: &Path, destination: &Path) -> ApiResult<()> {
                 return Err(too_large());
             }
             let mut opts = File::options();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.custom_flags(libc::O_NOFOLLOW);
-            }
+            opts.custom_flags(libc::O_NOFOLLOW);
             let mut reader = opts
                 .read(true)
                 .open(&path)?
@@ -265,13 +283,17 @@ fn write_zip(base: &Path, db: &Path, destination: &Path) -> ApiResult<()> {
 
 pub async fn create_backup_zip(app: &App, destination: &Path) -> ApiResult<()> {
     let guard = lock(&app.data_dir)?;
-    let temp = tempfile::tempdir()?;
+    let storage = journal::storage_guard(app)?;
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     snapshot(app, temp.path()).await?;
     let base = app.data_dir.clone();
     let destination = destination.to_owned();
+    let key = app.encryption_key.clone();
     tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        write_zip(&base, &temp.path().join(DATABASE), &destination)
+        let _guard = (guard, storage);
+        write_zip(&base, &temp.path().join(DATABASE), &destination, &key)
     })
     .await
     .map_err(|_| backup_error())?
@@ -346,8 +368,12 @@ fn extract(mut file: File, root: &Path) -> ApiResult<TempDir> {
     {
         return Err(ApiError::bad("Invalid backup: missing layercove.db"));
     }
-    let temp = tempfile::Builder::new().prefix(TEMP).tempdir_in(root)?;
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .prefix(TEMP)
+        .tempdir_in(root)?;
     let mut seen = HashSet::new();
+    let mut directories = HashSet::new();
     let mut remaining = byte_limit();
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|_| invalid())?;
@@ -368,6 +394,18 @@ fn extract(mut file: File, root: &Path) -> ApiResult<TempDir> {
             return Err(ApiError::bad("Invalid backup: unsafe path in ZIP"));
         }
         let target = temp.path().join(path);
+        for parent in path
+            .ancestors()
+            .skip(usize::from(!entry.is_dir()))
+            .take_while(|p| !p.as_os_str().is_empty())
+        {
+            if !directories.insert(parent.to_owned()) {
+                break;
+            }
+            if directories.len() as u64 > entry_limit() {
+                return Err(too_large());
+            }
+        }
         if entry.is_dir() {
             fs::create_dir_all(&target).map_err(|_| invalid())?;
             continue;
@@ -386,7 +424,11 @@ fn extract(mut file: File, root: &Path) -> ApiResult<TempDir> {
         if actual != declared {
             return Err(invalid());
         }
+        output.sync_all()?;
         remaining -= actual;
+    }
+    for dir in directories {
+        File::open(temp.path().join(dir))?.sync_all()?;
     }
     Ok(temp)
 }
@@ -429,6 +471,7 @@ async fn checked_source(path: &Path) -> ApiResult<(SqliteConnection, HashSet<Str
             if name.starts_with("archive_fts")
                 && include_str!("../../migrations/sqlite.sql")
                     .lines()
+                    .chain(include_str!("../../migrations/002-sqlite.sql").lines())
                     .filter(|line| {
                         line.starts_with("CREATE TRIGGER")
                             || line.starts_with("CREATE VIRTUAL TABLE")
@@ -686,62 +729,6 @@ async fn import(
     tx.finish_restore().await
 }
 
-struct Installation {
-    staging: Option<TempDir>,
-    moves: Vec<(PathBuf, PathBuf)>,
-}
-
-impl Installation {
-    fn move_path(&mut self, old: PathBuf, new: PathBuf) -> io::Result<()> {
-        fs::rename(&old, &new)?;
-        self.moves.push((old, new));
-        Ok(())
-    }
-
-    fn install(base: &Path, staged: TempDir) -> ApiResult<Self> {
-        let root = staged.path().to_owned();
-        let mut work = Self {
-            staging: Some(staged),
-            moves: Vec::new(),
-        };
-        for &name in DIRS {
-            let new = root.join(name);
-            if !new.try_exists()? {
-                continue;
-            }
-            if !new.is_dir() {
-                return Err(ApiError::bad(format!(
-                    "Invalid backup: {name} must be a directory"
-                )));
-            }
-            let old = base.join(name);
-            if let Ok(meta) = old.symlink_metadata() {
-                if !meta.is_dir() {
-                    return Err(ApiError::conflict("Unsafe restore destination"));
-                }
-                work.move_path(old.clone(), root.join(format!("old-{name}")))?;
-            }
-            work.move_path(new, old)?;
-        }
-        Ok(work)
-    }
-}
-
-impl Drop for Installation {
-    fn drop(&mut self) {
-        let mut failed = false;
-        for (from, to) in self.moves.iter().rev() {
-            if fs::rename(to, from).is_err() {
-                failed = true;
-            }
-        }
-        if failed && let Some(dir) = self.staging.take() {
-            let _retained = dir.keep();
-            tracing::error!("Restore rollback incomplete. Recovery files have been retained");
-        }
-    }
-}
-
 pub async fn restore_backup_zip(app: &App, file: File) -> ApiResult<Value> {
     let root = app.data_dir.clone();
     let (guard, stage) = tokio::task::spawn_blocking(move || {
@@ -753,20 +740,18 @@ pub async fn restore_backup_zip(app: &App, file: File) -> ApiResult<Value> {
     let key = key_for(app, stage.path())?;
     let (mut source, present) = checked_source(&stage.path().join(DATABASE)).await?;
     let _admission = app.restore_guard().await?;
-    let mut tx = app.db.begin().await?;
+    let storage = journal::exclusive(&app.data_dir)?;
+    let mut tx = journal::begin(app).await?;
     import(app, &mut tx, &mut source, &present, key.as_ref()).await?;
     source.close().await.map_err(|_| bad_db())?;
     // Once files start moving the operation must finish even if the HTTP
-    // client disconnects. Keep both locks and the rollback guard with the
+    // client disconnects. Keep all admission locks with the
     // blocking filesystem job until the database confirms its commit.
-    let root = app.data_dir.clone();
+    let app = app.clone();
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || -> ApiResult<()> {
-        let _locks = (guard, _admission);
-        let mut files = Installation::install(&root, stage)?;
-        runtime.block_on(tx.commit())?;
-        files.moves.clear();
-        Ok(())
+        let _locks = (guard, _admission, storage);
+        runtime.block_on(journal::commit(&app, stage, tx))
     })
     .await
     .map_err(|_| {

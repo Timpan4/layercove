@@ -302,7 +302,7 @@ pub(super) async fn filament(
     let rows = sm.rows("filament").await?;
     if let Some(f) = rows
         .iter()
-        .find(|f| matches(f) && (existing.is_none() || number(&f["weight"]) == Some(weight)))
+        .find(|f| matches(f) && number(&f["weight"]) == Some(weight))
     {
         return remote_id(f);
     }

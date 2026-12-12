@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../i18n';
   import { type PrinterState, type PrototypePrinter, stateMeta, getState } from './PrintersPagePrototypeData';
 
   let {
@@ -29,7 +30,7 @@
     {#if counts[state] > 0}{#key state}<span class="inline-flex items-center gap-2">
           <span class={`h-2 w-2 rounded-full ${stateMeta[state].dot}`}></span>
           <strong class="font-semibold text-white">{counts[state]}</strong>
-          {stateMeta[state].label.toLowerCase()}
+          {$t(`printers.status.${state}`)}
         </span>{/key}{/if}
   {/each}
 </div>

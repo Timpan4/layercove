@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from '../../toast.svelte';
   import {
     Bell,
     Trash2,
@@ -53,12 +54,15 @@
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notification-providers'] });
     },
+    onError: (error) => showToast(error.message, 'error'),
   });
 
   // Delete mutation
   const deleteMutation = mutation({
     mutationFn: () => api.deleteNotificationProvider(provider.id),
+    onError: (error) => showToast(error.message, 'error'),
     onSuccess: () => {
+      showDeleteConfirm = false;
       queryClient.invalidateQueries({ queryKey: ['notification-providers'] });
     },
   });
@@ -717,9 +721,7 @@
     message={$t('notifications.deleteConfirm', { name: provider.name })}
     confirmText={$t('notifications.delete')}
     variant="danger"
-    onConfirm={() => {
-      deleteMutation.mutate();
-      showDeleteConfirm = false;
-    }}
+    isLoading={deleteMutation.isPending}
+    onConfirm={() => { if (!deleteMutation.isPending) deleteMutation.mutate(); }}
     onCancel={() => (showDeleteConfirm = false)}
   />{/if}

@@ -48,7 +48,7 @@
     }
     return maxDays;
   });
-  const trimmedData = $derived(chartData.slice(0, lastNonZeroDay + 1));
+  const trimmedData = $derived(chartData.slice(0, lastNonZeroDay + 2));
 </script>
 
 <div class="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-dark-tertiary p-4">

@@ -540,5 +540,7 @@ pub async fn seed(app: &App) -> ApiResult<()> {
                 .await?;
         }
     }
-    tx.commit().await
+    tx.commit().await?;
+    retry_calibration_cleanup(app).await;
+    Ok(())
 }

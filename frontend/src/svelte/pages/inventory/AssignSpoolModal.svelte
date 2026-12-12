@@ -108,6 +108,8 @@
     enabled: isOpen && !!spoolmanEnabled,
   }));
   const { data: allSpoolmanAssignments } = $derived(allSpoolmanAssignmentsQuery.current);
+  const slotsReady = $derived(allSpoolmanAssignmentsQuery.current.isSuccess &&
+    !allSpoolmanAssignmentsQuery.current.isFetching);
   // ids of spools already in some Spoolman slot — excluding the current slot
   // (so a user could in theory re-pick the same spool, though the modal is
   // typically only opened from empty slots).
@@ -179,6 +181,7 @@
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['spoolman-inventory-spools'] });
       queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
+      queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments-all'] });
       nudgePrinterRepublish();
       showToast(t('inventory.assignSuccess'), 'success');
       onClose();
@@ -288,6 +291,7 @@
   });
   const handleAssign = () => {
     if (selectedSpoolmanSpoolId !== null) {
+      if (!slotsReady || assignedSpoolmanSpoolIds.has(selectedSpoolmanSpoolId)) return;
       assignSpoolmanMutation.mutate(selectedSpoolmanSpoolId);
       return;
     }
@@ -444,7 +448,9 @@
                   </p>{/if}
               </div>{/if}{/if}
           {#if spoolmanEnabled}
-            {#if spoolmanLoading}<div class="flex justify-center py-4">
+            {#if allSpoolmanAssignmentsQuery.current.isError}
+              <Button onclick={() => void allSpoolmanAssignmentsQuery.current.refetch()}>{t('common.retry')}</Button>
+            {:else if spoolmanLoading || !slotsReady}<div class="flex justify-center py-4">
                 <Loader2 class="w-5 h-5 text-bambu-green animate-spin" />
               </div>{:else if spoolmanSpools && spoolmanSpools.filter((s) => !s.archived_at && !assignedSpoolmanSpoolIds.has(s.id)).length > 0}
               <p class="text-xs font-medium text-bambu-gray uppercase tracking-wide pt-1">
@@ -512,7 +518,8 @@
           </Button>
           <Button
             onclick={handleAssign}
-            disabled={(!selectedSpoolId && selectedSpoolmanSpoolId === null) ||
+            disabled={(spoolmanEnabled && (!slotsReady || selectedSpoolmanSpoolId === null || assignedSpoolmanSpoolIds.has(selectedSpoolmanSpoolId))) ||
+              (!selectedSpoolId && selectedSpoolmanSpoolId === null) ||
               assignMutation.isPending ||
               assignSpoolmanMutation.isPending}
           >

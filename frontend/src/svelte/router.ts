@@ -1,5 +1,6 @@
 import { readonly, writable } from 'svelte/store';
 import type { Permission } from '../api/client';
+import { navPermissions } from './sidebar';
 
 interface Route {
   page: string;
@@ -51,11 +52,34 @@ export const redirects = new Map([
   ['/camera-tokens', '/settings?tab=apikeys#card-camera-tokens'],
 ]);
 
-export function matchRoute(path: string) {
+export function routePath(path: string) {
+  return path.replace(/\/+$/, '') || '/';
+}
+
+export function validExternalLink(raw: string) {
+  try {
+    const { protocol } = new URL(raw);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function matchRoute(value: string) {
+  const path = routePath(value);
   const exact = routes.get(path);
   if (exact) return exact;
   const pattern = path.replace(/^\/(projects|external|camera|overlay|groups)\/[^/]+/, '/$1/:id');
   return routes.get(pattern);
+}
+
+export function routeAllowed(value: string, anyPermission: (...permissions: Permission[]) => boolean) {
+  const path = routePath(value);
+  const route = matchRoute(path);
+  if (!route) return false;
+  if (route.permission) return anyPermission(route.permission);
+  const permissions = navPermissions.get(path.split('/')[1]);
+  return !permissions || anyPermission(...permissions);
 }
 
 export function internalPath(value: unknown): string | null {
@@ -68,7 +92,7 @@ export function internalPath(value: unknown): string | null {
 // Preserve bookmarks from the temporary preview. Only known internal pages
 // may replace the current URL, before login records the return destination.
 if (location.pathname === '/new' || location.pathname.startsWith('/new/')) {
-  const page = location.pathname.slice(4).replace(/\/+$/, '') || '/';
+  const page = routePath(location.pathname.slice(4));
   if (matchRoute(page) || redirects.has(page)) {
     history.replaceState(history.state, '', page + location.search + location.hash);
   }
@@ -107,7 +131,9 @@ function onClick(event: MouseEvent) {
     (target.hash && target.pathname === location.pathname && target.search === location.search)
   )
     return;
-  if (!matchRoute(target.pathname) && !redirects.has(target.pathname)) return;
+  // The standalone viewer lives at the slash URL and needs a document load.
+  if (target.pathname === '/gcode-viewer/') return;
+  if (!matchRoute(target.pathname) && !redirects.has(routePath(target.pathname))) return;
   event.preventDefault();
   navigate(target.pathname + target.search + target.hash);
 }

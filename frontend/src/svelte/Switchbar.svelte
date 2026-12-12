@@ -133,7 +133,7 @@
                           ? 'bg-bambu-dark-tertiary text-white'
                           : 'bg-bambu-dark text-bambu-gray hover:text-white',
                     ]}
-                    title={action === 'on' ? 'Turn On' : 'Turn Off'}
+                    title={$t(action === 'on' ? 'spoolbuddy.quickMenu.turnOn' : 'spoolbuddy.quickMenu.turnOff')}
                     onclick={() => (confirmation = { plug, action: action === 'on' ? 'on' : 'off' })}
                   >
                     {#if action === 'on'}<Power class="w-4 h-4" />{:else}<PowerOff class="w-4 h-4" />{/if}
@@ -149,11 +149,11 @@
 </div>
 
 {#if confirmation}
-  {@const action = confirmation.action === 'on' ? 'Turn On' : 'Turn Off'}
-  <Modal label={action + ' Smart Plug'} close={() => (confirmation = undefined)}>
+  {@const action = $t(confirmation.action === 'on' ? 'spoolbuddy.quickMenu.turnOn' : 'spoolbuddy.quickMenu.turnOff')}
+  <Modal label={action + ' ' + confirmation.plug.name} close={() => (confirmation = undefined)}>
     <div class="p-6 space-y-4">
-      <h2 class="text-lg font-semibold text-white">{action} Smart Plug</h2>
-      <p>Are you sure you want to turn {confirmation.action} "{confirmation.plug.name}"?</p>
+      <h2 class="text-lg font-semibold text-white">{action} {confirmation.plug.name}</h2>
+      <p>{$t(confirmation.action === 'on' ? 'spoolbuddy.quickMenu.confirmPlugOn' : 'spoolbuddy.quickMenu.confirmPlugOff', { name: confirmation.plug.name })}</p>
       <div class="flex justify-end gap-3">
         <Button variant="secondary" onclick={() => (confirmation = undefined)}>{$t('common.cancel')}</Button>
         <Button disabled={saving} onclick={apply}>{action}</Button>

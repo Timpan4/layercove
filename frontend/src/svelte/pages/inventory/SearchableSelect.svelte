@@ -64,7 +64,13 @@
 
 <div role="group" class="relative" bind:this={ref}>
   <input
-    onkeydown={closeOptions}
+    onclick={() => (open = true)}
+    onkeydown={(event) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        open = true;
+      } else closeOptions(event);
+    }}
     {id}
     bind:this={inputRef}
     type="text"
@@ -89,7 +95,7 @@
   <ChevronDown
     class="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50 pointer-events-none"
   />
-  {#if open}<div
+  {#if open && !disabled}<div
       class="absolute z-50 left-0 right-0 mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg max-h-64 overflow-y-auto"
     >
       {#if filteredOptions.length === 0 && !allowCustom}<div class="px-3 py-2 text-sm text-bambu-gray">

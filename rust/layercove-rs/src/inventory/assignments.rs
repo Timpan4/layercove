@@ -60,6 +60,8 @@ impl Slot {
         tx.delete_where("spool_assignment", json!(self)).await?;
         let mut row = json!(self);
         row["spool_id"] = json!(sid);
+        // SQLite can reuse the deleted row ID even for the same spool.
+        row["created_at"] = json!(now());
         row["fingerprint_color"] = json!(live.map(|s| text(s, "tray_color")));
         row["fingerprint_type"] = json!(live.map(|s| text(s, "tray_type")));
         let row = tx.insert("spool_assignment", row).await?;
@@ -176,9 +178,16 @@ async fn list(
             .cloned()
             .unwrap_or_default();
         row["configured"] = json!(false);
-        row["pending_config"] = json!(false);
+        let marker = app.db.setting(&slot.key()).await?;
+        row["pending_config"] = json!(pending_for(row, marker.as_deref()));
     }
     Ok(Json(Value::Array(rows)))
+}
+
+pub(super) fn pending_for(row: &Value, marker: Option<&str>) -> bool {
+    marker
+        .and_then(|v| v.parse::<i64>().ok())
+        .is_some_and(|id| row["id"] == id)
 }
 
 async fn assign(
@@ -216,7 +225,10 @@ async fn assign(
     response["printer_name"] = printer["name"].clone();
     response["spool"] = row;
     response["configured"] = json!(configured);
-    response["pending_config"] = json!(!configured);
+    response["pending_config"] = json!(pending_for(
+        &response,
+        app.db.setting(&slot.key()).await?.as_deref()
+    ));
     response["ams_label"] = Value::Null;
     app.publish(slot.event("spool_assignment_changed")).await?;
     Ok(Json(response))

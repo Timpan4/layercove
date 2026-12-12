@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { backdrop } from './dom';
+  import Modal from '../../Modal.svelte';
 
   import { X, Flame, Square, Box, TrendingUp, TrendingDown, Minus } from '@lucide/svelte';
   import { api, type HeaterSensorKind, type PrinterSensorHistoryResponse } from '../../../api/client';
@@ -79,17 +79,6 @@
   }));
   const { data: settings } = $derived(settingsQuery.current);
   const timeFormat: TimeFormat = $derived(settings?.time_format || 'system');
-  $effect(() => {
-    void [isOpen, onClose];
-    return untrack(() => {
-      if (!isOpen) return;
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
-      };
-      window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
-    });
-  });
   const hours = $derived(TIME_RANGES.find((r) => r.value === timeRange)?.hours || 24);
   const dataQuery = createQuery<PrinterSensorHistoryResponse>(() => ({
     queryKey: ['printer-sensor-history', printerId, hours, availableKinds.join(',')],
@@ -109,29 +98,9 @@
       };
     }),
   );
-  const domainStart = $derived(Date.now() - hours * 60 * 60 * 1000);
-  const domainEnd = $derived(Date.now());
-  const chartData = $derived.by(() => {
-    const chartData = [...rawPoints];
-    if (chartData.length > 0) {
-      const first = chartData[0];
-      if (first.time > domainStart) {
-        chartData.unshift({
-          ...first,
-          time: domainStart,
-        });
-      }
-      const last = chartData[chartData.length - 1];
-      if (last.time < domainEnd) {
-        chartData.push({
-          ...last,
-          time: domainEnd,
-        });
-      }
-    }
-    return chartData;
-  });
-  const lastPoint = $derived(chartData[chartData.length - 1]);
+  const end = $derived(dataQuery.current.dataUpdatedAt || Date.now());
+  const start = $derived(end - hours * 60 * 60 * 1000);
+  const lastPoint = $derived(rawPoints[rawPoints.length - 1]);
   const currentValue = $derived(lastPoint?.value);
   const currentTarget = $derived(lastPoint?.target);
   const getTrend = (values: (number | null)[]) => {
@@ -145,7 +114,7 @@
     if (Math.abs(diff) < 2) return 'stable';
     return diff > 0 ? 'up' : 'down';
   };
-  const trend = $derived(getTrend(chartData.map((d) => d.value)));
+  const trend = $derived(getTrend(rawPoints.map((d) => d.value)));
   const modalBg = 'var(--bg-secondary)';
   const cardBg = 'var(--bg-primary)';
   const borderColor = 'var(--border-color)';
@@ -178,14 +147,9 @@
         class="w-4 h-4"
       />{:else}<Box class="w-4 h-4" />{/if}{/if}
 {/snippet}
-{#if !!isOpen}<div
-    class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
-    use:backdrop={onClose}
-  >
+{#if isOpen}
+  <Modal label={$t('printers.heaterHistory.title', 'Heater History')} close={onClose} class="max-w-4xl">
     <div
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
       class="rounded-xl w-full max-w-4xl max-h-[90vh] overflow-hidden shadow-xl"
       style={inlineStyles({
         backgroundColor: modalBg,
@@ -404,7 +368,7 @@
                 class="h-64 flex items-center justify-center text-red-700 dark:text-red-400"
               >
                 {$t('printers.heaterHistory.error', 'Failed to load history')}
-              </div>{:else}{#if chartData.length === 0}<div
+              </div>{:else}{#if rawPoints.length === 0}<div
                   class="h-64 flex items-center justify-center"
                   style={inlineStyles({
                     color: textSecondary,
@@ -415,7 +379,9 @@
                   {timeFormat}
                   {axisColor}
                   {hours}
-                  points={chartData}
+                  {start}
+                  {end}
+                  points={rawPoints}
                   color={KIND_COLORS[kind]}
                   targetColor={KIND_TARGET_COLORS[kind]}
                   label={$t('common.current', 'Current')}
@@ -424,4 +390,5 @@
         </div>
       </div>
     </div>
-  </div>{/if}
+  </Modal>
+{/if}

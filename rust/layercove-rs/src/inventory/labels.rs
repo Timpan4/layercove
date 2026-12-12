@@ -133,25 +133,11 @@ async fn render<const REMOTE: bool>(
         .db
         .setting("external_url")
         .await?
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('/')
-        .to_owned();
+        .as_deref()
+        .and_then(canonical_url)
+        .unwrap_or_default();
     if base.is_empty() {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.parse::<axum::http::uri::Authority>().ok())
-            .ok_or_else(|| invalid("Host"))?;
-        let scheme = if headers
-            .get("x-forwarded-proto")
-            .is_some_and(|v| v == "https")
-        {
-            "https"
-        } else {
-            "http"
-        };
-        base = format!("{scheme}://{host}");
+        base = fallback_url(&headers, std::env::var("APP_URL").ok().as_deref())?;
     }
     let mut seen = HashSet::new();
     let ids: Vec<i64> = req
@@ -389,4 +375,55 @@ fn document(page: (f64, f64), pages: Vec<String>) -> Vec<u8> {
     )
     .unwrap();
     out.into_bytes()
+}
+
+fn canonical_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn fallback_url(headers: &HeaderMap, app_url: Option<&str>) -> ApiResult<String> {
+    if let Some(base) = app_url.and_then(canonical_url) {
+        return Ok(base);
+    }
+    // HTTP middleware has validated Host against this deployment's trusted hosts.
+    // Forwarded headers alone cannot establish the public scheme.
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.parse::<axum::http::uri::Authority>().ok())
+        .ok_or_else(|| invalid("Host"))?;
+    canonical_url(&format!("http://{host}")).ok_or_else(|| invalid("Host"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_label_url_precedes_forwarded_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "localhost:8001".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(
+            fallback_url(&headers, Some("https://labels.example.test/base/")).unwrap(),
+            "https://labels.example.test/base"
+        );
+        for bad in [
+            None,
+            Some("file:///local"),
+            Some("https://user@host/"),
+            Some("https://example.test/?q=1"),
+        ] {
+            assert_eq!(
+                fallback_url(&headers, bad).unwrap(),
+                "http://localhost:8001"
+            );
+        }
+    }
 }

@@ -82,6 +82,8 @@ db_backup/
 support-packages/
 backups/
 !rust/layercove-rs/src/backups/
+rust/layercove-rs/src/backups/*
+!rust/layercove-rs/src/backups/*.rs
 bin/
 advertisements/
 

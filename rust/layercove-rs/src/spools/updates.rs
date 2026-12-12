@@ -120,6 +120,7 @@ async fn check(
     Path(device): Path<String>,
 ) -> Reply {
     actor.require(READ)?;
+    buddy::operator(&app, &actor, &device).await?;
     let row = buddy::device(&app, &device).await?;
     let current = nonempty(string(&row["firmware_version"])).unwrap_or("0.0.0");
     Ok(Json(
@@ -132,12 +133,13 @@ async fn trigger(
     Path(device): Path<String>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    buddy::operator(&app, &actor, &device).await?;
     let mut tx = app.db.begin().await?;
     let row = buddy::locked(&mut tx, &device).await?;
     if !buddy::online(&row) {
         return Err(ApiError::conflict("Device is offline"));
     }
-    if matches!(string(&row["update_status"]), "pending" | "updating") {
+    if row["update_status"] == "pending" || active_claim(&mut tx, &row).await? {
         return Ok(Json(
             json!({"status":"already_updating","message":"Update already in progress"}),
         ));
@@ -164,8 +166,10 @@ async fn report(
     if !matches!(string(&v["status"]), "updating" | "complete" | "error") {
         return Err(ApiError::invalid("Invalid update status"));
     }
-    let mut tx = app.db.begin().await?;
-    let row = buddy::locked(&mut tx, &device).await?;
+    let (mut tx, row) = buddy::station(&app, &actor, &device).await?;
+    if active_claim(&mut tx, &row).await? {
+        return Err(ApiError::conflict("SSH worker owns this update"));
+    }
     let mut changes = json!({"update_status":v["status"],"update_message":v["message"]});
     if v["status"] == "complete" && row["pending_command"] == "update" {
         changes["pending_command"] = Value::Null;
@@ -176,18 +180,57 @@ async fn report(
     ok()
 }
 
-async fn progress(app: &App, row: &Value, state: &str, message: &str) -> ApiResult<()> {
-    let changed = app
-        .db
-        .update_where(
-            DEVICES,
-            json!({"id":row["id"],"device_id":row["device_id"],"update_status":"updating"}),
-            json!({"update_status":state,"update_message":message}),
-        )
+fn lease(row: &Value) -> String {
+    format!("_spools:update:{}", row["id"])
+}
+
+async fn active_claim(tx: &mut Tx, row: &Value) -> ApiResult<bool> {
+    Ok(row["update_status"] == "updating"
+        && tx
+            .setting(&lease(row))
+            .await?
+            .and_then(|v| v.split_once(':')?.0.parse::<i64>().ok())
+            .is_some_and(|deadline| deadline > Utc::now().timestamp()))
+}
+
+async fn claim(app: &App, device: &str) -> ApiResult<Option<Value>> {
+    let mut tx = app.db.begin().await?;
+    let mut row = buddy::locked(&mut tx, device).await?;
+    if !matches!(string(&row["update_status"]), "pending" | "updating")
+        || active_claim(&mut tx, &row).await?
+    {
+        return Ok(None);
+    }
+    // Five SSH steps are each bounded to two minutes. Fence stale workers
+    // with an independent owner token even if the same station re-registers.
+    let token = format!("{}:{}", Utc::now().timestamp() + 900, uuid::Uuid::new_v4());
+    tx.set_setting(&lease(&row), &token).await?;
+    tx.update(DEVICES, id(&row)?, json!({"update_status":"updating"}))
         .await?;
-    if changed == 0 {
+    tx.commit().await?;
+    row["claim"] = json!(token);
+    Ok(Some(row))
+}
+
+async fn progress(app: &App, row: &Value, state: &str, message: &str) -> ApiResult<()> {
+    let mut tx = app.db.begin().await?;
+    if tx.setting(&lease(row)).await?.as_deref() != row["claim"].as_str()
+        || tx
+            .update_where(
+                DEVICES,
+                json!({"id":row["id"],"device_id":row["device_id"],"update_status":"updating"}),
+                json!({"update_status":state,"update_message":message}),
+            )
+            .await?
+            != 1
+    {
         return Err(ApiError::conflict("Update no longer active"));
     }
+    if state != "updating" {
+        tx.delete_where("settings", json!({"key":lease(row)}))
+            .await?;
+    }
+    tx.commit().await?;
     app.publish(json!({"type":"spoolbuddy_update","device_id":row["device_id"],"update_status":state,"update_message":message})).await
 }
 
@@ -280,22 +323,10 @@ async fn perform(app: &App, row: &Value) -> ApiResult<()> {
         return Err(ApiError::bad("Invalid deployment branch"));
     }
     progress(app, row, "updating", "Fetching latest code...").await?;
-    let cwd = "cd /opt/bambuddy";
-    ssh(
-        dir,
-        ip,
-        false,
-        &format!("{cwd} && git fetch origin {branch}"),
-    )
-    .await?;
+    let helper = "/usr/local/bin/spoolbuddy-update-checkout";
+    ssh(dir, ip, false, &format!("{helper} fetch {branch}")).await?;
     progress(app, row, "updating", "Applying update...").await?;
-    ssh(
-        dir,
-        ip,
-        false,
-        &format!("{cwd} && git checkout {branch} && git merge --ff-only FETCH_HEAD"),
-    )
-    .await?;
+    ssh(dir, ip, false, &format!("{helper} apply {branch}")).await?;
     progress(app, row, "updating", "Restarting daemon...").await?;
     ssh(
         dir,
@@ -319,23 +350,13 @@ async fn perform(app: &App, row: &Value) -> ApiResult<()> {
 }
 
 pub(super) async fn process_pending(app: &App) -> ApiResult<()> {
-    for row in app
-        .db
-        .find(DEVICES, json!({"update_status":"pending"}))
-        .await?
-    {
-        if app
-            .db
-            .update_where(
-                DEVICES,
-                fields(&row, &["id", "device_id", "ip_address", "update_status"]),
-                json!({"update_status":"updating"}),
-            )
-            .await?
-            != 1
-        {
+    for candidate in app.db.list(DEVICES).await? {
+        if !matches!(string(&candidate["update_status"]), "pending" | "updating") {
             continue;
         }
+        let Some(row) = claim(app, required(&candidate, "device_id")?).await? else {
+            continue;
+        };
         let (state, message) = if !buddy::online(&row) {
             ("error", "Device is offline")
         } else if perform(app, &row).await.is_ok() {

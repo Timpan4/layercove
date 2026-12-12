@@ -62,12 +62,13 @@ impl Profile {
 enum Input {
     Builtin {
         host: String,
+        serial: String,
         code: String,
         profile: Profile,
     },
-    Mjpeg(Url),
-    Snapshot(Url),
-    Rtsp(Url),
+    Mjpeg(Endpoint),
+    Snapshot(Endpoint),
+    Rtsp(Endpoint),
     Usb(String),
 }
 
@@ -75,12 +76,44 @@ pub(super) struct Source {
     pub pid: i64,
     pub key: String,
     input: Input,
-    still: Option<Url>,
+    still: Option<Endpoint>,
 }
 
-fn http(raw: &str) -> ApiResult<Url> {
-    let url = catalog::sanitized(raw)?;
-    if !matches!(url.scheme(), "http" | "https") {
+struct Endpoint {
+    url: Url,
+    basic: Option<String>,
+}
+
+fn endpoint(raw: &str) -> ApiResult<Endpoint> {
+    let mut url = catalog::validated(raw)?;
+    let mut basic = None;
+    if !url.username().is_empty() || url.password().is_some() {
+        // URL userinfo uses percent escapes, but '+' is a literal byte.
+        let encoded = format!("{}:{}", url.username(), url.password().unwrap_or_default());
+        let mut bytes = encoded.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        while let Some((&byte, rest)) = bytes.split_first() {
+            if byte == b'%' {
+                let (pair, tail) = rest.split_at_checked(2).ok_or_else(no_frame)?;
+                let mut octet = [0];
+                hex::decode_to_slice(pair, &mut octet).map_err(|_| no_frame())?;
+                decoded.push(octet[0]);
+                bytes = tail;
+            } else {
+                decoded.push(byte);
+                bytes = rest;
+            }
+        }
+        basic = Some(STANDARD.encode(decoded));
+        url.set_password(None).map_err(|_| no_frame())?;
+        url.set_username("").map_err(|_| no_frame())?;
+    }
+    Ok(Endpoint { url, basic })
+}
+
+fn http(raw: &str) -> ApiResult<Endpoint> {
+    let url = endpoint(raw)?;
+    if !matches!(url.url.scheme(), "http" | "https") {
         return Err(no_frame());
     }
     Ok(url)
@@ -127,6 +160,7 @@ impl Source {
             key: "builtin".into(),
             input: Input::Builtin {
                 host,
+                serial: crate::required(p, "serial_number")?.to_owned(),
                 code,
                 profile: Profile::new(p),
             },
@@ -146,15 +180,21 @@ impl Source {
                 Input::Usb(url.to_owned())
             }
             "rtsp" => {
-                let url = catalog::sanitized(url)?;
-                if url.scheme() != "rtsp" {
+                let url = endpoint(url)?;
+                if url.url.scheme() != "rtsp" {
                     return Err(no_frame());
                 }
                 Input::Rtsp(url)
             }
             _ => return Err(no_frame()),
         };
-        let key = hex::encode(Sha256::digest(url.as_bytes()));
+        let key = hex::encode(
+            Sha256::new()
+                .chain_update(kind)
+                .chain_update([0])
+                .chain_update(url)
+                .finalize(),
+        );
         Ok(Self {
             pid,
             key,
@@ -213,20 +253,24 @@ pub(super) fn encode(image: &DynamicImage, quality: u8) -> ApiResult<Vec<u8>> {
     Ok(buf)
 }
 
-async fn get(url: &Url) -> ApiResult<reqwest::Response> {
-    let resp = network::client(url)
+async fn get(endpoint: &Endpoint) -> ApiResult<reqwest::Response> {
+    let mut request = network::client(&endpoint.url)
         .await?
-        .get(url.clone())
-        .send()
-        .await
-        .map_err(|_| no_frame())?;
+        .get(endpoint.url.clone())?;
+    if let Some(basic) = &endpoint.basic {
+        let mut value =
+            header::HeaderValue::try_from(format!("Basic {basic}")).map_err(|_| no_frame())?;
+        value.set_sensitive(true);
+        request = request.header(header::AUTHORIZATION, value);
+    }
+    let resp = request.send().await.map_err(|_| no_frame())?;
     if resp.status() != StatusCode::OK {
         return Err(no_frame());
     }
     Ok(resp)
 }
 
-async fn still(url: &Url) -> ApiResult<Vec<u8>> {
+async fn still(url: &Endpoint) -> ApiResult<Vec<u8>> {
     let buf = body(get(url).await?, LIMIT).await?;
     if buf.starts_with(b"\xff\xd8") && buf.ends_with(b"\xff\xd9") {
         return Ok(buf);
@@ -242,13 +286,13 @@ pub(super) async fn first(source: &Source) -> ApiResult<Vec<u8>> {
     frames.next().await.ok_or_else(no_frame)?
 }
 
-async fn tls(host: &str, port: u16) -> ApiResult<TlsStream<TcpStream>> {
+async fn tls(host: &str, port: u16, serial: &str) -> ApiResult<TlsStream<TcpStream>> {
     let peers = network::peers(host, port).await?;
     let socket = TcpStream::connect(&peers[..])
         .await
         .map_err(|_| no_frame())?;
     let name = ServerName::try_from(host.to_owned()).map_err(|_| no_frame())?;
-    TlsConnector::from(crate::bambu::tls::config(false)?)
+    TlsConnector::from(crate::bambu::tls::config(serial, false)?)
         .connect(name, socket)
         .await
         .map_err(|_| no_frame())
@@ -261,8 +305,8 @@ fn frames_inner(source: &Source, fps: i32) -> impl Stream<Item = ApiResult<Vec<u
                 yield still(url).await?;
                 tokio::time::sleep(Duration::from_secs_f64(1.0/f64::from(fps))).await;
             },
-            Input::Builtin{host,code,profile:Profile::Chamber}=>{
-                let mut socket=tls(host,6000).await?;
+            Input::Builtin{host,code,serial,profile:Profile::Chamber}=>{
+                let mut socket=tls(host,6000,serial).await?;
                 let mut auth=[0u8;80];
                 auth[..4].copy_from_slice(&0x40u32.to_le_bytes());
                 auth[4..8].copy_from_slice(&0x3000u32.to_le_bytes());
@@ -298,25 +342,25 @@ fn frames_inner(source: &Source, fps: i32) -> impl Stream<Item = ApiResult<Vec<u
                     let address=listener.local_addr()?;
                     let local=format!("rtsp://{address}");
                     let endpoint=match &source.input{
-                        Input::Builtin{host,code,profile}=>{
+                        Input::Builtin{host,code,serial,profile}=>{
                             if matches!(profile,Profile::P2s){
                                 cmd.args(["-probesize","1000000","-analyzeduration","500000","-use_wallclock_as_timestamps","1"]);
                             }else{
                                 cmd.args(["-probesize","32","-analyzeduration","0"]);
                             }
-                            let upstream=tls(host,322).await?;
+                            let upstream=tls(host,322,serial).await?;
                             let auth=STANDARD.encode(format!("bblp:{code}"));
                             let host=if host.contains(':'){format!("[{host}]")}else{host.to_owned()};
                             proxy=Box::pin(relay(listener,upstream,local.clone(),format!("rtsps://{host}:322"),Some(auth)));
                             format!("{local}/streaming/live/1")
                         },
-                        Input::Rtsp(url)=>{
+                        Input::Rtsp(Endpoint{url,basic})=>{
                             let host=url.host_str().ok_or_else(no_frame)?.trim_matches(['[',']']);
                             let peers=network::peers(host,url.port().unwrap_or(554)).await?;
                             let upstream=TcpStream::connect(&peers[..]).await?;
-                            let origin=url[..url::Position::BeforePath].to_owned();
-                            proxy=Box::pin(relay(listener,upstream,local.clone(),origin,None));
-                            format!("{local}{}",&url[url::Position::BeforePath..])
+                            let endpoint=format!("{local}/camera");
+                            proxy=Box::pin(relay(listener,upstream,endpoint.clone(),url.to_string(),basic.clone()));
+                            endpoint
                         }
                         _=>Err(no_frame())?,
                     };

@@ -22,10 +22,10 @@
     refetchInterval: 10000,
   }));
   const { data: devices = [] } = $derived(devicesQuery.current);
-  // Use first device (most common setup) or find one matching current state
-  const device = $derived(
-    sbState.deviceId ? (devices.find((d) => d.device_id === sbState.deviceId) ?? devices[0]) : devices[0],
-  );
+  const device = $derived(sbState.deviceId
+    ? devices.find((d) => d.device_id === sbState.deviceId)
+    : devices.length === 1 ? devices[0] : undefined);
+  const ownSample = $derived(device && sbState.weightDeviceId === device.device_id);
   const tabs: { id: SettingsTab; label: string }[] = $derived([
     { id: 'device', label: t('spoolbuddy.settings.tabDevice', 'Device') },
     { id: 'display', label: t('spoolbuddy.settings.tabDisplay', 'Display') },
@@ -54,21 +54,29 @@
   </div>
 
   <div class="flex-1 min-h-0 overflow-y-auto">
-    {#if !device}<div class="flex items-center justify-center h-32">
+    {#if devicesQuery.current.isPending}
+      <p role="status">{t('common.loading')}</p>
+    {:else if devicesQuery.current.isError}
+      <div role="alert">{devicesQuery.current.error.message}
+        <button onclick={() => void devicesQuery.current.refetch()}>{t('common.retry')}</button>
+      </div>
+    {:else if !device}<div class="flex items-center justify-center h-32">
         <div class="text-center text-zinc-500">
           <p class="text-sm">{t('spoolbuddy.settings.noDevice', 'No SpoolBuddy device found')}</p>
         </div>
       </div>{:else}
-      {#if activeTab === 'device'}<DeviceTab {device} />{/if}
-      {#if activeTab === 'display'}<DisplayTab {device} onBrightnessChange={setDisplayBrightness} />{/if}
-      {#if activeTab === 'scale'}<ScaleTab
-          {device}
-          weight={sbState.weight}
-          weightStable={sbState.weightStable}
-          rawAdc={sbState.rawAdc}
-        />{/if}
-      {#if activeTab === 'updates'}<UpdatesTab {device} />{/if}
-      {#if activeTab === 'system'}<SystemTab {device} />{/if}
+      {#key device.device_id}
+        {#if activeTab === 'device'}<DeviceTab {device} />{/if}
+        {#if activeTab === 'display'}<DisplayTab {device} onBrightnessChange={setDisplayBrightness} />{/if}
+        {#if activeTab === 'scale'}<ScaleTab
+            {device}
+            weight={ownSample ? sbState.weight : null}
+            weightStable={!!ownSample && sbState.weightStable}
+            rawAdc={ownSample ? sbState.rawAdc : null}
+          />{/if}
+        {#if activeTab === 'updates'}<UpdatesTab {device} />{/if}
+        {#if activeTab === 'system'}<SystemTab {device} />{/if}
+      {/key}
     {/if}
   </div>
 </div>

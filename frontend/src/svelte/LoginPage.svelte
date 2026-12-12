@@ -97,6 +97,7 @@
 
   async function authorize(id: number, automatic = false) {
     if (busy) return;
+    const remember = rememberMe;
     busy = 'authorize';
     try {
       const request = api.getOIDCAuthorizeUrl(id);
@@ -112,7 +113,7 @@
       const target = new URL(result.auth_url, location.origin);
       if (!['http:', 'https:'].includes(target.protocol)) throw new Error($t('login.oidcLoginFailed'));
       try {
-        sessionStorage.setItem(rememberKey, rememberMe ? '1' : '0');
+        sessionStorage.setItem(rememberKey, remember ? '1' : '0');
         const from = internalPath(history.state?.from);
         if (from) sessionStorage.setItem(redirectKey, from);
       } catch {
@@ -214,7 +215,8 @@
   function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
     if (!username || !password) return showToast($t('login.enterCredentials'), 'error');
-    return submit('login', async () => complete(await api.login({ username, password }), rememberMe));
+    const remember = rememberMe;
+    return submit('login', async () => complete(await api.login({ username, password }), remember));
   }
 
   function handle2FASubmit(event: SubmitEvent) {
@@ -503,6 +505,7 @@
       <div class="text-center">
         <button
           type="button"
+          disabled={!!busy}
           onclick={() => {
             step = 'credentials';
             preAuthToken = '';

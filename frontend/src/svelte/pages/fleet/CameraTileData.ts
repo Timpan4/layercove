@@ -28,8 +28,9 @@ export function classifyState(state: string | null | undefined, hmsErrorCount: n
     case 'PAUSE':
       return 'paused';
     case 'FINISH':
-    case 'FAILED':
       return 'finished';
+    case 'FAILED':
+      return 'error';
     default:
       return 'idle';
   }

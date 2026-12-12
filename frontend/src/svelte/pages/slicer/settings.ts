@@ -8,8 +8,11 @@ export function optionMode(option: SlicerSchemaOption): SettingsMode {
     const mode = option.mode.toLowerCase();
     if (mode === 'simple' || mode === 'advanced' || mode === 'expert') return mode;
   }
-  if (typeof option.mode === 'number')
-    return option.mode <= 0 ? 'simple' : option.mode === 1 ? 'advanced' : 'expert';
+  if (typeof option.mode === 'number') {
+    if (option.mode <= 0) return 'simple';
+    if (option.mode === 1) return 'advanced';
+    return 'expert';
+  }
   return 'simple';
 }
 

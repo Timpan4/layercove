@@ -17,6 +17,7 @@
   import { defaultTestValues } from '../../utils/calibrationDefaults';
   import { spoolProfileMatches } from '../../utils/calibrationFilaments';
   import '../../pages/calibration-prototype.css';
+  import { t } from '../i18n';
   import { url } from '../router';
   import { auth } from '../auth.svelte';
   import { createQuery, createMutation, queryClient } from './inventory/query.svelte';
@@ -296,15 +297,18 @@
   }));
   const job = $derived(jobObserver.current);
   const printIds = $derived(Object.values(session?.prints ?? {}));
+  const isActive = (print: { status: string }) =>
+    ['pending', 'starting', 'queued', 'printing'].includes(print.status);
   const printsObserver = createQuery(() => ({
     queryKey: ['calibrationPrints', sessionId, session?.prints],
     queryFn: () => Promise.all(printIds.map((printId) => api.getQueueItem(printId))),
     enabled: printIds.length > 0,
     refetchInterval: (query) =>
-      query.state.data?.some((print) => ['pending', 'printing'].includes(print.status)) ? 1000 : false,
+      query.state.data?.some(isActive) ? 1000 : false,
   }));
   const prints = $derived(printsObserver.current);
-  const activePrint = $derived(prints.data?.find((print) => ['pending', 'printing'].includes(print.status)));
+  const activePrint = $derived(prints.data?.find(isActive));
+  const printLocked = $derived(!!activePrint || (printIds.length > 0 && !prints.data));
   const currentPrint = $derived(prints.data?.find((print) => print.id === session?.prints[id]));
   const evidenceObserver = createQuery(() => ({
     queryKey: ['calibrationEvidence', sessionId],
@@ -328,11 +332,14 @@
   const upload = createMutation({
     mutationFn: async ({ file, source }: { file?: Blob; source: 'camera' | 'upload' }) => {
       if (!session) throw new Error('Start a calibration session first');
-      const image = file ?? (await api.captureCalibrationPhoto(session.printer_id));
-      return api.uploadCalibrationEvidence(session.id, id, image, source);
+      const { id: capturedSession, printer_id: printer } = session;
+      const stepId = id;
+      const image = file ?? (await api.captureCalibrationPhoto(printer));
+      await api.uploadCalibrationEvidence(capturedSession, stepId, image, source);
+      return capturedSession;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['calibrationEvidence', sessionId] });
+    onSuccess: (capturedSession) => {
+      void queryClient.invalidateQueries({ queryKey: ['calibrationEvidence', capturedSession] });
     },
   });
   const revisionObserver = createQuery(() => ({
@@ -371,8 +378,7 @@
     !session ||
       !!session.saved_profile_id ||
       mutate.isPending ||
-      !!activePrint ||
-      (prints.isFetching && !prints.data && printIds.length > 0),
+      printLocked,
   );
   const limit = $derived(session?.setting_limits[id]);
   const withinLimits = (value: number) =>
@@ -497,7 +503,7 @@
             ? 'Generate the test before printing.'
             : outdatedRun
               ? 'Generate the test again with Orca calibration models.'
-              : useAms && !amsTrays.some((item) => item.value === Number(tray))
+              : useAms && (!tray || !amsTrays.some((item) => item.value === Number(tray)))
                 ? 'Choose the AMS slot that holds this filament.'
                 : !plateClear
                   ? 'Confirm that the plate is clear and the filament is loaded.'
@@ -516,6 +522,9 @@
       openedSession = session.id;
       name = recalledName(session.id) ?? '';
       updateProfile = false;
+      shareCopy = false;
+      useAms = false;
+      tray = '';
       const next = ids.findIndex((key) => session.results[key] === undefined);
       index = next < 0 ? ids.length - 1 : next;
       confirmed = false;
@@ -662,6 +671,9 @@
   {#if error}
     <p class="cal-error" role="alert">{error.message}</p>
   {/if}
+  {#if prints.error}
+    <button disabled={prints.isFetching} onclick={() => void prints.refetch()}>{$t('common.retry')}</button>
+  {/if}
   {#if filamentOutdated && session && sessionFilament}
     <div class="cal-notice" role="status">
       <p>
@@ -670,7 +682,7 @@
       </p>
       <button
         class="cal-button cal-secondary"
-        disabled={mutate.isPending || !!activePrint}
+        disabled={mutate.isPending || printLocked}
         onclick={() =>
           mutate.mutate(() =>
             api.switchCalibrationFilamentRevision(session.id, { version: session.version }),
@@ -1043,7 +1055,7 @@
         {#if session}
           <button
             class="cal-text-button"
-            disabled={mutate.isPending || remove.isPending || !!activePrint}
+            disabled={mutate.isPending || remove.isPending || printLocked}
             onclick={() => (confirmDelete = true)}
           >
             <Trash2 size={15} />Delete session

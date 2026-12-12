@@ -16,7 +16,7 @@
 
 <div class="flex items-center gap-2">
   {#if selectionMode}
-    <button onclick={onToggleSelect} class="text-bambu-gray hover:text-white transition-colors p-1">
+    <button aria-label={profile.name || `#${profile.slot_id}`} aria-pressed={!!isSelected} onclick={onToggleSelect} class="text-bambu-gray hover:text-white transition-colors p-1">
       {#if isSelected}
         <CheckSquare class="w-4 h-4 text-bambu-green" />
       {:else}

@@ -161,7 +161,11 @@ detect_os() {
 }
 
 detect_docker() {
-    if docker compose version &>/dev/null 2>&1; then
+    local compose_help
+    if docker compose version &>/dev/null &&
+       compose_help=$(docker compose up --help 2>/dev/null) &&
+       [[ "$compose_help" =~ (^|[[:space:]])--wait([[:space:]]|$) ]] &&
+       [[ "$compose_help" =~ (^|[[:space:]])--wait-timeout([[:space:]]|$) ]]; then
         DOCKER_CMD="docker compose"
         log_success "Found Docker Compose v2"
         return 0
@@ -459,7 +463,7 @@ main() {
     fi
 
     if ! detect_docker; then
-        log_error "Please install Docker Compose v2 with support for up --wait."
+        log_error "Please install Docker Compose v2 with support for up --wait and --wait-timeout."
         exit 1
     fi
 

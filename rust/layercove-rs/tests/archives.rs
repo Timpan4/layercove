@@ -8,6 +8,9 @@ use std::io::{Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 fn project() -> Vec<u8> {
+    project_with_groups(false)
+}
+fn project_with_groups(multiple: bool) -> Vec<u8> {
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in [
         (
@@ -16,11 +19,15 @@ fn project() -> Vec<u8> {
         ),
         (
             "Metadata/project_settings.config",
-            r##"{"layer_height":"0.2","nozzle_diameter":["0.4"],"printable_area":["0x0","250x0","250x240"],"printable_height":"220","filament_type":["PLA"],"filament_colour":["#AABBCC"]}"##,
+            r##"{"physical_extruder_map":[1,0],"layer_height":"0.2","nozzle_diameter":["0.4"],"printable_area":["0x0","250x0","250x240"],"printable_height":"220","filament_type":["PLA"],"filament_colour":["#AABBCC"]}"##,
         ),
         (
             "Metadata/slice_info.config",
-            r##"<config><plate><metadata key="index" value="2"/><metadata key="prediction" value="1440"/><metadata key="weight" value="12.5"/><object identify_id="7" name="pinion"/><filament id="1" type="PLA" color="#AABBCC" used_g="12.5" used_m="4.3"/></plate></config>"##,
+            if multiple {
+                r##"<config><plate><metadata key="index" value="2"/><metadata key="prediction" value="1440"/><metadata key="weight" value="12.5"/><object identify_id="7" name="pinion"/><filament group_id="0" id="1" type="PLA" color="#AABBCC" used_g="12.5" used_m="4.3"/></plate><plate><metadata key="index" value="3"/><filament group_id="1" id="1" type="PLA" used_g="3"/></plate></config>"##
+            } else {
+                r##"<config><plate><metadata key="index" value="2"/><metadata key="prediction" value="1440"/><metadata key="weight" value="12.5"/><object identify_id="7" name="pinion"/><filament group_id="0" id="1" type="PLA" color="#AABBCC" used_g="12.5" used_m="4.3"/></plate></config>"##
+            },
         ),
         ("Metadata/plate_2.gcode", "G28\nG1 X12\n"),
         ("Metadata/plate_2.png", "plate-image"),
@@ -391,6 +398,16 @@ async fn prometheus_checks_its_own_token_and_counts_print_events() {
             .status(),
         401
     );
+    let p = s
+        .app
+        .db
+        .insert(
+            "printers",
+            json!({"name":"Local","provider":"bambu","is_active":true}),
+        )
+        .await
+        .unwrap();
+    s.app.db.upsert("printer_snapshots",json!({"printer_id":p["id"]}),json!({"status":{"cooling_fan_speed":80,"big_fan1_speed":40,"big_fan2_speed":0},"updated_at":layercove_rs::now()})).await.unwrap();
     let body = metrics()
         .bearer_auth("local-test")
         .send()
@@ -403,6 +420,13 @@ async fn prometheus_checks_its_own_token_and_counts_print_events() {
     assert!(body.contains("bambuddy_print_time_seconds 128"));
     assert!(body.contains("bambuddy_filament_used_grams 12.5"));
     assert!(!body.contains("local-test"));
+    for (fan, speed) in [("part", 80), ("aux", 40), ("chamber", 0)] {
+        assert!(
+            body.lines()
+                .any(|line| line.starts_with("bambuddy_fan_speed_percent{")
+                    && line.ends_with(&format!(r#"fan="{fan}"}} {speed}"#)))
+        );
+    }
 }
 
 #[tokio::test]
@@ -878,7 +902,7 @@ async fn recompute_costs_rescan_and_filter_by_printer() {
 async fn timelapse_info_thumbnails_and_edit_use_local_video() {
     let s = Server::start().await;
     let a = upload(&s).await;
-    let path = s.app.data_dir.join("fixture.mp4");
+    let path = s.app.data_dir.join("fixture.mkv");
     let status = tokio::process::Command::new("ffmpeg")
         .args([
             "-v",
@@ -901,13 +925,23 @@ async fn timelapse_info_thumbnails_and_edit_use_local_video() {
             .post(format!("{base}/upload"))
             .multipart(Form::new().part(
                 "file",
-                Part::bytes(tokio::fs::read(path).await.unwrap()).file_name("clip.mp4"),
+                Part::bytes(tokio::fs::read(path).await.unwrap()).file_name("clip.mkv"),
             )),
     )
     .await;
     let data = value(s.client.get(format!("{base}/info"))).await;
     assert_eq!(data["codec"], "h264");
     assert_eq!(data["width"], 96);
+    let replaced = value(
+        s.client
+            .post(format!("{base}/process"))
+            .multipart(Form::new().text("save_mode", "replace")),
+    )
+    .await;
+    assert!(replaced["output_path"].as_str().unwrap().ends_with(".mp4"));
+    let download = s.client.get(&base).send().await.unwrap();
+    assert_eq!(download.headers()["content-type"], "video/mp4");
+    assert_eq!(&download.bytes().await.unwrap()[4..8], b"ftyp");
     let frames = value(s.client.get(format!("{base}/thumbnails?count=2"))).await;
     assert_eq!(frames["thumbnails"].as_array().unwrap().len(), 2);
     let edited = value(
@@ -1052,4 +1086,244 @@ async fn migrated_absolute_paths_and_source_by_name_use_current_data_directory()
         tokio::fs::read(s.app.file(src).unwrap()).await.unwrap(),
         project()
     );
+}
+
+async fn scoped_reprint() -> (Server, String, String, i64) {
+    let s = Server::start().await;
+    let mut printers = vec![];
+    for name in ["Source", "Destination"] {
+        printers.push(
+            s.app
+                .db
+                .insert("printers", json!({"name":name,"provider":"bambu"}))
+                .await
+                .unwrap()["id"]
+                .clone(),
+        );
+    }
+    let a = value(
+        s.client
+            .post(url(&s, &format!("/upload?printer_id={}", printers[0])))
+            .multipart(Form::new().part("file", part())),
+    )
+    .await;
+    let mut last = 0;
+    for (index, p) in printers.iter().enumerate() {
+        let run = s.app.db.insert("print_log_entries",json!({"archive_id":a["id"],"printer_id":p,"status":"completed","started_at":format!("2025-01-0{}T00:00:00Z",index+1),"filament_used_grams":12.5})).await.unwrap();
+        last = run["id"].as_i64().unwrap();
+    }
+    let key=value(s.client.post(s.url("/api/v1/api-keys")).json(&json!({"name":"Scoped","printer_ids":[printers[0]],"can_manage_archives":true,"can_read_status":true}))).await;
+    s.app.db.set_setting("auth_enabled", "true").await.unwrap();
+    let base = url(&s, &format!("/{}", a["id"]));
+    (s, base, key["key"].as_str().unwrap().to_owned(), last)
+}
+
+#[tokio::test]
+async fn scoped_archive_excludes_reprints_on_other_printers() {
+    let (s, base, key, _) = scoped_reprint().await;
+    let detail = value(s.client.get(base).header("X-API-Key", &key)).await;
+    let list = value(s.client.get(url(&s, "")).header("X-API-Key", &key)).await;
+    for a in [&detail, &list[0]] {
+        assert_eq!(a["run_count"], 1);
+        assert_eq!(a["successful_run_count"], 1);
+        assert_eq!(a["total_filament_actual_grams"], 12.5);
+        assert_eq!(a["last_run_at"], "2025-01-01T00:00:00Z");
+    }
+}
+
+#[tokio::test]
+async fn scoped_update_leaves_latest_foreign_run_unchanged() {
+    let (s, base, key, last) = scoped_reprint().await;
+    let a = value(
+        s.client
+            .patch(base)
+            .header("X-API-Key", key)
+            .json(&json!({"status":"failed","failure_reason":"other"})),
+    )
+    .await;
+    assert_eq!(a["status"], "failed");
+    let run = s.app.db.get("print_log_entries", last).await.unwrap();
+    assert_eq!(run["status"], "completed");
+    assert!(run["failure_reason"].is_null());
+}
+
+#[tokio::test]
+async fn workbook_removes_forbidden_xml_scalars() {
+    let s = Server::start().await;
+    let a = upload(&s).await;
+    s.app
+        .db
+        .update(
+            "print_archives",
+            a["id"].as_i64().unwrap(),
+            json!({"notes":"A\u{fffe}&\u{ffff}😀"}),
+        )
+        .await
+        .unwrap();
+    let sheet = s
+        .client
+        .get(url(&s, "/export?format=xlsx&fields=notes"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let mut z = ZipArchive::new(Cursor::new(sheet)).unwrap();
+    let mut xml = String::new();
+    z.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("A&amp;😀"), "{xml}");
+}
+
+#[tokio::test]
+async fn delete_preserves_shared_queue_directory() {
+    let s = Server::start().await;
+    let dir = s.app.data_dir.join("archive/queue-shared");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ids = vec![];
+    for name in ["a.3mf", "b.3mf"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        ids.push(s.app.db.insert("print_archives",json!({"filename":name,"file_path":format!("archive/queue-shared/{name}"),"file_size":5})).await.unwrap()["id"].clone());
+    }
+    value(s.client.delete(url(&s, &format!("/{}", ids[0])))).await;
+    let response = s
+        .client
+        .get(url(&s, &format!("/{}/download", ids[1])))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "b.3mf");
+}
+
+#[tokio::test]
+async fn filtered_energy_excludes_unrelated_plugs() {
+    let s = Server::start().await;
+    let printer = s
+        .app
+        .db
+        .insert("printers", json!({"name":"P","provider":"bambu"}))
+        .await
+        .unwrap();
+    for (id, kwh) in [(printer["id"].clone(), 2), (Value::Null, 7)] {
+        let plug = s
+            .app
+            .db
+            .insert(
+                "smart_plugs",
+                json!({"name":format!("plug{kwh}"),"plug_type":"mqtt","printer_id":id}),
+            )
+            .await
+            .unwrap();
+        s.app.db.insert("smart_plug_energy_snapshots",json!({"plug_id":plug["id"],"recorded_at":"2025-01-01T12:00:00Z","lifetime_kwh":kwh})).await.unwrap();
+    }
+    let report = value(
+        s.client
+            .get(url(&s, &format!("/stats?printer_id={}", printer["id"]))),
+    )
+    .await;
+    assert_eq!(report["total_energy_kwh"], 2.0);
+    s.app
+        .db
+        .insert(
+            "print_log_entries",
+            json!({"status":"completed","energy_kwh":1.25,"energy_cost":0.5}),
+        )
+        .await
+        .unwrap();
+    let user = value(s.client.get(url(&s, "/stats?created_by_id=-1"))).await;
+    assert_eq!(user["total_energy_kwh"], 1.25);
+    assert_eq!(user["total_energy_cost"], 0.5);
+    assert_eq!(
+        value(s.client.get(url(&s, "/stats?project_id=123"))).await["total_energy_kwh"],
+        0.0
+    );
+}
+
+#[tokio::test]
+async fn search_uses_rebuilt_index_and_visible_duplicate_history() {
+    let s = Server::start().await;
+    let first = upload(&s).await;
+    let second = upload(&s).await;
+    s.app
+        .db
+        .update(
+            "print_archives",
+            second["id"].as_i64().unwrap(),
+            json!({"notes":"nested\"quote x% ÅÄ"}),
+        )
+        .await
+        .unwrap();
+    let search = || {
+        s.client
+            .get(url(&s, "/search"))
+            .query(&[("q", "ted\"quo x%"), ("limit", "1")])
+    };
+    let page = value(search()).await;
+    let short = value(s.client.get(url(&s, "/search")).query(&[("q", "åä")])).await;
+    assert_eq!(short[0]["id"], second["id"]);
+    let missing = value(
+        s.client
+            .get(url(&s, "/search"))
+            .query(&[("q", "ted\"quo x_")]),
+    )
+    .await;
+    assert_eq!(missing, json!([]));
+    assert_eq!(page[0]["id"], second["id"]);
+    assert_eq!(page[0]["original_archive_id"], first["id"]);
+    assert_eq!(page[0]["duplicate_sequence"], 1);
+    if let layercove_rs::Db::Sqlite(pool) = &s.app.db {
+        sqlx::query("INSERT INTO archive_fts(archive_fts) VALUES('delete-all')")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(value(search()).await, json!([]));
+        value(s.client.post(url(&s, "/search/rebuild-index"))).await;
+        assert_eq!(value(search()).await, page);
+    }
+}
+
+#[tokio::test]
+async fn nozzle_groups_are_local_to_each_plate() {
+    let s = Server::start().await;
+    let a = value(
+        s.client
+            .post(url(&s, "/upload"))
+            .multipart(Form::new().part(
+                "file",
+                Part::bytes(project_with_groups(true)).file_name("dual.3mf"),
+            )),
+    )
+    .await;
+    for (plate, nozzle) in [(2, 1), (3, 0)] {
+        let data = value(s.client.get(url(
+            &s,
+            &format!("/{}/filament-requirements?plate_id={plate}", a["id"]),
+        )))
+        .await;
+        assert_eq!(data["filaments"][0]["nozzle_id"], nozzle);
+    }
+}
+
+#[tokio::test]
+async fn tiny_archive_page_does_not_decode_off_page_payloads() {
+    let s = Server::start().await;
+    let layercove_rs::Db::Sqlite(pool) = &s.app.db else {
+        return;
+    };
+    let prior = upload(&s).await;
+    let next = upload(&s).await;
+    let last = upload(&s).await;
+    sqlx::query("UPDATE print_archives SET extra_data='malformed' WHERE id=?")
+        .bind(prior["id"].as_i64().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    let page = value(s.client.get(url(&s, "?limit=2"))).await;
+    assert_eq!(page[0]["id"], last["id"]);
+    assert_eq!(page[1]["id"], next["id"]);
+    assert_eq!(page[1]["original_archive_id"], prior["id"]);
+    assert_eq!(page[1]["duplicate_count"], 2);
 }

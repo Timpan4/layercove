@@ -14,6 +14,7 @@ Usage: ./test_security.sh [--full | SCAN ...]
   codeql-actions  GitHub Actions
   codeql-rust     Rust
   codeql-js       JavaScript and TypeScript
+  codeql-python   Python companion and tools
   trivy           Both Trivy checks
   trivy-image     Production image (requires Docker)
   trivy-config    Dockerfile and deployment configuration
@@ -28,9 +29,9 @@ esac
 scans=()
 for scan in "$@"; do
     case "$scan" in
-        codeql) scans+=(codeql-actions codeql-rust codeql-js) ;;
+        codeql) scans+=(codeql-actions codeql-rust codeql-js codeql-python) ;;
         trivy) scans+=(trivy-image trivy-config) ;;
-        cargo-audit|bun-audit|codeql-actions|codeql-rust|codeql-js|trivy-image|trivy-config)
+        cargo-audit|bun-audit|codeql-actions|codeql-rust|codeql-js|codeql-python|trivy-image|trivy-config)
             scans+=("$scan") ;;
         *) echo "Unknown scan: $scan" >&2; usage >&2; exit 2 ;;
     esac
@@ -93,8 +94,11 @@ run_scan() {
         trivy-image)
             require_tool trivy
             require_tool docker
-            docker build -t layercove:security-scan . &&
-                trivy image --severity CRITICAL,HIGH,MEDIUM layercove:security-scan ;;
+            local iidfile="$work_dir/$2.iid" image
+            docker build --iidfile "$iidfile" . || return 1
+            image=$(<"$iidfile") || return 1
+            [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+            trivy image --severity CRITICAL,HIGH,MEDIUM "$image" ;;
         trivy-config)
             require_tool trivy
             trivy config --severity CRITICAL,HIGH,MEDIUM \

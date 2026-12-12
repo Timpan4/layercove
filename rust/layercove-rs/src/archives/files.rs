@@ -32,7 +32,7 @@ fn safe_name(s: &str) -> ApiResult<&str> {
     }
     Ok(name)
 }
-fn relative(app: &App, path: &DiskPath) -> ApiResult<String> {
+pub(super) fn relative(app: &App, path: &DiskPath) -> ApiResult<String> {
     path.strip_prefix(app.data_dir.canonicalize()?)
         .ok()
         .and_then(DiskPath::to_str)
@@ -215,7 +215,7 @@ pub(super) async fn upload(
 ) -> Data {
     check_upload(&app, &actor, f.printer_id).await?;
     let row = import(&app, &actor, f.printer_id, single(&app, form).await?).await?;
-    response(&app, row).await
+    response(&app, &actor, row).await
 }
 pub(super) async fn bulk(
     Extension(app): Extension<App>,
@@ -609,35 +609,39 @@ pub(super) async fn commit_file(
     old: Option<&DiskPath>,
     new: Option<(TempPath, &DiskPath)>,
 ) -> ApiResult<()> {
-    let backup = if let Some(path) = old.filter(|p| p.is_file()) {
-        let temp = NamedTempFile::new_in(path.parent().ok_or_else(absent)?)?.into_temp_path();
-        std::fs::rename(path, &temp)?;
-        Some((temp, path))
-    } else {
-        None
-    };
-    let mut installed = None;
-    let result = async {
-        if let Some((temp, dest)) = new {
-            temp.persist_noclobber(dest)
-                .map_err(|e| ApiError::from(e.error))?;
-            installed = Some(dest);
+    // The writer transaction bounds admission. Dropping the request detaches
+    // this task, so the file transition and commit still finish together.
+    let old = old.map(DiskPath::to_owned);
+    let new = new.map(|(temp, path)| (temp, path.to_owned()));
+    tokio::spawn(async move {
+        let backup = if let Some(path) = old.filter(|p| p.is_file()) {
+            let temp = NamedTempFile::new_in(path.parent().ok_or_else(absent)?)?.into_temp_path();
+            std::fs::rename(&path, &temp)?;
+            Some((temp, path))
+        } else {
+            None
+        };
+        let result = async {
+            if let Some((temp, dest)) = new {
+                temp.persist_noclobber(dest)
+                    .map_err(|e| ApiError::from(e.error))?;
+            }
+            tx.commit().await
         }
-        tx.commit().await
-    }
-    .await;
-    if result.is_err() {
-        if let Some(dest) = installed {
-            let _ = std::fs::remove_file(dest);
-        }
-        if let Some((prior, original)) = backup
+        .await;
+        // A commit error can mean a lost acknowledgement. Keep the new
+        // destination intact and never overwrite another writer's file.
+        if result.is_err()
+            && let Some((prior, original)) = backup
             && let Err(e) = prior.persist_noclobber(original)
         {
             let _ = e.path.keep();
-            tracing::error!("Failed to restore archive file after rollback");
+            tracing::error!("Archive commit failed, retained prior artifact for recovery");
         }
-    }
-    result
+        result
+    })
+    .await
+    .map_err(|_| ApiError::internal("Archive commit interrupted"))?
 }
 async fn store(
     app: &App,
@@ -1022,7 +1026,7 @@ pub(super) async fn rescan(
     actor.require("archives:update_all")?;
     let row = app.db.get(ARCHIVES, i).await?;
     authorize(&actor, &row, "archives:update")?;
-    response(&app, refresh(&app, &actor, &row, false).await?).await
+    response(&app, &actor, refresh(&app, &actor, &row, false).await?).await
 }
 async fn refresh_all(app: &App, actor: &Actor, hash_only: bool) -> Data {
     actor.require("archives:update_all")?;
@@ -1054,4 +1058,33 @@ pub(super) async fn rescan_all(
     Extension(actor): Extension<Actor>,
 ) -> Data {
     refresh_all(&app, &actor, false).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // A deferred constraint makes commit fail after the old file has moved.
+    // Dropping the request at this await must not destroy the only good copy.
+    #[tokio::test]
+    async fn cancelled_file_commit_preserves_old_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.mp4");
+        std::fs::write(&path, b"old").unwrap();
+        let db = crate::Db::connect("sqlite::memory:").await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        let Tx::Sqlite(c) = &mut tx else {
+            unreachable!()
+        };
+        sqlx::query("CREATE TABLE test_ref(id INTEGER REFERENCES printers(id) DEFERRABLE INITIALLY DEFERRED)").execute(&mut **c).await.unwrap();
+        sqlx::query("INSERT INTO test_ref VALUES(999)")
+            .execute(&mut **c)
+            .await
+            .unwrap();
+        {
+            let mut request = std::pin::pin!(commit_file(tx, Some(&path), None));
+            assert!(futures_util::poll!(&mut request).is_pending());
+        }
+        let _writer = db.begin().await.unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+    }
 }

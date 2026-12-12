@@ -7,7 +7,7 @@ export type PasswordRequirementKey =
   | 'needsSpecial';
 
 export function checkPasswordComplexity(password: string): PasswordRequirementKey | null {
-  if (password.length < 8) return 'tooShort';
+  if (Array.from(password).length < 8) return 'tooShort';
   if (!/[A-Z]/.test(password)) return 'needsUppercase';
   if (!/[a-z]/.test(password)) return 'needsLowercase';
   if (!/\d/.test(password)) return 'needsDigit';

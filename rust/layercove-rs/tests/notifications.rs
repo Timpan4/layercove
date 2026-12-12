@@ -30,11 +30,97 @@ async fn fake(router: Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn connection_tests_only_read_a_distinct_status_endpoint() {
+    let s = Server::start().await;
+    let (commands, mut calls) = mpsc::channel(10);
+    let (endpoint, fake) = fake(
+        Router::new()
+            .route(
+                "/switch",
+                axum::routing::any(move || async move {
+                    commands.send(()).await.unwrap();
+                    "switched"
+                }),
+            )
+            .route("/status", get(|| async { Json(json!({"power":true})) })),
+    )
+    .await;
+    let target = s.url("/api/v1/smart-plugs/rest/test-connection");
+    let switch = format!("{endpoint}/switch");
+    for data in [
+        json!({"url":switch,"method":"POST"}),
+        json!({"status_url":switch,"on_url":switch}),
+        json!({"status_url":switch,"off_url":format!("{switch}#off")}),
+        json!({"status_url":format!("{endpoint}/status"),"method":"PUT"}),
+    ] {
+        let response = s.client.post(&target).json(&data).send().await.unwrap();
+        assert!(calls.try_recv().is_err(), "test request switched power");
+        assert_eq!(response.status(), 422);
+    }
+    let ok = send(
+        s.client
+            .post(&target)
+            .json(&json!({"status_url":format!("{endpoint}/status"),"off_url":switch})),
+        200,
+    )
+    .await;
+    assert_eq!(ok["success"], true);
+    assert!(calls.try_recv().is_err());
+    fake.abort();
+}
+
+#[tokio::test]
+async fn ha_test_only_uses_the_saved_token_with_the_saved_server() {
+    let s = Server::start().await;
+    let (endpoint, fake) = fake(Router::new().route(
+        "/api/",
+        get(|headers: axum::http::HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer ha-fixture");
+            Json(json!({"message":"ok"}))
+        }),
+    ))
+    .await;
+    send(
+        s.client
+            .put(s.url("/api/v1/settings"))
+            .json(&json!({"ha_token":"ha-fixture","ha_url":endpoint})),
+        200,
+    )
+    .await;
+    let target = s.url("/api/v1/smart-plugs/ha/test-connection");
+    send(
+        s.client
+            .post(&target)
+            .json(&json!({"url":format!("{endpoint}/other")})),
+        422,
+    )
+    .await;
+    let result = send(
+        s.client
+            .post(&target)
+            .json(&json!({"url":format!("{endpoint}/")})),
+        200,
+    )
+    .await;
+    assert_eq!(result["success"], true);
+    fake.abort();
+}
+
+#[tokio::test]
 async fn templates_are_persistent_and_updates_do_not_override_defaults_or_expand_values() {
     let s = Server::start().await;
     let other = Server::with_app(s.app.clone()).await;
     let base = s.url("/api/v1/notification-templates");
-    let templates = send(s.client.get(&base), 200).await;
+    let (templates, concurrent) = tokio::join!(
+        send(s.client.get(&base), 200),
+        send(
+            other
+                .client
+                .get(other.url("/api/v1/notification-templates")),
+            200
+        )
+    );
+    assert_eq!(templates, concurrent);
     let entries = templates.as_array().unwrap();
     assert_eq!(entries.len(), 32);
     let sample = entries
@@ -256,12 +342,20 @@ async fn rest_plug_uses_shared_status_multiplies_units_and_resumes_a_due_shutdow
         s.app.db.get("smart_plugs", id).await.unwrap()["auto_off_pending"],
         true
     );
+    let dispatch = s.app.printer_interlock(pid.as_i64().unwrap()).await;
     let mut worker = s.app.clone();
     worker.shutdown = s.app.shutdown.child_token();
     let stop = worker.shutdown.clone();
     let task = tokio::spawn(layercove_rs::network::test_scope(notifications::worker(
         worker,
     )));
+    assert!(
+        timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .is_err(),
+        "power cut during queue claim"
+    );
+    drop(dispatch);
     assert_eq!(
         timeout(Duration::from_secs(8), rx.recv())
             .await
@@ -336,6 +430,7 @@ async fn webhooks_require_a_scoped_key_and_start_only_the_first_pending_job() {
         200,
     )
     .await;
+    assert_eq!(started["status"], "accepted");
     assert_eq!(started["queue_item_id"], queue[0]["items"][0]["id"]);
     let left = s
         .app
@@ -453,6 +548,24 @@ async fn mqtt_worker_restores_per_metric_topics_and_reports_to_a_second_listener
     let mut worker = s.app.clone();
     worker.shutdown = s.app.shutdown.child_token();
     let stop = worker.shutdown.clone();
+    s.app
+        .db
+        .update(
+            "smart_plugs",
+            plug["id"].as_i64().unwrap(),
+            json!({"power_alert_enabled":true,"power_alert_high":50}),
+        )
+        .await
+        .unwrap();
+    s.app
+        .db
+        .upsert(
+            "notification_state",
+            json!({"key":format!("mqtt:{}",plug["id"])}),
+            json!({"value":{"power":52.0},"updated_at":now()}),
+        )
+        .await
+        .unwrap();
     let job = tokio::spawn(layercove_rs::network::test_scope(notifications::worker(
         worker,
     )));
@@ -470,7 +583,7 @@ async fn mqtt_worker_restores_per_metric_topics_and_reports_to_a_second_listener
             client.write_all(ack).await.unwrap();
         }
         for (topic, payload) in [
-            ("power", r#"{"data":{"w":26}}"#),
+            ("power", r#"{"data":{"w":"bad"}}"#),
             ("energy", "1500"),
             ("state", "active"),
         ] {
@@ -490,10 +603,26 @@ async fn mqtt_worker_restores_per_metric_topics_and_reports_to_a_second_listener
                 assert_eq!(r["reachable"], true);
                 assert_eq!(r["energy"]["today"], 1.5);
                 assert_eq!(r["energy"]["power"], 52.0);
+                assert!(
+                    send(other.client.get(&base), 200).await["power_alert_last_triggered"]
+                        .is_null()
+                );
                 break;
             }
             tokio::task::yield_now().await;
         }
+        let payload = br#"{"data":{"w":27}}"#;
+        let mut packet = vec![0x30, u8::try_from(7 + payload.len()).unwrap(), 0, 5];
+        packet.extend_from_slice(b"power");
+        packet.extend_from_slice(payload);
+        client.write_all(&packet).await.unwrap();
+        while send(other.client.get(&base), 200).await["power_alert_last_triggered"].is_null() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            send(other.client.get(format!("{base}/status")), 200).await["energy"]["power"],
+            54.0
+        );
     })
     .await
     .unwrap();
@@ -683,6 +812,11 @@ async fn quiet_hours_enqueue_digest_and_old_logs_expire_without_erasing_recent_f
     let digest = s.app.db.list("notification_digest_queue").await.unwrap();
     assert_eq!(digest.len(), 1);
     assert_eq!(digest[0]["event_type"], "print_failed");
+    assert!(s.app.db.get("notification_providers", pid).await.unwrap()["last_success"].is_null());
+    assert_eq!(
+        send(s.client.get(format!("{base}/logs/stats")), 200).await["total"],
+        0
+    );
     s.app.db.insert("notification_logs",json!({"provider_id":pid,"title":"Old","message":"expired","success":false,"event_type":"test","created_at":chrono::Utc::now()-chrono::Duration::days(31)})).await.unwrap();
     s.app.db.insert("notification_logs",json!({"provider_id":pid,"title":"Fresh","message":"recent","success":false,"event_type":"test","error_message":"Error at http://host.example/path?token=hidden"})).await.unwrap();
     let result = send(
@@ -744,4 +878,340 @@ async fn print_start_uses_spoolman_assignments_and_only_reports_unassigned_slots
     assert_eq!(payload["missing_slots"], "A1");
     assert_eq!(payload["missing_slot_details"], "- A1: PLA Basic");
     handle.abort();
+}
+
+#[tokio::test]
+async fn failed_meter_reads_do_not_refresh_status() {
+    let s = Server::start().await;
+    let (url, handle) = fake(Router::new().route(
+        "/down",
+        get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+    ))
+    .await;
+    let base = s.url("/api/v1/smart-plugs");
+    let plug=send(s.client.post(&base).json(&json!({"name":"Meter","plug_type":"rest","rest_on_url":format!("{url}/on"),"rest_power_url":format!("{url}/down"),"rest_power_path":"w"})),200).await;
+    let one = format!("{base}/{}", plug["id"]);
+    assert_eq!(
+        send(s.client.get(format!("{one}/status")), 200).await["reachable"],
+        false
+    );
+    assert_eq!(
+        send(s.client.get(&one), 200).await["last_checked"],
+        plug["last_checked"]
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn opaque_rest_fields_are_masked_and_roundtrip_legacy_plaintext() {
+    let s = Server::start().await;
+    let base = s.url("/api/v1/smart-plugs");
+    let raw = json!({"name":"Outlet","plug_type":"rest","rest_off_url":"http://127.0.0.1/a7b9","rest_off_body":"opaque-code"});
+    let created = send(s.client.post(&base).json(&raw), 200).await;
+    let id = created["id"].as_i64().unwrap();
+    let one = format!("{base}/{id}");
+    for key in ["rest_off_url", "rest_off_body"] {
+        assert_eq!(created[key], "********");
+        assert!(
+            s.app.db.get("smart_plugs", id).await.unwrap()[key]
+                .as_str()
+                .unwrap()
+                .starts_with("fernet:")
+        );
+    }
+    s.app
+        .db
+        .update("smart_plugs", id, raw.clone())
+        .await
+        .unwrap();
+    let legacy = send(s.client.get(&one), 200).await;
+    assert_eq!(legacy["rest_off_url"], "********");
+    assert_eq!(legacy["rest_off_body"], "********");
+    let mut worker = s.app.clone();
+    worker.shutdown = s.app.shutdown.child_token();
+    let stop = worker.shutdown.clone();
+    let task = tokio::spawn(layercove_rs::network::test_scope(notifications::worker(
+        worker,
+    )));
+    timeout(Duration::from_secs(3), async {
+        while s
+            .app
+            .db
+            .list("notification_templates")
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.cancel();
+    task.await.unwrap().unwrap();
+    assert!(
+        s.app.db.get("smart_plugs", id).await.unwrap()["rest_off_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("fernet:")
+    );
+    send(
+        s.client
+            .patch(&one)
+            .json(&json!({"rest_off_url":"********","rest_off_body":"********"})),
+        200,
+    )
+    .await;
+    let row = s.app.db.get("smart_plugs", id).await.unwrap();
+    for key in ["rest_off_url", "rest_off_body"] {
+        assert_eq!(s.app.decrypt(row[key].as_str().unwrap()).unwrap(), raw[key]);
+    }
+}
+
+#[tokio::test]
+async fn reassigning_an_outlet_disarms_the_old_timer() {
+    let s = Server::start().await;
+    let base = s.url("/api/v1/smart-plugs");
+    let printer = s
+        .app
+        .db
+        .insert(
+            "printers",
+            json!({"name":"Desk","model":"X1C","provider":"bambu"}),
+        )
+        .await
+        .unwrap();
+    for (kind, key, old, new) in [
+        (
+            "rest",
+            "rest_off_url",
+            "http://127.0.0.1/a",
+            "http://127.0.0.1/b",
+        ),
+        ("homeassistant", "ha_entity_id", "switch.one", "switch.two"),
+        ("tasmota", "ip_address", "127.0.0.1", "127.0.0.2"),
+    ] {
+        let plug = send(
+            s.client.post(&base).json(
+                &json!({"name":"Relay","printer_id":printer["id"],"plug_type":kind,(key):old}),
+            ),
+            200,
+        )
+        .await;
+        let id = plug["id"].as_i64().unwrap();
+        notifications::on_event(
+            &s.app,
+            &json!({"type":"queue_auto_off","printer_id":printer["id"]}),
+        )
+        .await
+        .unwrap();
+        let one = format!("{base}/{id}");
+        send(s.client.patch(&one).json(&json!({"name":"Renamed"})), 200).await;
+        assert_eq!(
+            s.app.db.get("smart_plugs", id).await.unwrap()["auto_off_pending"],
+            true
+        );
+        send(s.client.patch(&one).json(&json!({(key):new})), 200).await;
+        assert_eq!(
+            s.app.db.get("smart_plugs", id).await.unwrap()["auto_off_pending"],
+            false
+        );
+        assert!(
+            s.app
+                .db
+                .one("smart_plug_auto_off_timers", json!({"plug_id":id}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn masked_smtp_password_is_bound_to_effective_port_and_security() {
+    let s = Server::start().await;
+    let base = s.url("/api/v1/notifications");
+    let saved=send(s.client.post(&base).json(&json!({"name":"Mail","provider_type":"email","config":{"smtp_server":"localhost","password":"fixture"}})),200).await;
+    let url = format!("{base}/{}", saved["id"]);
+    for (port, security, status) in [
+        ("587", "starttls", 200),
+        ("587", "none", 422),
+        ("25", "starttls", 422),
+    ] {
+        send(s.client.patch(&url).json(&json!({"config":{"smtp_server":"localhost","smtp_port":port,"security":security,"password":"********"}})),status).await;
+    }
+}
+
+#[tokio::test]
+async fn unassigned_job_only_reaches_global_providers() {
+    let s = Server::start().await;
+    let p = s
+        .app
+        .db
+        .insert(
+            "printers",
+            json!({"name":"Desk","model":"X1C","provider":"bambu"}),
+        )
+        .await
+        .unwrap();
+    let (url, handle) = fake(Router::new().route("/", post(|| async { "ok" }))).await;
+    for printer in [Value::Null, p["id"].clone()] {
+        send(s.client.post(s.url("/api/v1/notifications")).json(&json!({"name":"Queue","provider_type":"webhook","config":{"webhook_url":url},"on_queue_job_waiting":true,"printer_id":printer})),200).await;
+    }
+    layercove_rs::network::test_scope(notifications::on_event(
+        &s.app,
+        &json!({"type":"queue_job_waiting","filename":"private.3mf"}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(s.app.db.list("notification_logs").await.unwrap().len(), 1);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn blocked_provider_cannot_delay_relay_automation_or_shutdown() {
+    let s = Server::start().await;
+    let p = s
+        .app
+        .db
+        .insert(
+            "printers",
+            json!({"name":"Desk","model":"X1C","provider":"bambu"}),
+        )
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    let (url, handle) = fake(Router::new().route(
+        "/",
+        post(move || async move {
+            tx.send(()).await.unwrap();
+            std::future::pending::<String>().await
+        }),
+    ))
+    .await;
+    send(s.client.post(s.url("/api/v1/notifications")).json(&json!({"name":"Slow","provider_type":"webhook","config":{"webhook_url":url},"on_print_failed":true})),200).await;
+    let mut app = s.app.clone();
+    app.shutdown = s.app.shutdown.child_token();
+    let worker = tokio::spawn(layercove_rs::network::test_scope(notifications::worker(
+        app.clone(),
+    )));
+    let relay = tokio::spawn(layercove_rs::network::test_scope(
+        layercove_rs::events::deliver(app.clone()),
+    ));
+    app.publish(json!({"type":"print_failed"})).await.unwrap();
+    timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    app.publish(json!({"type":"print_complete","printer_id":p["id"],"filename":"next.3mf"}))
+        .await
+        .unwrap();
+    let result = timeout(Duration::from_secs(2), async {
+        while app
+            .db
+            .one(
+                "notification_state",
+                json!({"key":format!("bed:{}",p["id"])}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    app.shutdown.cancel();
+    handle.abort();
+    result.expect("relay blocked by provider");
+    timeout(Duration::from_secs(2), async {
+        worker.await.unwrap().unwrap();
+        relay.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn history_and_statistics_skip_deserializing_off_page_message_bodies() {
+    let s = Server::start().await;
+    let base = s.url("/api/v1/notifications");
+    let provider = send(
+        s.client
+            .post(&base)
+            .json(&json!({"name":"Logs","provider_type":"webhook","config":{}})),
+        200,
+    )
+    .await;
+    let stamp = now();
+    for title in ["Older", "Latest"] {
+        s.app.db.insert("notification_logs",json!({"provider_id":provider["id"],"title":title,"message":"fixture","success":true,"event_type":"test","created_at":stamp})).await.unwrap();
+    }
+    if let layercove_rs::Db::Sqlite(pool) = &s.app.db {
+        // SQLite refuses to build a JSON row for a binary legacy message.
+        sqlx::query("UPDATE notification_logs SET message=x'80' WHERE title='Older'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        send(s.client.get(format!("{base}/logs?limit=1")), 200).await[0]["title"],
+        "Latest"
+    );
+    assert_eq!(
+        send(s.client.get(format!("{base}/logs/stats")), 200).await["by_provider"]["Logs"],
+        2
+    );
+}
+
+#[tokio::test]
+async fn scoped_history_filters_before_pagination_and_grouping() {
+    let s = Server::start().await;
+    let base = s.url("/api/v1/notifications");
+    let provider = send(
+        s.client
+            .post(&base)
+            .json(&json!({"name":"Scoped","provider_type":"webhook","config":{}})),
+        200,
+    )
+    .await;
+    let printer = s
+        .app
+        .db
+        .insert(
+            "printers",
+            json!({"name":"Visible","model":"X1C","provider":"bambu"}),
+        )
+        .await
+        .unwrap();
+    let id = printer["id"].as_i64().unwrap();
+    let key = send(
+        s.client
+            .post(s.url("/api/v1/api-keys"))
+            .json(&json!({"name":"reports","printer_ids":[id],"can_read_status":true})),
+        200,
+    )
+    .await;
+    let get = |path: &str| {
+        s.client
+            .get(format!("{base}/logs{path}"))
+            .header("x-api-key", key["key"].as_str().unwrap())
+    };
+    let stamp = chrono::Utc::now();
+    for (name, printer, days) in [
+        ("Expired", Some(id), 10),
+        ("First", Some(id), 0),
+        ("Second", Some(id), 0),
+        ("Hidden", None, 0),
+    ] {
+        s.app.db.insert("notification_logs",json!({"provider_id":provider["id"],"printer_id":printer,"title":name,"message":"fixture","success":name=="First","event_type":"test","created_at":stamp-chrono::Duration::days(days)})).await.unwrap();
+    }
+    assert_eq!(
+        send(get("?limit=1&offset=1"), 200).await[0]["title"],
+        "First"
+    );
+    assert_eq!(
+        send(get("/stats"), 200).await,
+        json!({"total":2,"success_count":1,"failure_count":1,"by_event_type":{"test":2},"by_provider":{"Scoped":2}})
+    );
 }

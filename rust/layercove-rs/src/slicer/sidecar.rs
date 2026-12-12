@@ -357,7 +357,7 @@ impl Slice<'_> {
             .timeout(Duration::from_secs(300))
             .multipart(form)
             .send();
-        tokio::pin!(request);
+
         let poll = async {
             loop {
                 let _ = self.progress(&request_id, plate).await;
@@ -369,17 +369,23 @@ impl Slice<'_> {
                 }
             }
         };
-        let response = tokio::select! {
-            r=&mut request=>r.map_err(|_|sidecar_error())?,
+        tokio::select! {
+            result=async {
+                let response=request.await.map_err(|_|sidecar_error())?;
+                Self::receive(response,embedded).await
+            }=>result,
             _=poll=>{
                 if let Ok(caps)=contract(self.app,&self.url).await && caps["capabilities"]["cancel"]==true{
                     let _=self.app.http.post(format!("{}/slice/cancel/{request_id}",self.url))
                         .timeout(Duration::from_secs(10)).send().await;
                 }
-                return Err(ApiError::conflict("Slice cancelled").into());
+                Err(ApiError::conflict("Slice cancelled").into())
             },
-            _=self.app.shutdown.cancelled()=>return Err(ApiError::unavailable("Slicer worker stopped").into())
-        };
+            _=self.app.shutdown.cancelled()=>Err(ApiError::unavailable("Slicer worker stopped").into())
+        }
+    }
+
+    async fn receive(response: Response, embedded: bool) -> Result<Output, Failure> {
         if !response.status().is_success() {
             let server = response.status().is_server_error();
             let raw = read_bounded(response, 64 * 1024)
@@ -410,10 +416,7 @@ impl Slice<'_> {
             ))
             .into());
         }
-        tokio::select! {
-            r=download(response, embedded)=>Ok(r?),
-            _=self.app.shutdown.cancelled()=>Err(ApiError::unavailable("Slicer worker stopped").into())
-        }
+        Ok(download(response, embedded).await?)
     }
 }
 
@@ -499,7 +502,9 @@ pub(super) async fn execute(
             _ => return Err(ApiError::bad("Unknown preferred slicer")),
         }
     };
-    let mut overrides = req.get("process_overrides").cloned().unwrap_or(json!({}));
+    // Compatibility settings belong to the preset. Only client workbench
+    // input uses the sidecar's schema-checked processOverrides field.
+    let mut overrides = json!({});
     if !string(&req["bed_type"]).is_empty() {
         overrides["curr_bed_type"] = req["bed_type"].clone();
     }
@@ -527,6 +532,8 @@ pub(super) async fn execute(
         }
         project = Some(p);
     }
+    merge(&mut profiles.process, overrides);
+    let overrides = req.get("process_overrides").cloned().unwrap_or(json!({}));
     if !profiles.standard {
         merge(&mut profiles.process, overrides.clone());
     }
@@ -535,25 +542,13 @@ pub(super) async fn execute(
         if schema["schema_hash"] != hash {
             return Err(mismatch());
         }
-        request::validate_scope(
-            if profiles.standard {
-                &overrides
-            } else {
-                &req["process_overrides"]
-            },
-            &schema,
-            "global",
-        )?;
+        request::validate_scope(&overrides, &schema, "global")?;
         if req["model_state"].is_object() && schema["capabilities"]["model_state"] != true {
             return Err(ApiError::bad("Slicer does not support model state"));
         }
         for obj in array(&req["model_state"]["objects"]) {
             request::validate_scope(&obj["overrides"], &schema, "object")?;
         }
-    } else if profiles.standard && overrides.as_object().is_some_and(|o| !o.is_empty()) {
-        return Err(ApiError::bad(
-            "schema_hash is required for standard process overrides",
-        ));
     }
     let slice = Slice {
         app,

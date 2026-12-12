@@ -38,6 +38,11 @@ export function standardPresetFor(presets: UnifiedPreset[], model: string, nozzl
     matches[0]
   );
 }
+export class MixedStandardBatchError extends Error {
+  constructor() {
+    super('This batch includes other profiles. Review the full batch in Profiles.');
+  }
+}
 export class RejectedStandardRevisionError extends Error {
   constructor(presetName: string) {
     super(`${presetName} was rejected in an earlier catalog review, so it cannot be added from here`);
@@ -63,6 +68,9 @@ export async function importStandardPreset(presetName: string) {
       batch.status === 'pending' &&
       batch.revisions.some((revision) => revision.profile_id === match.profile_id),
   );
+  if (pendingBatches.some((batch) => batch.revisions.some((revision) => revision.profile_id !== match.profile_id))) {
+    throw new MixedStandardBatchError();
+  }
   for (const batch of pendingBatches) {
     await api.reviewSlicerCatalogBatch(batch.id, true);
   }

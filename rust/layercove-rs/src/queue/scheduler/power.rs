@@ -143,10 +143,28 @@ async fn eligible(
         && source::compatible(src, &printer).is_ok())
 }
 
+async fn needs_power(app: &App, plug: &Value) -> ApiResult<Option<bool>> {
+    if plug["plug_type"] == "rest"
+        && text(&plug["rest_status_url"]).is_empty()
+        && !text(&plug["rest_on_url"]).trim().is_empty()
+    {
+        return Ok(Some(true));
+    }
+    let status = plug_status(app, plug).await?;
+    Ok(
+        match (status["reachable"].as_bool(), text(&status["state"])) {
+            (Some(true), "ON") => Some(false),
+            (Some(true), "OFF") => Some(true),
+            _ => None,
+        },
+    )
+}
+
 async fn wake(app: &App, item: &Value, plug: &Value) -> ApiResult<()> {
     let pid = item["printer_id"]
         .as_i64()
         .ok_or_else(|| ApiError::bad("Missing printer"))?;
+    let _power_guard = app.printer_interlock(pid).await;
     let mut attempt = Attempt {
         item_id: id(item)?,
         plug_id: id(plug)?,
@@ -176,10 +194,9 @@ async fn wake(app: &App, item: &Value, plug: &Value) -> ApiResult<()> {
     if slice.path.is_none() || slice.missing_plate || app.shutdown.is_cancelled() {
         return Ok(());
     }
-    let status = plug_status(app, plug).await?;
-    if status["reachable"] != true || !matches!(text(&status["state"]), "ON" | "OFF") {
+    let Some(switch_on) = needs_power(app, plug).await? else {
         return Ok(());
-    }
+    };
     let mut tx = app.db.begin().await?;
     if tx.one(META, key(pid)).await?.as_ref() != Some(&claim)
         || tx.get(table, source_id).await? != src
@@ -192,7 +209,7 @@ async fn wake(app: &App, item: &Value, plug: &Value) -> ApiResult<()> {
     if app.shutdown.is_cancelled() {
         return Ok(());
     }
-    if status["state"] == "OFF" {
+    if switch_on {
         switch_plug(app, plug, "on", true).await?;
     }
     // A dispatch or replacement during the request has already consumed or
@@ -244,11 +261,7 @@ async fn accessories(app: &App, item: &Value, primary: i64) -> ApiResult<()> {
             continue;
         }
         preparation::validated_status(app, pid, item).await?;
-        let Ok(status) = plug_status(app, &plug).await else {
-            continue;
-        };
-        if status["reachable"] != true
-            || status["state"] != "OFF"
+        if !matches!(needs_power(app, &plug).await, Ok(Some(true)))
             || app.db.one(PLUGS, json!({"id":plug_id})).await?.as_ref() != Some(&plug)
         {
             continue;

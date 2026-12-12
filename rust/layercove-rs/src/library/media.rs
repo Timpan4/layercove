@@ -4,6 +4,7 @@ use quick_xml::{
     Reader, XmlVersion,
     events::{BytesStart, Event},
 };
+use std::fs::File;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Cursor, Read},
@@ -71,6 +72,7 @@ fn printer(raw: &str) -> &str {
 
 #[derive(Default)]
 struct Plate {
+    groups: HashMap<usize, usize>,
     name: Option<String>,
     seconds: Option<u64>,
     grams: Option<f64>,
@@ -85,7 +87,6 @@ struct Model {
     indices: BTreeSet<u32>,
     thumbnails: BTreeSet<u32>,
     object_names: HashMap<String, String>,
-    groups: HashMap<usize, usize>,
     model: Option<String>,
     bed: Option<String>,
 }
@@ -135,9 +136,11 @@ impl Model {
         model
     }
 
-    fn parse_xml(&mut self, bytes: &[u8]) {
+    fn parse_xml(&mut self, bytes: &[u8]) -> bool {
         let mut xml = Reader::from_reader(bytes);
         let mut plate = Plate::default();
+        let mut seen_names = std::collections::HashSet::new();
+        let mut seen_ids = std::collections::HashSet::new();
         let mut index = None;
         let mut object = None;
         let mut in_plate = false;
@@ -147,6 +150,8 @@ impl Model {
                     "plate" => {
                         in_plate = true;
                         plate = Plate::default();
+                        seen_names.clear();
+                        seen_ids.clear();
                         index = None;
                     }
                     "object" if !in_plate => {
@@ -154,7 +159,7 @@ impl Model {
                     }
                     "object" => {
                         let name = attr(&e, "name");
-                        if !name.is_empty() && !plate.objects.contains(&name) {
+                        if !name.is_empty() && seen_names.insert(name.clone()) {
                             plate.objects.push(name);
                         }
                     }
@@ -169,7 +174,7 @@ impl Model {
                             "name" if let Some(ref id) = object => {
                                 self.object_names.insert(id.clone(), value);
                             }
-                            "object_id" if !plate.ids.contains(&value) => plate.ids.push(value),
+                            "object_id" if seen_ids.insert(value.clone()) => plate.ids.push(value),
                             "prediction" => {
                                 plate.seconds = value.parse::<u32>().ok().map(u64::from)
                             }
@@ -184,7 +189,7 @@ impl Model {
                             continue;
                         };
                         if let Ok(group) = attr(&e, "group_id").parse() {
-                            self.groups.insert(slot, group);
+                            plate.groups.insert(slot, group);
                         }
                         let grams = number(&attr(&e, "used_g")).unwrap_or_default();
                         if grams > 0.0 {
@@ -203,6 +208,7 @@ impl Model {
                         if let Some(name) = plate.name.take() {
                             prev.name = Some(name);
                         }
+                        prev.groups.extend(plate.groups.drain());
                         prev.ids.append(&mut plate.ids);
                         prev.objects.append(&mut plate.objects);
                         prev.filaments.append(&mut plate.filaments);
@@ -211,7 +217,8 @@ impl Model {
                         prev.grams = plate.grams.or(prev.grams);
                     }
                 }
-                Ok(Event::Eof) | Err(_) => break,
+                Ok(Event::Eof) => return !in_plate,
+                Err(_) => return false,
                 _ => {}
             }
         }
@@ -375,45 +382,59 @@ impl Model {
                     "color":colors.get(i).and_then(Value::as_str).unwrap_or_default(),"used_grams":0,"used_meters":0,"used_in_plate":true}));
             }
         }
-        let physical = array(&self.settings["physical_extruder_map"]);
-        if physical.len() > 1 {
-            let active: Vec<_> = array(&self.settings["extruder_nozzle_stats"])
-                .iter()
-                .enumerate()
-                .filter_map(|(i, stats)| {
-                    stats
-                        .as_str()?
-                        .split('|')
-                        .any(|pair| {
-                            pair.split_once('#')
-                                .is_some_and(|(_, v)| !v.is_empty() && v != "0")
-                        })
-                        .then_some(i)
-                })
-                .collect();
-            let single =
-                active.len() == 1 && self.groups.values().collect::<HashSet<_>>().len() <= 1;
-            for (slot, f) in &mut slots {
-                let group = if single {
-                    active.first().copied()
-                } else {
-                    self.groups.get(slot).copied().or_else(|| {
-                        integer(self.settings["filament_nozzle_map"].get(slot.checked_sub(1)?)?)
-                    })
-                };
-                if let Some(nozzle) = group.and_then(|g| physical.get(g)).and_then(integer) {
-                    f["nozzle_id"] = json!(nozzle);
-                }
+        let mut groups = HashMap::new();
+        for (i, p) in &self.plates {
+            if index.is_none_or(|id| id == *i) {
+                groups.extend(&p.groups);
             }
         }
+        super::apply_nozzles(&self.settings, &groups, &mut slots);
         slots.into_values().collect()
+    }
+}
+
+pub(crate) fn apply_nozzles(
+    settings: &Value,
+    groups: &HashMap<usize, usize>,
+    slots: &mut BTreeMap<usize, Value>,
+) {
+    let physical = array(&settings["physical_extruder_map"]);
+    if physical.len() > 1 {
+        let active: Vec<_> = array(&settings["extruder_nozzle_stats"])
+            .iter()
+            .enumerate()
+            .filter_map(|(i, stats)| {
+                stats
+                    .as_str()?
+                    .split('|')
+                    .any(|pair| {
+                        pair.split_once('#')
+                            .is_some_and(|(_, v)| !v.is_empty() && v != "0")
+                    })
+                    .then_some(i)
+            })
+            .collect();
+        let single = active.len() == 1 && groups.values().collect::<HashSet<_>>().len() <= 1;
+        for (slot, f) in slots {
+            let group = if single {
+                active.first().copied()
+            } else {
+                groups
+                    .get(slot)
+                    .copied()
+                    .or_else(|| integer(settings["filament_nozzle_map"].get(slot.checked_sub(1)?)?))
+            };
+            if let Some(nozzle) = group.and_then(|g| physical.get(g)).and_then(integer) {
+                f["nozzle_id"] = json!(nozzle);
+            }
+        }
     }
 }
 
 /// Read a printer download on the caller's blocking thread. Printer files have
 /// their own thumbnail route, so the caller supplies the corresponding URL.
 pub fn printer_plates(path: &DiskPath) -> ApiResult<Vec<Value>> {
-    let mut zip = storage::archive(path)?;
+    let mut zip = storage::archive(File::open(path)?)?;
     let model = Model::parse(&mut zip);
     let mut plates = model.plate_list(&mut zip, 0);
     for plate in &mut plates {
@@ -422,8 +443,8 @@ pub fn printer_plates(path: &DiskPath) -> ApiResult<Vec<Value>> {
     Ok(plates)
 }
 
-fn model_preview(path: &DiskPath) -> ApiResult<(Value, Option<Vec<u8>>)> {
-    let mut zip = storage::archive(path)?;
+fn model_preview(file: File) -> ApiResult<(Value, Option<Vec<u8>>)> {
+    let mut zip = storage::archive(file)?;
     let model = Model::parse(&mut zip);
     let mut thumbnail = model
         .thumbnails
@@ -443,13 +464,9 @@ fn model_preview(path: &DiskPath) -> ApiResult<(Value, Option<Vec<u8>>)> {
     Ok((model.metadata(), thumbnail))
 }
 
-fn gcode_preview(path: &DiskPath) -> Option<Vec<u8>> {
+fn gcode_preview(file: File) -> Option<Vec<u8>> {
     let mut text = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(METADATA_LIMIT)
-        .read_to_end(&mut text)
-        .ok()?;
+    file.take(METADATA_LIMIT).read_to_end(&mut text).ok()?;
     let mut thumbnail = String::new();
     let mut collecting = false;
     for line in String::from_utf8_lossy(&text).lines() {
@@ -469,9 +486,8 @@ fn gcode_preview(path: &DiskPath) -> Option<Vec<u8>> {
     }
 }
 
-fn image_preview(path: &DiskPath) -> Option<Vec<u8>> {
-    let mut reader = image::ImageReader::open(path)
-        .ok()?
+fn image_preview(file: File) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::new(std::io::BufReader::new(file))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
@@ -490,19 +506,17 @@ fn image_preview(path: &DiskPath) -> Option<Vec<u8>> {
 }
 
 pub(super) async fn inspect(
-    path: PathBuf,
+    file: File,
     kind: &str,
     generate_stl: bool,
 ) -> ApiResult<(Value, Option<Vec<u8>>)> {
     let kind = kind.to_owned();
     blocking(move || {
         let thumbnail = match kind.as_str() {
-            "3mf" | "gcode.3mf" => return model_preview(&path),
-            "gcode" => gcode_preview(&path),
-            "stl" if generate_stl => stl::render(&path).ok(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" => {
-                image_preview(&path)
-            }
+            "3mf" | "gcode.3mf" => return model_preview(file),
+            "gcode" => gcode_preview(file),
+            "stl" if generate_stl => stl::render(file).ok(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" => image_preview(file),
             _ => None,
         };
         Ok((Value::Null, thumbnail))
@@ -516,11 +530,11 @@ pub(super) async fn plates(
     Path(fid): Path<i64>,
 ) -> Reply {
     let row = read_file(&app, &actor, fid).await?;
-    let path = storage::source(&app, &row).await?;
+    let file = storage::source(&app, &row).await?;
     let mut out = json!({"file_id":fid,"filename":row["filename"],"plates":[],"is_multi_plate":false,"embedded_printer":null,"embedded_process":null});
     if string(&row, "filename").to_lowercase().ends_with(".3mf") {
         out = blocking(move || {
-            let mut zip = storage::archive(&path)?;
+            let mut zip = storage::archive(file)?;
             let model = Model::parse(&mut zip);
             let plates = model.plate_list(&mut zip, fid);
             out["embedded_printer"] = first(&model.settings["printer_settings_id"]).clone();
@@ -545,7 +559,7 @@ pub(super) struct Requirements {
 // uses. A missing sidecar leaves the complete project selection available.
 async fn preview_slots(
     app: &App,
-    path: &DiskPath,
+    file: File,
     name: &str,
     plate: u32,
     request_id: Option<String>,
@@ -579,8 +593,11 @@ async fn preview_slots(
         return Err(invalid());
     }
     check_name(name)?;
-    let part = Part::file(path)
-        .await?
+    // A cloned descriptor shares its offset with the parser.
+    let mut file = tokio::fs::File::from_std(file);
+    tokio::io::AsyncSeekExt::rewind(&mut file).await?;
+    let len = file.metadata().await?.len();
+    let part = Part::stream_with_length(file, len)
         .file_name(name.to_owned())
         .mime_str("application/octet-stream")?;
     let mut form = Form::new()
@@ -611,10 +628,11 @@ async fn preview_slots(
     }
     let preview = output.finish().await?;
     blocking(move || {
-        let mut zip = storage::archive(&preview.path)?;
+        let mut zip = storage::archive(File::open(&preview.path)?)?;
         let mut model = Model::default();
-        if let Some(info) = member(&mut zip, "Metadata/slice_info.config") {
-            model.parse_xml(&info);
+        let info = member(&mut zip, "Metadata/slice_info.config").ok_or_else(invalid)?;
+        if !model.parse_xml(&info) {
+            return Err(invalid());
         }
         Ok(model
             .plates
@@ -637,11 +655,12 @@ pub(super) async fn requirements(
     }): Query<Requirements>,
 ) -> Reply {
     let row = read_file(&app, &actor, fid).await?;
-    let path = storage::source(&app, &row).await?;
+    let file = storage::source(&app, &row).await?;
+    let mut preview_status = "not_required";
     let filaments = if string(&row, "filename").to_lowercase().ends_with(".3mf") {
-        let source = path.clone();
+        let source = file.try_clone()?;
         let (mut materials, unsliced) = blocking(move || {
-            let model = Model::parse(&mut storage::archive(&source)?);
+            let model = Model::parse(&mut storage::archive(source)?);
             if let Some(idx) = plate_id
                 && !model.indices.contains(&idx)
                 && !model.plates.contains_key(&idx)
@@ -660,13 +679,17 @@ pub(super) async fn requirements(
         if unsliced
             && !materials.is_empty()
             && let Some(plate) = plate_id
-            && let Ok(used) =
-                preview_slots(&app, &path, string(&row, "filename"), plate, request_id).await
-            && !used.is_empty()
         {
-            for filament in &mut materials {
-                filament["used_in_plate"] =
-                    json!(integer(&filament["slot_id"]).is_some_and(|id| used.contains(&id)));
+            preview_status = "unavailable";
+            if let Ok(used) =
+                preview_slots(&app, file, string(&row, "filename"), plate, request_id).await
+                && !used.is_empty()
+            {
+                preview_status = "verified";
+                for filament in &mut materials {
+                    filament["used_in_plate"] =
+                        json!(integer(&filament["slot_id"]).is_some_and(|id| used.contains(&id)));
+                }
             }
         }
         materials
@@ -674,7 +697,7 @@ pub(super) async fn requirements(
         Vec::new()
     };
     Ok(Json(
-        json!({"file_id":fid,"filename":row["filename"],"plate_id":plate_id,"filaments":filaments}),
+        json!({"file_id":fid,"filename":row["filename"],"plate_id":plate_id,"filaments":filaments,"preview_status":preview_status}),
     ))
 }
 pub(super) async fn plate_thumbnail(
@@ -683,9 +706,9 @@ pub(super) async fn plate_thumbnail(
     Path((fid, index)): Path<(i64, u32)>,
 ) -> ApiResult<Response> {
     let row = read_file(&app, &actor, fid).await?;
-    let path = storage::source(&app, &row).await?;
+    let file = storage::source(&app, &row).await?;
     let bytes = blocking(move || {
-        let mut zip = storage::archive(&path)?;
+        let mut zip = storage::archive(file)?;
         member(&mut zip, &format!("Metadata/plate_{index}.png"))
             .ok_or_else(|| ApiError::not_found("Plate thumbnail not found"))
     })
@@ -707,7 +730,7 @@ pub(super) async fn gcode(
     Path(fid): Path<i64>,
 ) -> ApiResult<Response> {
     let row = read_file(&app, &actor, fid).await?;
-    let path = storage::source(&app, &row).await?;
+    let file = storage::source(&app, &row).await?;
     if matches!(string(&row, "file_type"), "3mf" | "gcode.3mf")
         || string(&row, "filename")
             .to_lowercase()
@@ -716,7 +739,7 @@ pub(super) async fn gcode(
         // Spool to an anonymous file. The response owns the handle, so closing
         // the connection also frees the temporary storage.
         let (file, len) = blocking(move || {
-            let mut zip = storage::archive(&path)?;
+            let mut zip = storage::archive(file)?;
             let idx = zip
                 .file_names()
                 .position(|name| name.is_ok_and(|s| s.ends_with(".gcode")))
@@ -746,7 +769,7 @@ pub(super) async fn gcode(
         )
             .into_response())
     } else if row["file_type"] == "gcode" {
-        storage::stream(&path, "text/plain", None).await
+        storage::stream(file, "text/plain", None).await
     } else {
         Err(ApiError::bad("Unsupported file type"))
     }

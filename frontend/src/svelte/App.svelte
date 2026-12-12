@@ -2,9 +2,12 @@
   import { onMount, type Component } from 'svelte';
   import { api, getAuthSessionGeneration, subscribeAuthSession } from '../api/client';
   import { setColorCatalog } from '../utils/colors';
-  import { auth, startAuth, refreshAuth } from './auth.svelte';
-  import { internalPath, matchRoute, navigate, redirects, startRouter, url } from './router';
-  import { syncTheme } from './theme.svelte';
+  import { preferences } from '../utils/browserStorage';
+  import { notificationsAvailable } from './pages/settings/navigation';
+  import { createQuery } from './pages/fleet/queries.svelte';
+  import { auth, startAuth, refreshAuth, hasAnyPermission, hasPermission } from './auth.svelte';
+  import { internalPath, matchRoute, navigate, redirects, routeAllowed, routePath, startRouter, url } from './router';
+  import { syncTheme, theme } from './theme.svelte';
   import { t } from './i18n';
   import { connectFleet, syncMediaTokens } from './pages/fleet/live.svelte';
   import SliceJobAlerts from './pages/dispatch/SliceJobAlerts.svelte';
@@ -20,13 +23,27 @@
       import('./pages/fleet/PrintersPrototypeDemo.svelte').then((module) => module.default);
   }
   let session = $state(getAuthSessionGeneration());
-  let path = $derived($url.pathname.replace(/\/+$/, '') || '/');
+  let path = $derived(routePath($url.pathname));
   let route = $derived(matchRoute(path));
   let standalone = $derived(route?.layout === 'standalone');
   let kiosk = $derived(route?.layout === 'kiosk');
   let protectedLayout = $derived(auth.ready && !standalone && (auth.authEnabled || !auth.requiresSetup));
   const loadCatalog = $derived(auth.ready && path !== '/login');
-  let defaultViewChecked = false;
+  let defaultViewChecked = $state(false);
+  const savedView = internalPath(preferences.getItem('defaultView'));
+  const savedRoute = savedView && routePath(new URL(savedView, location.origin).pathname);
+  const wantsNotifications = $derived(path === '/notifications' ||
+    (path === '/' && !defaultViewChecked && savedRoute === '/notifications'));
+  const advanced = createQuery(() => ({
+    queryKey: ['advancedAuthStatus'],
+    queryFn: api.getAdvancedAuthStatus,
+    enabled: protectedLayout && wantsNotifications && auth.authEnabled && hasPermission('notifications:user_email'),
+    staleTime: 300000,
+  }));
+  const checkingNotifications = $derived(wantsNotifications && auth.authEnabled &&
+    hasPermission('notifications:user_email') && (!theme.settingsReady || advanced.current.isLoading));
+  const canNotify = $derived(notificationsAvailable(auth.authEnabled, advanced.current.data?.advanced_auth_enabled,
+    theme.settings?.user_notifications_enabled, hasPermission('notifications:user_email')));
 
   onMount(startRouter);
   onMount(startAuth);
@@ -35,11 +52,12 @@
       session = getAuthSessionGeneration();
     }),
   );
-  syncTheme();
+  syncTheme(() => session);
   syncMediaTokens();
 
   $effect(() => {
     if (!protectedLayout) return;
+    void session;
     return connectFleet();
   });
 
@@ -65,7 +83,8 @@
     if (!auth.authEnabled && auth.requiresSetup) return '/setup';
     if (path === '/login') return;
     if (!auth.ready) return '/login';
-    if (route?.permission && !auth.authorization.route(route.permission).allowed) return '/';
+    if (route && !routeAllowed(path, hasAnyPermission)) return '/';
+    if (path === '/notifications' && !checkingNotifications && !canNotify) return '/';
     return redirects.get(path);
   });
 
@@ -74,11 +93,11 @@
       const from =
         redirect === '/login' && path !== '/setup' ? { from: path + $url.search + $url.hash } : null;
       navigate(redirect, true, from);
-    } else if (protectedLayout && !kiosk && !defaultViewChecked) {
+    } else if (protectedLayout && !kiosk && !defaultViewChecked && !checkingNotifications) {
       defaultViewChecked = true;
-      if (path === '/') {
-        const view = internalPath(localStorage.getItem('defaultView'));
-        if (view && view !== '/' && matchRoute(new URL(view, location.origin).pathname)) navigate(view, true);
+      if (path === '/' && savedRoute && savedView && savedRoute !== '/' &&
+          routeAllowed(savedRoute, hasAnyPermission) && (savedRoute !== '/notifications' || canNotify)) {
+        navigate(savedView, true);
       }
     }
   });
@@ -115,7 +134,7 @@
     <LoginPage />
   {:else if standalone && path !== '/setup'}
     {@render page()}
-  {:else if auth.loading || redirect}
+  {:else if auth.loading || redirect || (auth.ready && checkingNotifications)}
     <div role="status" class="min-h-screen flex items-center justify-center">{$t('common.loading')}</div>
   {:else if auth.authUnavailable}
     <div role="alert" class="min-h-screen flex flex-col items-center justify-center gap-4 p-4">

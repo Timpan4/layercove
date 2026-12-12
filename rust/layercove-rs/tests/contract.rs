@@ -20,7 +20,12 @@ fn application_registers_the_versioned_api() {
             continue;
         }
         for method in item.as_object().unwrap().keys() {
-            expected.insert((method.to_uppercase(), shape(path)));
+            if matches!(
+                method.as_str(),
+                "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace"
+            ) {
+                expected.insert((method.to_uppercase(), shape(path)));
+            }
         }
     }
     let app = application().unwrap();

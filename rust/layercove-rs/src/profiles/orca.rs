@@ -71,7 +71,10 @@ async fn start(
         &format!("{BASE}/auth/v1/authorize"),
         &[
             ("provider", provider),
-            ("redirect_to", "http://localhost:41172/callback"),
+            (
+                "redirect_to",
+                &format!("http://localhost:41172/callback?state={state}"),
+            ),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ],
@@ -89,8 +92,7 @@ async fn start(
     .await?;
     Ok(Json(json!({"auth_url":url.as_str()})))
 }
-async fn grant(app: &App, kind: &str, input: &Value, old: &Value) -> ApiResult<Value> {
-    let url = endpoint(app, BASE, "/auth/v1/token").await?;
+async fn grant(app: &App, url: &str, kind: &str, input: &Value, old: &Value) -> ApiResult<Value> {
     let resp = send(
         app.http
             .post(url)
@@ -126,7 +128,8 @@ async fn grant(app: &App, kind: &str, input: &Value, old: &Value) -> ApiResult<V
     }))
 }
 async fn login(app: &App, a: &Actor, kind: &str, input: Value) -> Reply {
-    let mut creds = grant(app, kind, &input, &Value::Null).await?;
+    let token_url = endpoint(app, BASE, "/auth/v1/token").await?;
+    let mut creds = grant(app, &token_url, kind, &input, &Value::Null).await?;
     let url = endpoint(app, BASE, "/auth/v1/user").await?;
     let mut user = Value::Null;
     if let Ok(resp) = send(
@@ -184,7 +187,8 @@ async fn finish(
     Json(body): Json<Value>,
 ) -> Reply {
     gate(&a, AUTH, true)?;
-    let data = cloud::load(&app, &a, &KEYS).await?;
+    let mut tx = app.db.begin().await?;
+    let data = cloud::read(&mut tx, &app, &a, &KEYS).await?;
     let verifier = string(&data["orca_cloud_pending_verifier"]);
     if verifier.is_empty() || string(&data["orca_cloud_pending_state"]).is_empty() {
         return Err(ApiError::bad("No pending Orca Cloud sign-in"));
@@ -194,14 +198,36 @@ async fn finish(
     }
     let url = url::Url::parse(required(&body, "callback_url")?)
         .map_err(|_| ApiError::bad("Invalid callback URL"))?;
-    let code = url
-        .query_pairs()
-        .chain(url::form_urlencoded::parse(
-            url.fragment().unwrap_or_default().as_bytes(),
-        ))
-        .find(|(k, v)| k == "code" && !v.is_empty())
-        .ok_or_else(|| ApiError::bad("Missing code in callback URL"))?
-        .1;
+    let invalid = || ApiError::bad("Invalid Orca callback");
+    if url.scheme() != "http"
+        || url.host_str() != Some("localhost")
+        || url.port() != Some(41172)
+        || url.path() != "/callback"
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid());
+    }
+    let mut state = None;
+    let mut code = None;
+    for (key, value) in url.query_pairs().chain(url::form_urlencoded::parse(
+        url.fragment().unwrap_or_default().as_bytes(),
+    )) {
+        match key.as_ref() {
+            "state" if state.is_none() => state = Some(value),
+            "code" if code.is_none() => code = Some(value),
+            "state" | "code" | "error" => return Err(invalid()),
+            _ => (),
+        }
+    }
+    if state.as_deref() != data["orca_cloud_pending_state"].as_str() {
+        return Err(invalid());
+    }
+    let code = code.filter(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
+    // Claim the attempt before sending its one-use code. The verifier still
+    // identifies this attempt when the response races with logout or a new login.
+    cloud::write(&mut tx, &app, &a, json!({"orca_cloud_pending_state":null})).await?;
+    tx.commit().await?;
     login(
         &app,
         &a,
@@ -211,6 +237,19 @@ async fn finish(
     .await
 }
 
+fn changed_session(creds: &Value, live: Value) -> ApiResult<Option<Value>> {
+    if live["orca_cloud_refresh_token"] == creds["orca_cloud_refresh_token"]
+        && live["orca_cloud_token"] == creds["orca_cloud_token"]
+    {
+        return Ok(None);
+    }
+    if !string(&live["orca_cloud_token"]).is_empty()
+        && live["orca_cloud_user_id"] == creds["orca_cloud_user_id"]
+    {
+        return Ok(Some(live));
+    }
+    Err(ApiError::unauthorized("Orca Cloud session changed"))
+}
 async fn session(app: &App, a: &Actor, picker: bool) -> ApiResult<Value> {
     gate(a, AUTH, false)?;
     let mut creds = cloud::load(app, a, &KEYS).await?;
@@ -224,28 +263,28 @@ async fn session(app: &App, a: &Actor, picker: bool) -> ApiResult<Value> {
     {
         return Ok(creds);
     }
+    let url = endpoint(app, BASE, "/auth/v1/token").await?;
+    let mut tx = app.db.orca_refresh(a.user_id).await?;
+    let current = cloud::read(&mut tx, app, a, &KEYS).await?;
+    if let Some(session) = changed_session(&creds, current)? {
+        return Ok(session);
+    }
     let refresh = string(&creds["orca_cloud_refresh_token"]);
     if refresh.is_empty() {
         return Err(ApiError::unauthorized("Orca Cloud session expired"));
     }
     let result = grant(
         app,
+        &url,
         "refresh_token",
         &json!({"refresh_token":refresh}),
         &creds,
     )
     .await;
-    let mut tx = app.db.begin().await?;
+    tx.lock_refresh_write().await?;
     let live = cloud::read(&mut tx, app, a, &KEYS).await?;
-    if live["orca_cloud_refresh_token"] != creds["orca_cloud_refresh_token"]
-        || live["orca_cloud_token"] != creds["orca_cloud_token"]
-    {
-        if !string(&live["orca_cloud_token"]).is_empty()
-            && live["orca_cloud_user_id"] == creds["orca_cloud_user_id"]
-        {
-            return Ok(live);
-        }
-        return Err(ApiError::unauthorized("Orca Cloud session changed"));
+    if let Some(session) = changed_session(&creds, live)? {
+        return Ok(session);
     }
     match result {
         Ok(rotated) => {

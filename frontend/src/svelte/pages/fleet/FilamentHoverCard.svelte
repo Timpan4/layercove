@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { backdrop } from './dom';
 
   import { Droplets, Copy, Check, Settings2, Package, Unlink } from '@lucide/svelte';
   import { isLightColor } from '../../../utils/colors';
@@ -25,7 +24,6 @@
     left: number;
   } | null>(null);
   let copied = $state.raw(false);
-  let showUnlinkConfirm = $state.raw(false);
   const triggerRef: { current: HTMLDivElement | null } = { current: null };
   const cardRef: { current: HTMLDivElement | null } = { current: null };
   const timeoutRef: { current: ReturnType<typeof setTimeout> | null } = { current: null };
@@ -354,41 +352,4 @@
       ></div>
     </div>{/if}
 
-  {#if showUnlinkConfirm}<div
-      class="fixed inset-0 z-[100] flex items-center justify-center"
-      use:backdrop={() => (showUnlinkConfirm = false)}
-    >
-      <div class="absolute inset-0 bg-black/60 backdrop-blur-sm"></div>
-      <div
-        class="relative bg-bambu-dark-secondary rounded-lg shadow-xl w-full max-w-sm mx-4 border border-bambu-dark-tertiary"
-      >
-        <div class="p-4 space-y-4">
-          <div class="space-y-2">
-            <h3 class="text-base font-semibold text-white">
-              {$t('spoolman.unlinkConfirmTitle')}
-            </h3>
-            <p class="text-sm text-bambu-gray">
-              {$t('spoolman.unlinkConfirmMessage')}
-            </p>
-          </div>
-          <div class="flex gap-2">
-            <button
-              onclick={() => (showUnlinkConfirm = false)}
-              class="flex-1 px-3 py-2 text-sm font-medium rounded transition-colors bg-bambu-dark hover:bg-bambu-dark-tertiary text-white"
-            >
-              {$t('common.cancel')}
-            </button>
-            <button
-              onclick={() => {
-                spoolman?.onUnlinkSpool?.();
-                showUnlinkConfirm = false;
-              }}
-              class="flex-1 px-3 py-2 text-sm font-medium rounded transition-colors bg-red-100 dark:bg-red-500/20 hover:bg-red-200 dark:hover:bg-red-500/30 text-red-700 dark:text-red-400"
-            >
-              {$t('inventory.unassignSpool')}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>{/if}
 </div>

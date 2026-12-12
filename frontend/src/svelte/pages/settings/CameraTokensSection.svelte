@@ -23,31 +23,38 @@
 
   let pendingRevoke = $state.raw<LongLivedCameraToken | null>(null);
 
+  let refreshGeneration = 0;
   const refresh = async (includeOthers = isAdmin) => {
+    const generation = ++refreshGeneration;
     loading = true;
     try {
       const mine = await api.listMyLongLivedCameraTokens();
+      if (generation !== refreshGeneration) return;
       myTokens = mine;
       if (includeOthers) {
         const all = await api.listAllLongLivedCameraTokens();
+        if (generation !== refreshGeneration) return;
         allTokens = all;
         // Username lookup: best-effort from the users API. If it errors
         // (e.g. permission missing for some reason), the table still renders
         // with the numeric user_id as fallback.
         try {
           const users = await api.getUsers();
+          if (generation !== refreshGeneration) return;
           userIdToName = new Map(users.map((u: { id: number; username: string }) => [u.id, u.username]));
         } catch {
+          if (generation !== refreshGeneration) return;
           userIdToName = new Map();
         }
       }
     } catch (err) {
+      if (generation !== refreshGeneration) return;
       showToast(
         err instanceof Error ? err.message : $t('cameraTokens.toast.loadFailed', 'Failed to load tokens'),
         'error',
       );
     } finally {
-      loading = false;
+      if (generation === refreshGeneration) loading = false;
     }
   };
 

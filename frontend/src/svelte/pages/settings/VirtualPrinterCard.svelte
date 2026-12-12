@@ -149,8 +149,9 @@
   const updateMutation = mutation({
     mutationFn: (data: Parameters<typeof multiVirtualPrinterApi.update>[1]) =>
       multiVirtualPrinterApi.update(printer.id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['virtual-printers'] });
+    scope: { id: untrack(() => `virtual-printer-${printer.id}`) },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['virtual-printers'] });
       showToast($t('virtualPrinter.toast.updated'));
       pendingAction = null;
     },
@@ -204,7 +205,7 @@
   };
 
   const handleNameChange = () => {
-    if (!localName.trim()) return;
+    if (pendingAction || !localName.trim() || localName.trim() === printer.name) return;
     pendingAction = 'name';
     updateMutation.mutate({ name: localName.trim() });
   };
@@ -282,6 +283,7 @@
 </script>
 
 <Card>
+  <fieldset class="min-w-0" disabled={pendingAction !== null}>
   <!-- Collapsed header - always visible, clickable to expand -->
   <div class="px-4 py-3 flex items-center gap-3">
     <button
@@ -673,7 +675,7 @@
             disabled={pendingAction === 'targetPrinter'}
             class="w-full bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-md px-3 py-1.5 text-white text-sm appearance-none cursor-pointer disabled:opacity-50 pr-10"
           >
-            <option value="">{$t('virtualPrinter.targetPrinter.placeholder')}</option>
+            <option value="" disabled={localTargetPrinterId != null}>{$t('virtualPrinter.targetPrinter.placeholder')}</option>
             {#each printers ?? [] as p (p.id)}
               <option value={p.id}>{p.name} ({p.ip_address})</option>
             {/each}
@@ -747,6 +749,7 @@
         </div>
       </div>
     </CardContent>{/if}
+  </fieldset>
 </Card>
 
 {#if showDeleteConfirm}<ConfirmModal

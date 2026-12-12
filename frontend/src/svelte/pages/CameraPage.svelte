@@ -277,9 +277,15 @@
         }
         return;
       }
+      const probeId = id;
+      let disposed = false;
+      let probing = false;
       stallCheckIntervalRef.current = setInterval(async () => {
+        if (probing || disposed) return;
+        probing = true;
         try {
-          const status = await api.getCameraStatus(id);
+          const status = await api.getCameraStatus(probeId);
+          if (disposed || probeId !== id || isReconnecting) return;
           if (status.stalled || (!status.active && !streamError)) {
             console.log(
               `Stream issue detected: stalled=${status.stalled}, active=${status.active}, reconnecting...`,
@@ -291,9 +297,14 @@
             streamLoading = false;
             attemptReconnect();
           }
-        } catch {}
+        } catch {
+          // A failed probe is inconclusive. Retry on the next interval.
+        } finally {
+          probing = false;
+        }
       }, STALL_CHECK_INTERVAL);
       return () => {
+        disposed = true;
         if (stallCheckIntervalRef.current) {
           clearInterval(stallCheckIntervalRef.current);
           stallCheckIntervalRef.current = null;

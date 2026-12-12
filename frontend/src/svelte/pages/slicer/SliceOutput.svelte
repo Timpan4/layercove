@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../i18n';
   import { Loader2 } from '@lucide/svelte';
   import { api, type SliceJobState } from '../../../api/client';
   import Button from '../../Button.svelte';
@@ -6,7 +7,6 @@
   let downloading = $state(false);
   let error = $state<string | null>(null);
   const inLibrary = $derived('library_file_id' in result);
-  const destination = $derived(inLibrary ? 'File Manager' : 'Print Archives');
   const download = async () => {
     downloading = true;
     error = null;
@@ -14,7 +14,7 @@
       if ('library_file_id' in result) await api.downloadLibraryFile(result.library_file_id, result.name);
       else await api.downloadArchive(result.archive_id, result.name);
     } catch (caught) {
-      error = caught instanceof Error ? caught.message : 'This slice could not be downloaded. Try again.';
+      error = caught instanceof Error ? caught.message : $t('slicerReview.downloadError');
     } finally {
       downloading = false;
     }
@@ -22,26 +22,26 @@
 </script>
 
 <section
-  aria-label="Saved slice output"
+  aria-label={$t('slicerReview.output')}
   class="flex shrink-0 flex-wrap items-center gap-3 rounded-md border border-white/10 bg-bambu-dark p-3 text-sm text-white"
 >
   <div class="min-w-0 flex-1">
-    <p class="font-medium">Saved to {destination}</p>
+    <p class="font-medium">{inLibrary ? $t('slicerReview.savedLibrary') : $t('slicerReview.savedArchive')}</p>
     <p class="break-all text-bambu-gray-light">{result.name}</p>
   </div>
   <a
     href={inLibrary ? '/files' : '/archives'}
     class="rounded text-bambu-green underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-bambu-green"
   >
-    Open {destination}
+    {inLibrary ? $t('slicerReview.openLibrary') : $t('slicerReview.openArchive')}
   </a>
   <Button variant="secondary" onclick={() => void download()} disabled={downloading}>
     {#if downloading}
       <Loader2 aria-hidden="true" class="h-4 w-4 animate-spin" />
-    {/if}Download slice
+    {/if}{$t('slicerReview.download')}
   </Button>
   {#if stale}
-    <p class="w-full text-amber-300">This is the previous slice. Slice again to save your changes.</p>
+    <p class="w-full text-amber-300">{$t('slicerReview.stale')}</p>
   {/if}
   {#if error}
     <p role="alert" class="w-full text-red-300">{error}</p>

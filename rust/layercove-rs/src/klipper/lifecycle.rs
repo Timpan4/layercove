@@ -196,20 +196,8 @@ impl<'a> Lifecycle<'a> {
             || self.snapshot["awaiting_plate_clear"] != printer["awaiting_plate_clear"];
         self.snapshot["name"] = printer["name"].clone();
         self.snapshot["awaiting_plate_clear"] = printer["awaiting_plate_clear"].clone();
-        tx.upsert(
-            "printer_snapshots",
-            key,
-            json!({"status":self.snapshot,"updated_at":crate::now()}),
-        )
-        .await?;
-        tx.commit().await?;
-        if changed {
-            app.publish(
-                json!({"type":"printer_status","printer_id":self.pid,"data":self.snapshot}),
-            )
-            .await?;
-        }
-        Ok(())
+        tx.store_status(self.pid, &self.snapshot, changed).await?;
+        tx.commit().await
     }
 
     pub(super) async fn apply(

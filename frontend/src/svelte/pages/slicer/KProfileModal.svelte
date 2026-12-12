@@ -6,12 +6,13 @@
   import { showToast } from '../../toast.svelte';
   import { untrack, onDestroy } from 'svelte';
   import { createMutation } from '../inventory/query.svelte';
-  import { truncateK, getNozzleTypePrefix, extractFilamentName, type KProfileModalProps } from './kProfiles';
+  import { formatK, getNozzleTypePrefix, extractFilamentName, type KProfileModalProps } from './kProfiles';
   import Button from '../../Button.svelte';
   import Card from './Card.svelte';
   import CardContent from './CardContent.svelte';
   let {
     profile,
+    copyFrom,
     printerId,
     nozzleDiameter,
     existingProfiles = [],
@@ -25,18 +26,17 @@
     hasPermission,
   }: KProfileModalProps = $props();
   const formId = $props.id();
-  let name = $state(untrack(() => profile?.name || ''));
-  let kValue = $state(untrack(() => (profile?.k_value ? truncateK(profile.k_value) : '0.020')));
-  let filamentId = $state(untrack(() => profile?.filament_id || ''));
-  // Split nozzle into type and diameter
-  let nozzleType = $state(
-    untrack(() => (profile?.nozzle_id ? getNozzleTypePrefix(profile.nozzle_id) : 'HH00')),
-  );
-  let modalDiameter = $state(untrack(() => profile?.nozzle_diameter || nozzleDiameter));
+  const source = untrack(() => profile ?? copyFrom);
+  let name = $state(untrack(() => copyFrom ? `${copyFrom.name} (Copy)` : profile?.name ?? ''));
+  let kValue = $state(source?.k_value ?? '0.020');
+  const formattedKValue = $derived(formatK(kValue));
+  let filamentId = $state(source?.filament_id ?? '');
+  let nozzleType = $state(source?.nozzle_id ? getNozzleTypePrefix(source.nozzle_id) : 'HH00');
+  let modalDiameter = $state(untrack(() => source?.nozzle_diameter || nozzleDiameter));
   // For new profiles on dual-nozzle: allow selecting multiple extruders
   // For editing: use single extruder from the profile
   let selectedExtruders = $state<number[]>(
-    untrack(() => (profile ? [profile.extruder_id] : isDualNozzle ? [0, 1] : [0])),
+    untrack(() => (source ? [source.extruder_id] : isDualNozzle ? [0, 1] : [0])),
   );
   let isSyncing = $state(false);
   let savingProgress = $state({ current: 0, total: 0 });
@@ -68,7 +68,7 @@
     }
 
     const filamentMap = new Map<string, { id: string; name: string }>();
-    for (const p of existingProfiles) {
+    for (const p of copyFrom ? [copyFrom, ...existingProfiles] : existingProfiles) {
       if (p.filament_id && !filamentMap.has(p.filament_id)) {
         // Prefer builtin name (accurate), fall back to extracting from profile name
         const builtinName = builtinMap.get(p.filament_id);
@@ -147,7 +147,8 @@
     }
 
     // Format k_value to 6 decimal places for Bambu protocol
-    const formattedKValue = parseFloat(kValue).toFixed(6);
+    const value = formattedKValue;
+    if (value === null) return;
     // Combine nozzle type and diameter into nozzle_id (e.g., "HH00-0.4")
     const nozzleId = `${nozzleType}-${modalDiameter}`;
 
@@ -155,13 +156,12 @@
     if (profile || selectedExtruders.length === 1) {
       const payload = {
         name: name,
-        k_value: formattedKValue,
+        k_value: value,
         filament_id: filamentId,
         nozzle_id: nozzleId,
         nozzle_diameter: modalDiameter,
         extruder_id: profile ? profile.extruder_id : selectedExtruders[0],
-        setting_id: profile?.setting_id,
-        slot_id: profile?.slot_id ?? 0,
+        ...(profile ? { setting_id: profile.setting_id, slot_id: profile.slot_id } : {}),
       };
       saveMutation.mutate(payload);
       return;
@@ -174,13 +174,11 @@
     // Build payload for all selected extruders
     const batchPayload = selectedExtruders.map((extruderId) => ({
       name: name,
-      k_value: formattedKValue,
+      k_value: value,
       filament_id: filamentId,
       nozzle_id: nozzleId,
       nozzle_diameter: modalDiameter,
       extruder_id: extruderId,
-      setting_id: undefined,
-      slot_id: 0,
     }));
 
     try {
@@ -260,20 +258,8 @@
             type="text"
             inputmode="decimal"
             value={kValue}
-            oninput={(e) => {
-              // Allow typing any decimal value
-              const val = e.currentTarget.value;
-              if (val === '' || /^\d*\.?\d*$/.test(val)) {
-                kValue = val;
-              }
-            }}
-            onblur={(e) => {
-              // Format to 3 decimal places on blur
-              const num = parseFloat(e.currentTarget.value);
-              if (!isNaN(num)) {
-                kValue = (Math.trunc(num * 1000) / 1000).toFixed(3);
-              }
-            }}
+            oninput={(e) => (kValue = e.currentTarget.value)}
+            aria-invalid={formattedKValue === null}
             class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none font-mono"
             placeholder={$t('kProfiles.modal.kValuePlaceholder')}
             required
@@ -444,7 +430,7 @@
           </Button>
           <Button
             type="submit"
-            disabled={saveMutation.isPending ||
+            disabled={formattedKValue === null || saveMutation.isPending ||
               isSyncing ||
               !hasPermission(profile ? 'kprofiles:update' : 'kprofiles:create')}
             title={!hasPermission(profile ? 'kprofiles:update' : 'kprofiles:create')

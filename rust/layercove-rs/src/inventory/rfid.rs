@@ -189,11 +189,7 @@ async fn reconcile(
     if let Some(a) = assignment {
         let sid = a["spool_id"].as_i64().ok_or_else(|| invalid("spool_id"))?;
         let mut row = spool(&mut tx, sid).await?;
-        let pending = tx
-            .setting(&slot.key())
-            .await?
-            .and_then(|v| v.parse::<i64>().ok())
-            .is_some_and(|pending_id| a["id"] == pending_id);
+        let pending = assignments::pending_for(&a, tx.setting(&slot.key()).await?.as_deref());
         let tagged = tag(live, "tray_uuid").is_some();
         let same = tagged && same_tag(&row, live);
         let same_type = text(&a, "fingerprint_type").eq_ignore_ascii_case(text(live, "tray_type"));
@@ -393,7 +389,7 @@ async fn scan(app: &App) -> ApiResult<()> {
                     "state",
                 ],
             );
-            let digest = hex::encode(Sha256::digest(serde_json::to_vec(&observed)?));
+            let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(observed, auto))?));
             if app
                 .db
                 .one(
@@ -429,5 +425,45 @@ pub async fn worker(app: App) -> ApiResult<()> {
             _=app.shutdown.cancelled()=>return Ok(()),
             result=scan(&app)=>if let Err(e)=result{tracing::warn!(status=?e.status,"Inventory reconciliation failed");}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn enabling_registration_reconsiders_unchanged_tag() {
+        let s = crate::testing::Server::start().await;
+        let p = s
+            .app
+            .db
+            .insert(
+                "printers",
+                json!({"name":"Fixture","provider":"bambu","is_active":true}),
+            )
+            .await
+            .unwrap();
+        s.app.db.insert("printer_snapshots",json!({"printer_id":p["id"],"updated_at":now(),"status":{"connected":true,"state":"IDLE","ams":[{"id":1,"tray":[{"id":2,"state":11,"tray_type":"PLA","tag_uid":"01:23:AB:CD","tray_info_idx":"GFA00"}]}]}})).await.unwrap();
+        s.app
+            .db
+            .set_setting("auto_add_unknown_rfid", "false")
+            .await
+            .unwrap();
+        scan(&s.app).await.unwrap();
+        assert_eq!(s.app.db.count("spool", json!({})).await.unwrap(), 0);
+        s.app
+            .db
+            .set_setting("auto_add_unknown_rfid", "true")
+            .await
+            .unwrap();
+        scan(&s.app).await.unwrap();
+        assert_eq!(
+            s.app
+                .db
+                .count("spool", json!({"tag_uid":"0123ABCD"}))
+                .await
+                .unwrap(),
+            1
+        );
     }
 }

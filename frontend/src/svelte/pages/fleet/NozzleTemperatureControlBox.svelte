@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../i18n';
   import { NOZZLE_TEMPERATURE_OPTIONS } from './PrintersPageData';
 
   let {
@@ -23,9 +24,10 @@
   } = $props();
   let customValue = $state.raw('');
   const submitCustom = () => {
+    if (isPending || !customValue.trim()) return;
     const value = Number(customValue);
     if (!Number.isFinite(value)) return;
-    onSubmit(Math.min(320, Math.max(0, Math.round(value))));
+    if (value >= 0 && value <= 320) onSubmit(Math.round(value));
   };
 </script>
 
@@ -67,7 +69,7 @@
       step={1}
       value={customValue}
       oninput={(e) => (customValue = e.currentTarget.value)}
-      placeholder="Custom"
+      placeholder={$t('configureAmsSlot.custom')}
       class="h-7 min-w-0 flex-1 rounded-md border border-bambu-dark-tertiary bg-bambu-dark-secondary px-1.5 text-[11px] text-white placeholder:text-bambu-gray/60 focus:border-bambu-green focus:outline-none"
     />
     <button
@@ -75,7 +77,7 @@
       disabled={isPending || customValue.trim() === ''}
       class="h-7 rounded-md border border-bambu-dark-tertiary bg-bambu-dark-secondary px-2 text-[11px] font-medium text-white transition-colors hover:bg-bambu-dark-tertiary disabled:cursor-not-allowed disabled:opacity-50"
     >
-      Set
+      {$t('common.apply')}
     </button>
   </form>
 </div>

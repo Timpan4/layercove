@@ -530,6 +530,26 @@ async fn ownership_is_enforced_across_reads_writes_and_media() {
     .await;
     let auth = login["access_token"].as_str().unwrap();
     let my_file = result(upload(s, "files", "my.obj", vec![9]).bearer_auth(auth), 200).await;
+    let project = s
+        .app
+        .db
+        .insert("projects", json!({"name":"Restricted"}))
+        .await
+        .unwrap();
+    let mine = my_file["id"].as_i64().unwrap();
+    s.app
+        .db
+        .update("library_files", mine, json!({"project_id":project["id"]}))
+        .await
+        .unwrap();
+    let detail = result(
+        s.client
+            .get(url(s, &format!("files/{mine}")))
+            .bearer_auth(auth),
+        200,
+    )
+    .await;
+    assert_eq!(detail["project_name"], Value::Null);
     assert_eq!(my_file["duplicate_of"], Value::Null);
     let files = result(s.client.get(url(s, "files")).bearer_auth(auth), 200).await;
     assert_eq!(files.as_array().unwrap().len(), 1);
@@ -689,6 +709,7 @@ async fn makerworld_import_over_loopback_tls_deduplicates_visible_files() {
                 "/v1/design-service/design/42"=>json!({"modelId":"ABC","instances":[{"id":4,"profileId":87,"extention":{"modelInfo":{"compatibility":["P1S"]}}}]}).to_string().into_bytes(),
                 "/v1/design-service/design/42/instances"=>json!({"hits":[{"id":4,"profileId":87}]}).to_string().into_bytes(),
                 "/v1/iot-service/api/user/profile/87?model_id=abc"=>{
+                    assert_eq!(downloads,0,"cached model should not request a second manifest");
                     assert!(req.contains("authorization: bearer fake-cloud-token"));
                     json!({"url":"https://makerworld.bblmw.com/fake.3mf","name":"Small%20Gear.3mf"}).to_string().into_bytes()
                 }
@@ -760,6 +781,14 @@ async fn makerworld_import_over_loopback_tls_deduplicates_visible_files() {
             .unwrap(),
         1
     );
+    let cached = result(
+        srv.client
+            .post(format!("{base}/import"))
+            .json(&json!({"model_id":42,"profile_id":87})),
+        200,
+    )
+    .await;
+    assert_eq!(cached["library_file_id"], saved["library_file_id"]);
     let file_id = &saved["library_file_id"];
     let download = srv
         .client
@@ -857,6 +886,39 @@ fn external_link_scan_move_and_unlink() {
             .await;
             assert_eq!(files.as_array().unwrap().len(), 2);
             assert_eq!(files[0]["filename"], "cube.stl");
+            let row = s
+                .app
+                .db
+                .get("library_files", files[0]["id"].as_i64().unwrap())
+                .await
+                .unwrap();
+            let resolved = layercove_rs::library::snapshot(&s.app, &row).await.unwrap();
+            let published = result(
+                upload(
+                    s,
+                    &format!("files?folder_id={id}"),
+                    "published.obj",
+                    b"data".to_vec(),
+                ),
+                200,
+            )
+            .await;
+            let response = s
+                .client
+                .get(url(s, &format!("files/{}/download", published["id"])))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert_eq!(response.bytes().await.unwrap(), &b"data"[..]);
+            let original = child.with_file_name("original");
+            std::fs::rename(&child, &original).unwrap();
+            std::fs::create_dir(&child).unwrap();
+            std::fs::write(child.join("cube.stl"), b"replacement").unwrap();
+            assert_eq!(std::fs::read(&resolved).unwrap(), b"cube");
+            std::fs::rename(&child, child.with_file_name("replacement")).unwrap();
+            std::fs::rename(&original, &child).unwrap();
             let uploaded = result(upload(s, "files", "retained.obj", b"new".to_vec()), 200).await;
             let collision = result(
                 s.client
@@ -903,6 +965,22 @@ fn external_link_scan_move_and_unlink() {
             )
             .await;
             assert!(!root.join("write.obj").exists());
+            let parent = chain(s, 64).await;
+            let deep = root.join("deep");
+            std::fs::create_dir_all(deep.join("nested")).unwrap();
+            let linked = result(
+                s.client
+                    .post(&link)
+                    .json(&json!({"name":"deep","external_path":deep,"parent_id":parent})),
+                200,
+            )
+            .await;
+            result(
+                s.client
+                    .post(url(s, &format!("folders/{}/scan", linked["id"]))),
+                400,
+            )
+            .await;
         });
 }
 
@@ -923,6 +1001,9 @@ async fn unsliced_project_uses_preview_only_for_plate_membership() {
             while let Some(field) = form.next_field().await.unwrap() {
                 let name = field.name().unwrap().to_owned();
                 parts.insert(name, field.bytes().await.unwrap().to_vec());
+            }
+            if parts.get("requestId").map(Vec::as_slice)==Some(&b"malformed"[..]){
+                return Ok(zip(&[("Metadata/slice_info.config",br#"<config><plate><metadata key="index" value="2"/><filament id="2" used_g="3.1"/></plate></invalid>"#)]));
             }
             if parts.get("plate").map(Vec::as_slice) == Some(&b"2"[..])
                 && parts.get("requestId").map(Vec::as_slice) == Some(&b"preview-2"[..])
@@ -963,6 +1044,109 @@ async fn unsliced_project_uses_preview_only_for_plate_membership() {
     let fallback = result(s.client.get(format!("{path}unavailable")), 200).await;
     assert_eq!(fallback["filaments"][0]["used_in_plate"], true);
     assert_eq!(fallback["filaments"][1]["used_in_plate"], true);
+    assert_eq!(fallback["preview_status"], "unavailable");
+    assert_eq!(materials["preview_status"], "verified");
+    let malformed = result(s.client.get(format!("{path}malformed")), 200).await;
+    assert_eq!(malformed["preview_status"], "unavailable");
     task.abort();
     let _ = task.await;
+}
+
+async fn chain(s: &Server, count: usize) -> i64 {
+    let mut parent = None;
+    for i in 0..count {
+        let row = s
+            .app
+            .db
+            .insert(
+                "library_folders",
+                json!({"name":format!("level{i}"),"parent_id":parent}),
+            )
+            .await
+            .unwrap();
+        parent = row["id"].as_i64();
+    }
+    parent.unwrap()
+}
+
+#[tokio::test]
+async fn move_counts_subtree_height() {
+    let s = &Server::start().await;
+    let parent = chain(s, 64).await;
+    let child = chain(s, 2).await;
+    let root = s.app.db.get("library_folders", child).await.unwrap()["parent_id"]
+        .as_i64()
+        .unwrap();
+    result(
+        s.client
+            .put(url(s, &format!("folders/{root}")))
+            .json(&json!({"parent_id":parent})),
+        400,
+    )
+    .await;
+    assert!(s.app.db.get("library_folders", root).await.unwrap()["parent_id"].is_null());
+}
+
+#[tokio::test]
+async fn zip_counts_wrapper_and_destination_before_creating_folders() {
+    let s = &Server::start().await;
+    let parent = chain(s, 64).await;
+    let data = zip(&[("flat.obj", b"flat"), ("deep/test.obj", b"test")]);
+    let path = format!("files/extract-zip?folder_id={parent}&create_folder_from_zip=true");
+    result(upload(s, &path, "models.zip", data.clone()), 400).await;
+    assert_eq!(s.app.db.list("library_folders").await.unwrap().len(), 64);
+    let ok = result(
+        upload(
+            s,
+            &format!("{path}&preserve_structure=false"),
+            "models.zip",
+            data,
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(ok["extracted"], 2);
+}
+
+#[tokio::test]
+async fn bulk_archive_retains_unresolved_uploads_for_retry() {
+    let s = &Server::start().await;
+    let dir = s.app.data_dir.join("virtual_printer/uploads");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("blocked"), b"still here").unwrap();
+    for file in ["blocked/test.3mf", "missing.3mf"] {
+        s.app.db.insert("pending_uploads",json!({"filename":"test.3mf","file_size":10,"file_path":dir.join(file),"status":"pending"})).await.unwrap();
+    }
+    let report = result(
+        s.client.post(s.url("/api/v1/pending-uploads/archive-all")),
+        200,
+    )
+    .await;
+    assert_eq!(report["failed"], 2);
+    let retry = s
+        .app
+        .db
+        .find("pending_uploads", json!({"status":"pending"}))
+        .await
+        .unwrap();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0]["file_path"], json!(dir.join("blocked/test.3mf")));
+}
+
+#[tokio::test]
+async fn selected_plate_owns_nozzle_groups() {
+    let s = &Server::start().await;
+    let data = zip(&[
+        ("Metadata/project_settings.config",br#"{"physical_extruder_map":[1,0]}"#),
+        ("Metadata/slice_info.config",br#"<config><plate><metadata key="index" value="1"/><filament id="1" group_id="0" used_g="1"/></plate><plate><metadata key="index" value="2"/><filament id="1" group_id="1" used_g="1"/></plate></config>"#)
+    ]);
+    let file = result(upload(s, "files", "part.3mf", data), 200).await;
+    for (plate, nozzle) in [(1, 1), (2, 0)] {
+        let path = format!(
+            "files/{}/filament-requirements?plate_id={plate}",
+            file["id"]
+        );
+        let materials = result(s.client.get(url(s, &path)), 200).await;
+        assert_eq!(materials["filaments"][0]["nozzle_id"], nozzle);
+    }
 }

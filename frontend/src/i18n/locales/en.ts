@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "Historical re-slice could not be prepared.",
+    enqueueError: "Historical re-slice could not be enqueued.",
+    unknown: "Historical slicer provenance unknown",
+    legacy: "This legacy job has no exact retained revisions. Exact re-slicing is unavailable.",
+    pinned: "Pinned catalog revisions",
+    revisions: "Printer {{printer}} · Process {{process}} · Filament {{filaments}}",
+    none: "none",
+    exact: "Exact historical",
+    upgrade: "Upgrade catalog",
+    safetyTitle: "Confirm current target and nozzle",
+    safety: "Current target or nozzle telemetry requires acknowledgement. Safety will still be rechecked when the new job is enqueued. A confirmed mismatch cannot be overridden.",
+    tombstoneTitle: "Tombstoned historical revisions",
+    tombstone: "Some pinned catalog revisions have been retired. Continue only if you accept those retained revisions. This will not upgrade the slice.",
+    acknowledge: "Acknowledge and preview",
+    confirmExact: "Confirm exact historical re-slice",
+    confirmUpgrade: "Confirm catalog upgrade",
+    preview: "This is a preview. Printer revision {{printer}}, process revision {{process}}, filament revisions {{filaments}} will be enqueued.",
+    confirm: "Confirm re-slice",
+    saved: "Saved slice result",
+    progress: "Slice in progress",
+    failed: "Slice failed",
+    cancelled: "Slice cancelled",
+    back: "Return to source",
+    print: "Print saved result",
+    settingsHint: "These settings belong to this slice job. Re-slice to change the result.",
+    unverified: "Saved settings could not be verified. Return to the source to make a new slice.",
+    settings: "Saved slice settings",
+    printer: "Printer profile",
+    process: "Process profile",
+    filaments: "Filament profiles",
+    unavailable: "Unavailable",
+    plate: "Plate",
+    allPlates: "All plates",
+    bed: "Bed type",
+    arrange: "Arrange",
+    on: "On",
+    off: "Off",
+    overrides: "Process overrides",
+    objects: "Saved objects",
+    position: "Position",
+    rotation: "Rotation",
+    scale: "Scale",
+    hidden: "Hidden",
+    flat: "Lay flat",
+    toolpath: "Saved toolpath preview",
+    noToolpath: "Saved toolpath is unavailable.",
+    nonRectangular: "The build plate is not rectangular. The preview cannot verify that the toolpath fits.",
+    estimates: "Slice estimates",
+    time: "Estimated time",
+    material: "Estimated filament",
+    output: "Saved slice output",
+    savedLibrary: "Saved to File Manager",
+    savedArchive: "Saved to Print Archives",
+    openLibrary: "Open File Manager",
+    openArchive: "Open Print Archives",
+    download: "Download slice",
+    stale: "This is the previous slice. Slice again to save your changes.",
+    downloadError: "This slice could not be downloaded. Try again.",
+    storageError: "Could not save templates in this browser.",
+  },
   slicerCatalog: {
     savedMappings: "Saved compatibility mappings",
     profileUnavailable: "Profile unavailable",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} objects",
   },
   printerSlicerBindings: {
+    mixedBatch: 'This batch includes other profiles. Review the full batch in Profiles.',
     title: "Slicer profile",
     subtitle: "Which slicer printer profile matches this printer. Needed before LayerCove can slice for it.",
     permissionRequired: "Binding changes require PRINTERS_UPDATE.",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: 'First page',
+    lastPage: 'Last page',
     save: 'Save',
     saving: 'Saving...',
     cancel: 'Cancel',
@@ -695,7 +759,7 @@ export default {
       manualEntry: 'Manual Entry',
       addFromCloud: 'Add from Cloud',
       subnetToScan: 'Subnet to scan',
-      dockerNote: 'Docker detected. Enter your printer\'s subnet in CIDR notation. Requires network_mode: host in docker-compose.yml.',
+      dockerNote: 'Discovery only works if this container receives local printer announcements. Otherwise, add the printer by address.',
       scanSubnet: 'Scan Subnet for Printers',
       discoverNetwork: 'Discover Printers on Network',
       scanningSubnet: 'Scanning subnet for Bambu printers...',
@@ -705,7 +769,7 @@ export default {
       failedToStart: 'Failed to start discovery',
       customSubnetOption: 'Custom subnet...',
       customSubnetLabel: 'Custom subnet (CIDR)',
-      customSubnetNote: 'Use a custom subnet if your printer is on a different network than this server. The FTP (990) and MQTT (8883) ports must be reachable across the routing boundary.',
+      customSubnetNote: 'Select a local subnet. For printers on a different network, enter the address manually.',
     },
     // AMS Drying
     drying: {
@@ -1937,6 +2001,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: 'Test saved SMTP settings',
       smtpSettings: 'SMTP Configuration',
       smtpHost: 'SMTP Server',
       smtpPort: 'SMTP Port',
@@ -3115,6 +3180,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: 'Replace your current login with this SpoolBuddy kiosk session?',
     title: 'LayerCove Login',
     subtitle: 'Sign in to your account',
     username: 'Username',
@@ -3233,7 +3299,7 @@ export default {
       setupCompleted: 'Setup completed',
       enterBothCredentials: 'Please enter both admin username and password, or leave both empty to use existing admin users',
       passwordsDoNotMatch: 'Passwords do not match',
-      passwordTooShort: 'Password must be at least 6 characters',
+      passwordTooShort: 'Password must be at least 8 characters',
     },
   },
 
@@ -3243,11 +3309,11 @@ export default {
     currentPassword: 'Current Password',
     currentPasswordPlaceholder: 'Enter current password',
     newPassword: 'New Password',
-    newPasswordPlaceholder: 'Enter new password (min 6 characters)',
+    newPasswordPlaceholder: 'Enter new password (min 8 characters)',
     confirmPassword: 'Confirm New Password',
     confirmPasswordPlaceholder: 'Confirm new password',
     passwordsDoNotMatch: 'Passwords do not match',
-    passwordTooShort: 'Password must be at least 6 characters',
+    passwordTooShort: 'Password must be at least 8 characters',
     changing: 'Changing...',
     success: 'Password changed successfully',
     failed: 'Failed to change password',
@@ -5488,6 +5554,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: 'Re-enter the masked URLs and headers to test the connection.',
+    reenterPassword: 'Re-enter the password to test the connection.',
     offline: 'Offline',
     admin: 'Admin',
     openPlugAdminPage: 'Open plug admin page',
@@ -5648,6 +5716,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: 'Re-enter credentials to test the edited configuration.',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5939,6 +6008,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: 'Go to {{name}}',
+    open: 'Open {{name}}',
+    rightClick: 'Right-click',
     title: 'Keyboard Shortcuts',
     navigation: 'Navigation',
     archivesSection: 'Archives',

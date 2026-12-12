@@ -202,7 +202,7 @@ async fn update(
     validate(&data)?;
     let mut changes = fields(&data, &["username", "email", "role", "is_active"]);
     if let Some(obj) = changes.as_object_mut() {
-        obj.retain(|_, v| !v.is_null());
+        obj.retain(|key, v| key == "email" || !v.is_null());
     }
     if !changes["is_active"].is_null() && !changes["is_active"].is_boolean() {
         return Err(ApiError::invalid("Invalid is_active"));
@@ -327,7 +327,7 @@ async fn delete(
         tx.update("users", uid, json!({"is_active":false})).await?;
         ensure_admin(&mut tx, "Cannot delete the last admin user").await?;
     }
-    let photos = retire_calibrations(&mut tx, uid).await?;
+    retire_calibrations(&mut tx, uid).await?;
     remove_private_copies(&mut tx, uid).await?;
     for table in [
         "print_queue",
@@ -372,18 +372,75 @@ async fn delete(
     )
     .await?;
     tx.delete("users", uid).await?;
-    for sid in photos {
-        let dir = app.data_dir.join("calibration").join(sid.to_string());
-        if tokio::fs::try_exists(&dir).await? {
-            let path = app.file(&format!("calibration/{sid}"))?;
-            if path != dir {
+    tx.commit().await?;
+    retry_calibration_cleanup(&app).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+const CLEANUP: &str = "calibration.cleanup.";
+
+pub(crate) async fn queue_calibration_cleanup(tx: &mut Tx, sid: i64) -> ApiResult<()> {
+    tx.insert(
+        "app_metadata",
+        json!({"key":format!("{CLEANUP}{}",uuid::Uuid::new_v4()),"value":sid.to_string()}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn retry_calibration_cleanup(app: &App) {
+    let Ok(rows) = app.db.list("app_metadata").await else {
+        tracing::warn!("Could not load calibration cleanup queue");
+        return;
+    };
+    for row in rows {
+        let Some(job) = row["key"]
+            .as_str()
+            .and_then(|k| k.strip_prefix(CLEANUP))
+            .and_then(|s| s.parse::<uuid::Uuid>().ok())
+        else {
+            continue;
+        };
+        let Some(sid) = row["value"].as_str().and_then(|v| v.parse::<i64>().ok()) else {
+            continue;
+        };
+        if let Err(error) = cleanup_calibration(app, job, sid).await {
+            tracing::warn!(sid,status=?error.status,"Calibration cleanup deferred until next startup or account deletion");
+        }
+    }
+}
+
+async fn cleanup_calibration(app: &App, job: uuid::Uuid, sid: i64) -> ApiResult<()> {
+    let filter = json!({"key":format!("{CLEANUP}{job}"),"value":sid.to_string()});
+    let mut tx = app.db.begin().await?;
+    if tx.one("app_metadata", filter.clone()).await?.is_none() {
+        return Ok(());
+    }
+    // SQLite can reuse IDs. Detach the directory while writers are excluded,
+    // then do recursive I/O only on the unique retired path outside the lock.
+    let retired = app.file(&format!("calibration/.retired-{job}"))?;
+    if !retired.try_exists()?
+        && tx
+            .one("calibration_sessions", json!({"id":sid}))
+            .await?
+            .is_none()
+    {
+        let path = app.file(&format!("calibration/{sid}"))?;
+        if path.try_exists()? {
+            if !path.is_dir() {
                 return Err(ApiError::bad("Invalid calibration directory"));
             }
-            tokio::fs::remove_dir_all(path).await?;
+            std::fs::rename(path, &retired)?;
         }
     }
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    match tokio::fs::remove_dir_all(retired).await {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    app.db.delete_where("app_metadata", filter).await?;
+    Ok(())
 }
 
 fn active_job(job: &Value) -> bool {
@@ -393,8 +450,7 @@ fn active_job(job: &Value) -> bool {
     )
 }
 
-async fn retire_calibrations(tx: &mut Tx, uid: i64) -> ApiResult<Vec<i64>> {
-    let mut photos = vec![];
+async fn retire_calibrations(tx: &mut Tx, uid: i64) -> ApiResult<()> {
     for session in tx
         .find("calibration_sessions", json!({"owner_id":uid}))
         .await?
@@ -431,9 +487,9 @@ async fn retire_calibrations(tx: &mut Tx, uid: i64) -> ApiResult<Vec<i64>> {
         tx.delete_where("calibration_evidence", json!({"session_id":sid}))
             .await?;
         tx.delete("calibration_sessions", sid).await?;
-        photos.push(sid);
+        super::queue_calibration_cleanup(tx, sid).await?;
     }
-    Ok(photos)
+    Ok(())
 }
 
 async fn remove_private_copies(tx: &mut Tx, uid: i64) -> ApiResult<()> {

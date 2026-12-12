@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { showToast } from '../../toast.svelte';
   import { createTimer } from './timer';
   import { Check, AlertTriangle, RefreshCw, Unlink } from '@lucide/svelte';
   import { spoolbuddyApi } from '../../../api/client';
@@ -49,15 +50,15 @@
   const difference = $derived(grossWeight !== null ? grossWeight - calculatedWeight : null);
   const isMatch = $derived(difference !== null ? Math.abs(difference) <= 50 : null);
   const handleSyncWeight = async () => {
-    if (scaleWeight === null) return;
+    if (syncing || grossWeight === null) return;
     syncing = true;
     try {
-      await spoolbuddyApi.updateSpoolWeight(spool.id, Math.round(scaleWeight));
+      await spoolbuddyApi.updateSpoolWeight(spool.id, grossWeight);
       synced = true;
       onSyncWeight?.();
       syncTimer.schedule(() => (synced = false), 3000);
-    } catch (e) {
-      console.error('Failed to sync weight:', e);
+    } catch {
+      showToast(t('inventory.syncWeightFailed'), 'error');
     } finally {
       syncing = false;
     }
@@ -130,6 +131,7 @@
             <AlertTriangle class="w-3.5 h-3.5" />
             <button
               onclick={handleSyncWeight}
+              disabled={syncing}
               class="p-1 hover:bg-green-500/20 rounded transition-colors text-green-500"
               title={t('spoolbuddy.dashboard.syncWeight', 'Sync Weight')}
             >

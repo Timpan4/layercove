@@ -244,6 +244,7 @@ async fn configure(
         return Err(ApiError::conflict("Assignment changed"));
     }
     let op = format!("slots/{}/{}/configure", slot.ams_id, slot.tray_id);
+    body["inventory_assignment"] = generation(assignment);
     let result = app.command(slot.printer_id, &op, body).await?;
     if result["success"] == false {
         return Err(ApiError::unavailable("Slot configuration failed"));
@@ -274,5 +275,87 @@ pub(super) async fn apply(
             tracing::warn!(printer_id=slot.printer_id,status=?e.status,"Spool assigned but slot configuration was not confirmed");
             false
         }
+    }
+}
+
+fn generation(row: &Value) -> Value {
+    fields(row, &["id", "spool_id", "created_at"])
+}
+
+/// Keep the same writer lock used by assignment changes until all tray
+/// messages have been sent. Connect to the printer before taking this lock.
+pub(crate) async fn guard_assignment(
+    app: &App,
+    pid: i64,
+    operation: &str,
+    payload: &Value,
+) -> ApiResult<Option<Tx>> {
+    let Some(expected) = payload.get("inventory_assignment") else {
+        return Ok(None);
+    };
+    let slot = Slot::read(payload)?;
+    if slot.printer_id != pid
+        || operation != format!("slots/{}/{}/configure", slot.ams_id, slot.tray_id)
+    {
+        return Err(invalid("slot"));
+    }
+    let mut tx = app.db.begin().await?;
+    if !tx
+        .one("spool_assignment", json!(slot))
+        .await?
+        .is_some_and(|a| generation(&a) == *expected)
+    {
+        return Err(ApiError::conflict("Assignment changed"));
+    }
+    Ok(Some(tx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn queued_configuration_rejects_replaced_or_removed_assignment() {
+        let s = crate::testing::Server::start().await;
+        let p = s
+            .app
+            .db
+            .insert("printers", json!({"name":"Fixture","provider":"bambu"}))
+            .await
+            .unwrap();
+        let spool = s
+            .app
+            .db
+            .insert("spool", json!({"material":"PLA"}))
+            .await
+            .unwrap();
+        let slot = Slot {
+            printer_id: id(&p).unwrap(),
+            ams_id: 1,
+            tray_id: 2,
+        };
+        let mut tx = s.app.db.begin().await.unwrap();
+        let a = slot
+            .save(&mut tx, id(&spool).unwrap(), None, false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut payload = json!(slot);
+        payload["inventory_assignment"] = fields(&a, &["id", "spool_id", "created_at"]);
+        let guard = || guard_assignment(&s.app, slot.printer_id, "slots/1/2/configure", &payload);
+        let lock = guard().await.unwrap();
+        assert!(lock.is_some());
+        drop(lock);
+        let mut tx = s.app.db.begin().await.unwrap();
+        slot.save(&mut tx, id(&spool).unwrap(), None, false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(guard().await.is_err());
+        s.app
+            .db
+            .delete_where("spool_assignment", json!(slot))
+            .await
+            .unwrap();
+        assert!(guard().await.is_err());
     }
 }

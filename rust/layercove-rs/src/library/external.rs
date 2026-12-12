@@ -1,4 +1,7 @@
 use super::*;
+mod handles;
+pub(super) use handles::{Directory, Upload};
+use rustix::fs::FileType;
 use tokio::fs;
 
 async fn allowed(app: &App, path: &DiskPath) -> ApiResult<PathBuf> {
@@ -42,16 +45,26 @@ pub(super) async fn root(app: &App, folder: &Value) -> ApiResult<PathBuf> {
     }
     Ok(canonical)
 }
-pub(super) async fn source(app: &App, folder: &Value, stored: &str) -> ApiResult<PathBuf> {
+pub(super) async fn source(
+    app: &App,
+    folder: &Value,
+    stored: &str,
+) -> ApiResult<(Directory, String, std::fs::File)> {
     let dir = root(app, folder).await?;
     let path = DiskPath::new(stored);
-    if path.parent() != Some(&dir)
-        || !fs::symlink_metadata(path).await.is_ok_and(|m| m.is_file())
-        || fs::canonicalize(path).await? != path
-    {
-        return Err(ApiError::not_found("External file not found"));
-    }
-    Ok(path.to_owned())
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|_| path.parent() == Some(&dir))
+        .ok_or_else(|| ApiError::not_found("External file not found"))?
+        .to_owned();
+    blocking(move || {
+        let missing = |_| ApiError::not_found("External file not found");
+        let parent = Directory::open(&dir).map_err(missing)?;
+        let file = parent.file(&name).map_err(missing)?;
+        Ok((parent, name, file))
+    })
+    .await
 }
 #[derive(Deserialize)]
 pub(super) struct Link {
@@ -74,7 +87,8 @@ pub(super) async fn create(
     if dir.to_str().is_none_or(|s| s.chars().count() > 500) {
         return Err(ApiError::bad("External directory name is too long"));
     }
-    let _ = fs::read_dir(&dir)
+    let candidate = dir.clone();
+    blocking(move || Ok(Directory::open(&candidate)?))
         .await
         .map_err(|_| ApiError::bad("External directory is not readable"))?;
     let mut tx = app.db.begin().await?;
@@ -151,37 +165,36 @@ pub(super) async fn scan(
     let mut new_files = Vec::new();
     let mut backfill = Vec::new();
     let mut index = 0;
+    let mut height = 0;
     while index < dirs.len() {
-        let dir = &dirs[index];
-        if fs::canonicalize(dir).await? != *dir {
-            return Err(ApiError::bad("External path has changed"));
-        }
-        let mut entries = fs::read_dir(dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
+        let dir = dirs[index].clone();
+        let (dir, handle, entries) = blocking(move || {
+            let handle = Directory::open(&dir)?;
+            let entries = handle.entries()?;
+            Ok((dir, std::sync::Arc::new(handle), entries))
+        })
+        .await?;
+        for (name, ty) in entries {
+            let path = dir.join(&name);
             if (!show_hidden && name.starts_with('.'))
                 || check_name(&name).is_err()
                 || path.as_os_str().len() > 500
             {
                 continue;
             }
-            let ty = entry.file_type().await?;
-            if ty.is_dir() {
-                if path
+            if ty == FileType::Directory {
+                let depth = path
                     .components()
                     .count()
-                    .saturating_sub(root.components().count())
-                    > 64
-                {
+                    .saturating_sub(root.components().count());
+                height = height.max(depth);
+                if depth > folders::MAX_DEPTH {
                     return Err(ApiError::bad("External folder nesting is too deep"));
                 }
                 dirs.push(path);
                 continue;
             }
-            if !ty.is_file() || fs::canonicalize(&path).await? != path {
+            if ty != FileType::RegularFile {
                 continue;
             }
             let kind = classify(&name);
@@ -194,8 +207,15 @@ pub(super) async fn scan(
             if !scannable(&kind) {
                 continue;
             }
-            let size = entry.metadata().await?.len();
-            let (metadata, thumb) = match media::inspect(path.clone(), &kind, true).await {
+            let parent = handle.clone();
+            let leaf = name.clone();
+            let (file, size) = blocking(move || {
+                let file = parent.file(&leaf)?;
+                let size = file.metadata()?.len();
+                Ok((file, size))
+            })
+            .await?;
+            let (metadata, thumb) = match media::inspect(file, &kind, true).await {
                 Ok(v) => v,
                 Err(e) if e.status.is_client_error() => (Value::Null, None),
                 Err(e) => return Err(e),
@@ -215,6 +235,7 @@ pub(super) async fn scan(
     if tx.get(FOLDERS, fid).await? != folder {
         return Err(ApiError::conflict("Folder changed during scan"));
     }
+    folders::check_height(&mut tx, Some(fid), height).await?;
     let mut cache = HashMap::from([(root.clone(), fid)]);
     for path in dirs.iter().skip(1) {
         let parent = path
@@ -259,7 +280,7 @@ pub(super) async fn scan(
     }
     let mut removed = Vec::new();
     for (path, row) in existing {
-        if fs::try_exists(path).await? {
+        if blocking(move || Ok(Directory::exists(&path)?)).await? {
             continue;
         }
         if tx
@@ -288,10 +309,10 @@ pub(super) async fn scan(
             tx.delete_where(FOLDERS, json!({"id":dir})).await?;
         }
     }
-    tx.commit().await?;
     for thumb in thumbnails {
         storage::keep(thumb)?;
     }
+    tx.commit().await?;
     for row in &removed {
         storage::remove_managed(&app, row).await;
     }

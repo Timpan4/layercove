@@ -29,9 +29,10 @@ impl ApiError {
         let message = detail["message"]
             .as_str()
             .or(detail.as_str())
-            .unwrap_or("Request failed");
+            .unwrap_or("Request failed")
+            .to_owned();
         Self {
-            body: Some(detail.clone()),
+            body: Some(detail),
             ..Self::new(status, message)
         }
     }

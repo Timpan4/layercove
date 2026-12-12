@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../../i18n';
   import { backdrop, portal } from './dom';
 
   import { computePopoverPosition } from '../../../utils/popoverPosition';
@@ -66,12 +67,31 @@
       };
     });
   });
+  let panel = $state<HTMLDivElement>();
+  const positioned = $derived(coords !== null);
+  $effect(() => {
+    if (!positioned || !panel) return;
+    const previous = document.activeElement;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    panel.querySelector<HTMLElement>('button:enabled,input:enabled')?.focus({ preventScroll: true });
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  });
   const showCustomInput = $derived(unit !== undefined);
   const submitCustom = () => {
+    if (isPending || !customValue.trim()) return;
     const value = Number(customValue);
     if (!Number.isFinite(value)) return;
     const bounded = Math.min(customMax ?? value, Math.max(customMin ?? value, value));
-    onSubmit?.(Math.round(bounded));
+    if (value === bounded) onSubmit?.(Math.round(value));
   };
 </script>
 
@@ -79,6 +99,7 @@
 
 <div use:portal class="fixed inset-0 z-[1000]" use:backdrop={onClose}></div>
 <div
+  bind:this={panel}
   use:portal
   class={`fixed z-[1001] flex ${widthClass} flex-col overflow-hidden rounded-xl border border-bambu-dark-tertiary bg-bambu-dark-secondary shadow-2xl`}
   style={inlineStyles({
@@ -120,7 +141,7 @@
         step={customStep}
         value={customValue}
         oninput={(e) => (customValue = e.currentTarget.value)}
-        placeholder="Custom"
+        placeholder={$t('configureAmsSlot.custom')}
         class="h-8 min-w-0 flex-1 rounded-lg border border-bambu-dark-tertiary bg-bambu-dark px-2 text-xs text-white placeholder:text-bambu-gray/60 focus:border-bambu-green focus:outline-none"
       />
       <button
@@ -128,7 +149,7 @@
         disabled={isPending || customValue.trim() === ''}
         class="h-8 rounded-lg border border-bambu-dark-tertiary bg-bambu-dark px-2 text-xs font-medium text-white transition-colors hover:bg-bambu-dark-tertiary disabled:cursor-not-allowed disabled:opacity-50"
       >
-        Set
+        {$t('common.apply')}
       </button>
     </form>
   {/if}

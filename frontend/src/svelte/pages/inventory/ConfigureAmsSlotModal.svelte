@@ -310,6 +310,7 @@
   const t = $derived($translations);
   const dismissTimer = createTimer();
   let selectedPresetId = $state.raw<string>('');
+  const profileKey = (profile: KProfile) => `${profile.extruder_id}:${profile.slot_id}`;
   let selectedKProfile = $state.raw<KProfile | null>(null);
   let colorHex = $state.raw<string>('');
   // Just the 6-char hex, no alpha
@@ -1134,7 +1135,7 @@
       return () => cancelAnimationFrame(raf);
     }
   });
-  const canSave = $derived(selectedPresetId && !configureMutation.isPending);
+  const canSave = $derived(selectedPresetId && !configureMutation.isPending && !resetMutation.isPending);
   // Get display color (custom or slot default)
   const displayColor = $derived(colorHex || slotInfo.trayColor?.slice(0, 6) || 'FFFFFF');
 </script>
@@ -1279,16 +1280,16 @@
                 {#if matchingKProfiles.length > 0}<div class="relative">
                     <select
                       id="slot-kProfileLabel"
-                      value={selectedKProfile?.name || ''}
+                      value={selectedKProfile ? profileKey(selectedKProfile) : ''}
                       onchange={(e) => {
-                        const profile = matchingKProfiles.find((p) => p.name === e.currentTarget.value);
+                        const profile = matchingKProfiles.find((p) => profileKey(p) === e.currentTarget.value);
                         selectedKProfile = profile || null;
                       }}
                       class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
                     >
                       <option value="">{t('configureAmsSlot.noKProfile')}</option>
-                      {#each matchingKProfiles as profile (`${profile.name}-${profile.extruder_id}`)}
-                        <option value={profile.name}>
+                      {#each matchingKProfiles as profile (profileKey(profile))}
+                        <option value={profileKey(profile)}>
                           {profile.name} (K={profile.k_value})
                         </option>
                       {/each}
@@ -1502,16 +1503,16 @@
             {#if matchingKProfiles.length > 0}<div class="relative">
                 <select
                   id="slot-kProfileLabel"
-                  value={selectedKProfile?.name || ''}
+                  value={selectedKProfile ? profileKey(selectedKProfile) : ''}
                   onchange={(e) => {
-                    const profile = matchingKProfiles.find((p) => p.name === e.currentTarget.value);
+                    const profile = matchingKProfiles.find((p) => profileKey(p) === e.currentTarget.value);
                     selectedKProfile = profile || null;
                   }}
                   class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
                 >
                   <option value="">{t('configureAmsSlot.noKProfile')}</option>
-                  {#each matchingKProfiles as profile (`${profile.name}-${profile.extruder_id}`)}
-                    <option value={profile.name}>
+                  {#each matchingKProfiles as profile (profileKey(profile))}
+                    <option value={profileKey(profile)}>
                       {profile.name} (K={profile.k_value})
                     </option>
                   {/each}

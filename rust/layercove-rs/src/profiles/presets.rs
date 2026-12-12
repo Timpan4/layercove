@@ -244,6 +244,12 @@ async fn presets(Extension(app): Extension<App>, Extension(a): Extension<Actor>)
         orca::preset_rows(&app, &a)
     );
     let mut standard = slots();
+    let raw = raw.inspect_err(|err| {
+        tracing::warn!(
+            status = err.status.as_u16(),
+            "Bundled profile catalog unavailable"
+        )
+    });
     if let Ok(raw) = raw {
         for k in KINDS {
             for e in list(&raw[k]) {

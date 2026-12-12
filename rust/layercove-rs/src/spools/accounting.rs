@@ -7,7 +7,7 @@ use slots::Slot;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const ACTIVE: &str = "active_print_spoolman";
-fn global(ams: i64, tray: i64) -> Option<i64> {
+pub(super) fn global(ams: i64, tray: i64) -> Option<i64> {
     match (ams, tray) {
         (0..=7, 0..=3) => Some(4 * ams + tray),
         (128..=191, 0) => Some(ams),
@@ -128,7 +128,7 @@ pub async fn print_started(
             identity["spool_id"] = json!(assigned.get(&gid));
             snapshot["ams_trays"][gid.to_string()] = identity;
             if let Some(pct) = slots::percent(t) {
-                remain[key(slot(printer_id, gid))] = json!({"remain":pct,"tray_uuid":t["tray_uuid"],"spool_id":assigned.get(&gid),"active":integer(&status["tray_now"])==Some(gid)});
+                remain[key(slot(printer_id, gid))] = json!({"remain":pct,"tray_uuid":t["tray_uuid"],"tag_uid":t["tag_uid"],"spool_id":assigned.get(&gid),"active":integer(&status["tray_now"])==Some(gid)});
             }
         }
         let extra = &archive["extra_data"];
@@ -387,6 +387,62 @@ async fn consume(sm: &Spoolman, spool: i64, grams: f64) -> ApiResult<()> {
     Ok(())
 }
 
+const META: &str = "app_metadata";
+const PREFIX: &str = "spoolman.finish.";
+
+// Move the snapshot and final observations together in the queue's terminal
+// transaction. A later print can immediately reuse the same printer/archive.
+pub(crate) async fn stage_finish(
+    tx: &mut Tx,
+    printer_id: i64,
+    archive_id: i64,
+    status: &Value,
+    success: bool,
+) -> ApiResult<Option<String>> {
+    let filter = json!({"printer_id":printer_id,"archive_id":archive_id});
+    let Some(snapshot) = tx.one(ACTIVE, filter).await? else {
+        return Ok(None);
+    };
+    tx.delete(ACTIVE, id(&snapshot)?).await?;
+    if !tx
+        .setting("spoolman_enabled")
+        .await?
+        .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+        || (!success
+            && tx
+                .setting("spoolman_report_partial_usage")
+                .await?
+                .is_some_and(|s| s.eq_ignore_ascii_case("false")))
+    {
+        return Ok(None);
+    }
+    let mut final_status = fields(
+        status,
+        &[
+            "progress",
+            "last_progress",
+            "layer_num",
+            "total_layers",
+            "tray_change_log",
+            "ams",
+            "vt_tray",
+        ],
+    );
+    if changes(status).is_empty()
+        && let Some(raw) = tx.setting(&format!("_spools:history:{printer_id}")).await?
+        && let Ok(saved) = serde_json::from_str::<Value>(&raw)
+        && saved["archive"] == archive_id
+    {
+        final_status["tray_change_log"] = saved["tray_change_log"].clone();
+    }
+    let key = format!("{PREFIX}{}", uuid::Uuid::new_v4());
+    let job = json!({"snapshot":snapshot,"status":final_status,"success":success,
+        "url":tx.setting("spoolman_url").await?,"finished_at":now()});
+    tx.insert(META, json!({"key":key,"value":job.to_string()}))
+        .await?;
+    Ok(Some(key))
+}
+
 pub async fn print_finished(
     app: &App,
     printer_id: i64,
@@ -394,22 +450,147 @@ pub async fn print_finished(
     status: &Value,
     success: bool,
 ) -> ApiResult<()> {
-    let filter = json!({"printer_id":printer_id,"archive_id":archive_id});
-    let Some(snapshot) = app.db.one(ACTIVE, filter).await? else {
-        return Ok(());
-    };
-    let partial = app
-        .db
-        .setting("spoolman_report_partial_usage")
-        .await?
-        .is_none_or(|s| !s.eq_ignore_ascii_case("false"));
-    if !enabled(app, "spoolman_enabled").await? || (!success && !partial) {
-        app.db
-            .delete_where(ACTIVE, json!({"id":id(&snapshot)?}))
-            .await?;
+    let mut tx = app.db.begin().await?;
+    let key = stage_finish(&mut tx, printer_id, archive_id, status, success).await?;
+    tx.commit().await?;
+    if let Some(key) = key {
+        deliver(app, &key).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn resume(app: &App) -> ApiResult<()> {
+    if !enabled(app, "spoolman_enabled").await? {
         return Ok(());
     }
+    for row in app.db.list(META).await? {
+        let key = string(&row["key"]);
+        if key.starts_with(PREFIX)
+            && let Err(e) = deliver(app, key).await
+        {
+            tracing::warn!(job=key,status=?e.status,"Spoolman accounting pending reconciliation");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn deliver(app: &App, key: &str) -> ApiResult<()> {
+    let Some(row) = app.db.one(META, json!({"key":key})).await? else {
+        return Ok(());
+    };
+    let mut job: Value = serde_json::from_str(required(&row, "value")?)?;
+    if let Some(debits) = job["debits"].as_object()
+        && !debits.values().any(|d| d["state"] == "pending")
+    {
+        if debits.values().all(|d| d["state"] == "confirmed") {
+            return finalize(app, key).await;
+        }
+        return Ok(());
+    }
+    if app.db.setting("spoolman_url").await?.as_deref() != job["url"].as_str() {
+        return Err(ApiError::conflict("Accounting target changed"));
+    }
     let sm = Spoolman::new(app).await?;
+    if remote::clean_url(string(&job["url"]))?
+        .as_str()
+        .trim_end_matches('/')
+        != sm.base
+    {
+        return Err(ApiError::conflict("Accounting target changed"));
+    }
+    if !job["debits"].is_object() {
+        let prepared = prepare(&sm, &job).await?;
+        let mut tx = app.db.begin().await?;
+        if tx
+            .update_where(
+                META,
+                fields(&row, &["key", "value"]),
+                json!({"value":prepared.to_string()}),
+            )
+            .await?
+            != 1
+        {
+            return Ok(());
+        }
+        tx.commit().await?;
+        job = prepared;
+    }
+    let mut failure = None;
+    for (spool, debit) in job["debits"]
+        .as_object()
+        .ok_or_else(|| ApiError::internal("Invalid debit batch"))?
+    {
+        if debit["state"] != "pending" {
+            continue;
+        }
+        let id = positive(
+            spool
+                .parse()
+                .map_err(|_| ApiError::internal("Invalid debit ID"))?,
+        )?;
+        let grams =
+            number(&debit["grams"]).ok_or_else(|| ApiError::internal("Invalid debit amount"))?;
+        // A crash from here until confirmation leaves an uncertain record.
+        // Spoolman /use has no idempotency key. Never replay that request.
+        if !transition(app, key, spool, "pending", "uncertain").await? {
+            continue;
+        }
+        match consume(&sm, id, grams).await {
+            Ok(()) => {
+                transition(app, key, spool, "uncertain", "confirmed").await?;
+            }
+            Err(e) => failure = Some(e),
+        }
+    }
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    finalize(app, key).await
+}
+
+async fn finalize(app: &App, key: &str) -> ApiResult<()> {
+    let mut tx = app.db.begin().await?;
+    if let Some(current) = tx.one(META, json!({"key":key})).await? {
+        let batch: Value = serde_json::from_str(required(&current, "value")?)?;
+        if batch["debits"]
+            .as_object()
+            .is_some_and(|m| m.values().all(|d| d["state"] == "confirmed"))
+        {
+            if let Some(color) = batch["color"].as_str() {
+                tx.update_where(
+                    "print_archives",
+                    json!({"id":batch["archive_id"]}),
+                    json!({"filament_color":color}),
+                )
+                .await?;
+            }
+            tx.delete_where(META, json!({"key":key})).await?;
+        }
+    }
+    tx.commit().await
+}
+
+async fn transition(app: &App, key: &str, spool: &str, from: &str, to: &str) -> ApiResult<bool> {
+    let mut tx = app.db.begin().await?;
+    let Some(row) = tx.one(META, json!({"key":key})).await? else {
+        return Ok(false);
+    };
+    let mut job: Value = serde_json::from_str(required(&row, "value")?)?;
+    if job["debits"][spool]["state"] != from {
+        return Ok(false);
+    }
+    job["debits"][spool]["state"] = json!(to);
+    tx.update_where(META, json!({"key":key}), json!({"value":job.to_string()}))
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn prepare(sm: &Spoolman, job: &Value) -> ApiResult<Value> {
+    let snapshot = &job["snapshot"];
+    let status = &job["status"];
+    let success = job["success"] == true;
+    let printer_id = input_id(&snapshot["printer_id"])?;
     let mut amounts = BTreeMap::<i64, f64>::new();
     let mut colors = BTreeMap::new();
     if snapshot["provider"] == "moonraker" {
@@ -427,51 +608,34 @@ pub async fn print_finished(
         };
         amounts.insert(input_id(&snapshot["spoolman_spool_id"])?, grams * fraction);
     } else {
-        let printer = app.db.get("printers", printer_id).await?;
-        let assigned = assignments(app, printer_id).await?;
         let rows = sm.spools(false).await?;
         let by_id: HashMap<_, _> = rows
             .iter()
             .filter_map(|r| Some((remote_id(r).ok()?, r)))
             .collect();
-        let tags: HashMap<_, _> = rows
-            .iter()
-            .filter_map(|r| {
-                Some((
-                    nonempty(tag_of(r))?.to_ascii_uppercase(),
-                    remote_id(r).ok()?,
-                ))
-            })
-            .collect();
-        let mut history = changes(status);
-        if history.is_empty()
-            && let Some(raw) = app
-                .db
-                .setting(&format!("_spools:history:{printer_id}"))
-                .await?
-        {
-            let saved: Value = serde_json::from_str(&raw)?;
-            if saved["archive"] == archive_id {
-                history = changes(&saved);
+        let mut tags = HashMap::new();
+        for row in &rows {
+            if let Some(tag) = nonempty(tag_of(row)) {
+                tags.entry(tag.to_ascii_uppercase())
+                    .and_modify(|id| *id = None) // Duplicate tags are ambiguous.
+                    .or_insert(remote_id(row).ok());
             }
         }
+        let resolve = |start: &Value| {
+            integer(&start["spool_id"]).or_else(|| {
+                let tag = integration::tag(start)?;
+                tags.get(&tag.to_ascii_uppercase()).copied().flatten()
+            })
+        };
+        let history = changes(status);
         let mut handled = BTreeSet::new();
-        for (sid, gid, grams) in segments(&snapshot, status, success, &history) {
+        for (sid, gid, grams) in segments(snapshot, status, success, &history) {
             handled.insert(gid);
             if grams <= 0. {
                 continue;
             }
             let t = &snapshot["ams_trays"][gid.to_string()];
-            let fallback = slot(printer_id, gid).fallback(string(&printer["serial_number"]));
-            let tag = integration::tag(t)
-                .unwrap_or(&fallback)
-                .to_ascii_uppercase();
-            let Some(spool) = tags
-                .get(&tag)
-                .copied()
-                .or_else(|| integer(&t["spool_id"]))
-                .or_else(|| assigned.get(&gid).copied())
-            else {
+            let Some(spool) = resolve(t) else {
                 continue;
             };
             *amounts.entry(spool).or_default() += grams;
@@ -513,9 +677,12 @@ pub async fn print_finished(
                 let Some(before) = start.get(&k) else {
                     continue;
                 };
-                let old = string(&before["tray_uuid"]);
-                let new = string(&t["tray_uuid"]);
-                if !old.is_empty() && !new.is_empty() && !old.eq_ignore_ascii_case(new) {
+                let identity = &snapshot["ams_trays"][gid.to_string()];
+                if ["tray_uuid", "tag_uid"].iter().any(|field| {
+                    let old = string(&identity[*field]);
+                    let new = string(&t[*field]);
+                    !old.eq_ignore_ascii_case(new)
+                }) {
                     continue;
                 }
                 let (Some(a), Some(b)) = (slots::percent(before), slots::percent(t)) else {
@@ -524,9 +691,7 @@ pub async fn print_finished(
                 if a <= b {
                     continue;
                 }
-                let Some(spool) =
-                    integer(&before["spool_id"]).or_else(|| assigned.get(&gid).copied())
-                else {
+                let Some(spool) = resolve(identity) else {
                     continue;
                 };
                 if let Some(weight) = by_id
@@ -539,27 +704,9 @@ pub async fn print_finished(
             }
         }
     }
-    // The database compare-and-delete is the ownership transfer. Never retry
-    // an uncertain physical debit after a timeout or another replica's claim.
-    if app
-        .db
-        .delete_where(
-            ACTIVE,
-            json!({"id":id(&snapshot)?,"printer_id":printer_id,"archive_id":archive_id}),
-        )
-        .await?
-        != 1
-    {
-        return Ok(());
-    }
-    let mut failure = None;
+    let mut batch = json!({"printer_id":printer_id,"finished_at":job["finished_at"],"archive_id":snapshot["archive_id"],"url":job["url"],"debits":{}});
     for (spool, grams) in amounts {
-        if let Err(e) = consume(&sm, spool, grams).await {
-            failure = Some(e);
-        }
-    }
-    if let Some(e) = failure {
-        return Err(e);
+        batch["debits"][spool.to_string()] = json!({"grams":grams,"state":"pending"});
     }
     if success && !colors.is_empty() && colors.len() == list(&snapshot["filament_usage"]).len() {
         let mut unique = Vec::new();
@@ -570,14 +717,8 @@ pub async fn print_finished(
         }
         let value = unique.join(",");
         if value.len() <= 200 {
-            app.db
-                .update(
-                    "print_archives",
-                    archive_id,
-                    json!({"filament_color":value}),
-                )
-                .await?;
+            batch["color"] = json!(value);
         }
     }
-    Ok(())
+    Ok(batch)
 }

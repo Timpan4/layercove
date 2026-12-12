@@ -1,3 +1,4 @@
+import { preferences, tabStorage } from '../utils/browserStorage';
 import type { components } from './generated';
 import type { ArchivePlatesResponse, LibraryFilePlatesResponse } from '../types/plates';
 
@@ -44,7 +45,7 @@ export function isInvalidTokenError(error: unknown): error is ApiError {
 // 'persistent' also writes to localStorage so the token survives tab close
 // (used by Remember Me and the ?token= kiosk bootstrap).
 let authToken: string | null =
-  sessionStorage.getItem('auth_token') ?? localStorage.getItem('auth_token');
+  tabStorage.getItem('auth_token') ?? preferences.getItem('auth_token');
 let authSessionGeneration = 0;
 const authSessionListeners = new Set<() => void>();
 
@@ -1285,6 +1286,9 @@ export interface APIKeyUpdate {
 
 // Settings types
 export interface AppSettings {
+  ha_token_set?: boolean;
+  mqtt_password_set?: boolean;
+  prometheus_token_set?: boolean;
   auto_archive: boolean;
   save_thumbnails: boolean;
   capture_finish_photo: boolean;
@@ -1969,6 +1973,7 @@ export interface SlicerFilamentRule {
 // fanout_strategy round-trip from the backend but the UI doesn't yet expose
 // them (they come alive in PR B / PR C).
 export interface SlicerPipeline {
+  last_run?: PipelineRun | null;
   id: number;
   name: string;
   description: string | null;
@@ -3716,6 +3721,7 @@ export interface LoginResponse {
 }
 
 export interface UserResponse {
+  is_kiosk?: boolean;
   id: number;
   username: string;
   email?: string;
@@ -3739,7 +3745,7 @@ export interface UserCreate {
 export interface UserUpdate {
   username?: string;
   password?: string;
-  email?: string;
+  email?: string | null;
   role?: string;
   is_active?: boolean;
   group_ids?: number[];
@@ -5388,10 +5394,10 @@ export const api = {
     request<DiscoveredTasmotaDevice[]>('/smart-plugs/discover/devices'),
 
   // Home Assistant Integration
-  testHAConnection: (url: string, token: string) =>
+  testHAConnection: (url: string, token?: string) =>
     request<HATestConnectionResult>('/smart-plugs/ha/test-connection', {
       method: 'POST',
-      body: JSON.stringify({ url, token }),
+      body: JSON.stringify({ url, token: token || undefined }),
     }),
   getHAEntities: (search?: string) => {
     const params = search ? `?search=${encodeURIComponent(search)}` : '';
@@ -5401,10 +5407,10 @@ export const api = {
     request<HASensorEntity[]>('/smart-plugs/ha/sensors'),
 
   // REST smart plug
-  testRESTConnection: (url: string, method: string = 'GET', headers?: string | null) =>
+  testRESTConnection: (statusUrl: string, headers?: string | null, onUrl?: string, offUrl?: string) =>
     request<{ success: boolean; error: string | null }>('/smart-plugs/rest/test-connection', {
       method: 'POST',
-      body: JSON.stringify({ url, method, headers }),
+      body: JSON.stringify({ status_url: statusUrl, headers, on_url: onUrl, off_url: offUrl }),
     }),
 
   // Print Queue
@@ -5660,8 +5666,9 @@ export const api = {
       method: 'POST',
     }),
   getTemplateVariables: () => request<EventVariablesResponse[]>('/notification-templates/variables'),
-  previewTemplate: (data: TemplatePreviewRequest) =>
+  previewTemplate: (data: TemplatePreviewRequest, signal?: AbortSignal) =>
     request<TemplatePreviewResponse>('/notification-templates/preview', {
+      signal,
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -5978,6 +5985,11 @@ export const api = {
     request<{ status: string }>(`/inventory/shopping-list/${id}`, { method: 'DELETE' }),
   clearShoppingList: () =>
     request<{ deleted: number }>('/inventory/shopping-list', { method: 'DELETE' }),
+  receiveShoppingListItem: (id: number, labelWeight = 1000) =>
+    request<ShoppingListItem>(`/inventory/shopping-list/${id}/receive`, {
+      method: 'POST',
+      body: JSON.stringify({ label_weight: Math.round(labelWeight) }),
+    }),
   updateShoppingListStatus: (id: number, status: 'pending' | 'purchased' | 'received') =>
     request<ShoppingListItem>(`/inventory/shopping-list/${id}/status`, {
       method: 'PATCH',
@@ -7632,17 +7644,19 @@ export interface DiscoveredPrinter {
 
 export interface DiscoveryStatus {
   running: boolean;
+  pending?: boolean;
+  error?: string | null;
 }
 
 export interface DiscoveryInfo {
+  supports_routed_subnets?: boolean;
   is_docker: boolean;
   ssdp_running: boolean;
   scan_running: boolean;
   subnets: string[];
 }
 
-export interface SubnetScanStatus {
-  running: boolean;
+export interface SubnetScanStatus extends DiscoveryStatus {
   scanned: number;
   total: number;
 }

@@ -111,8 +111,15 @@ impl Printer {
             }
             "chamber_temp_celsius" if chamber(&self.model) => sample("", number(t, "chamber")),
             "fan_speed_percent" => {
-                for fan in ["part", "aux", "chamber"] {
-                    if let Some(v) = t[format!("{fan}_fan")].as_f64() {
+                for (fan, field) in [
+                    ("part", "cooling_fan_speed"),
+                    ("aux", "big_fan1_speed"),
+                    ("chamber", "big_fan2_speed"),
+                ] {
+                    if let Some(v) = s[field]
+                        .as_f64()
+                        .or_else(|| t[format!("{fan}_fan")].as_f64())
+                    {
                         sample(&format!(",fan=\"{fan}\""), v);
                     }
                 }

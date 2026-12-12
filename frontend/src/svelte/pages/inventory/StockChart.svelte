@@ -139,7 +139,7 @@
         fill="#3b82f6">+{weight(quantity ?? 0)} (d{arrival})</text
       >
     {/if}
-    {#if outage !== null}
+    {#if outage !== null && outage >= 0 && outage <= days}
       <line x1={x(outage)} x2={x(outage)} y1="16" y2={bottom} stroke="#ef4444" />
     {/if}
     {#if selected}

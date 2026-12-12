@@ -216,6 +216,8 @@ impl Redactor {
                 }
             }
         }
+        add(&app.encryption_key, "[SECRET]");
+        add(&app.jwt_secret, "[SECRET]");
         if let Some(token) = configured("HA_TOKEN") {
             add(&token, "[SECRET]");
         }

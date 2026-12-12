@@ -81,25 +81,22 @@ export const i18nReady = i18n
  * change locale going forward (the wizard ran once; future intent comes from
  * the running UI).
  */
-function applyApplianceLocale() {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  const storage = window.localStorage;
-  if (typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') return;
-  if (storage.getItem(APPLIANCE_CONSUMED_KEY)) return;
-
-  fetch('/api/v1/system/appliance')
-    .then((r) => (r.ok ? r.json() : null))
-    .then(async (data) => {
-      if (!data || typeof data.locale !== 'string') return;
-      const language = dictionaryCode(data.locale);
-      if (!SUPPORTED_LNGS.includes(language)) return;
-      await i18n.changeLanguage(language);
-      if (i18n.resolvedLanguage === language) storage.setItem(APPLIANCE_CONSUMED_KEY, '1');
-    })
-    .catch(() => {
-      // Endpoint absent or unreachable — non-appliance install or dev environment.
-      // Leave the detector's choice in place.
-    });
+async function applyApplianceLocale() {
+  if (typeof window === 'undefined') return;
+  const initial = i18n.language;
+  try {
+    const storage = window.localStorage;
+    if (storage.getItem(APPLIANCE_CONSUMED_KEY)) return;
+    const response = await fetch('/api/v1/system/appliance', { signal: AbortSignal.timeout(1500) });
+    const data = response.ok ? await response.json() : null;
+    if (typeof data?.locale !== 'string' || initial !== i18n.language) return;
+    const language = dictionaryCode(data.locale);
+    if (!SUPPORTED_LNGS.includes(language)) return;
+    await i18n.changeLanguage(language);
+    if (i18n.resolvedLanguage === language) storage.setItem(APPLIANCE_CONSUMED_KEY, '1');
+  } catch {
+    // Storage and appliance overrides are optional. Keep the detected language.
+  }
 }
 
 export default i18n;

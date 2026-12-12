@@ -79,7 +79,7 @@
     }
   });
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') onClose();
+    if (e.key === 'Escape' && !showMismatchConfirm && !isWaiting) onClose();
   };
   $effect(() => {
     if (isOpen) document.addEventListener('keydown', handleKeyDown);
@@ -209,6 +209,7 @@
       } else {
         statusMessage = t('spoolbuddy.modal.assignSuccess', 'Assigned!');
       }
+      queryClient.invalidateQueries({ queryKey: ['spool-assignments'] });
       queryClient.invalidateQueries({ queryKey: ['slotPresets'] });
       queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
       queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments-all'] });
@@ -548,7 +549,7 @@
       message = `${message}\n\n${t('inventory.assignReconfigureNote')}`;
       return { message };
     })()}
-    <ConfirmModal
+    <ConfirmModal overlayZIndex="z-[110]"
       title={t('inventory.assignMismatchTitle')}
       {message}
       confirmText={t('inventory.assignMismatchConfirm')}

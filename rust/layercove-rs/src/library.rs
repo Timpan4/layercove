@@ -22,8 +22,9 @@ mod storage;
 mod tags;
 mod trash;
 
+pub(crate) use media::apply_nozzles;
 pub use media::printer_plates;
-pub use storage::source as file_path;
+pub use storage::snapshot;
 pub use trash::worker;
 
 const FILES: &str = "library_files";

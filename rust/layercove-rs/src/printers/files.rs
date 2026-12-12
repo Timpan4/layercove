@@ -107,7 +107,9 @@ async fn upload(
     Path(key): Path<i64>,
     request: Request,
 ) -> Reply {
-    authorize(&actor, key, "printers:files")?;
+    if checked(&app, &actor, key, "printers:files").await?["provider"] != "moonraker" {
+        return Err(ApiError::bad("Moonraker printer is not connected"));
+    }
     validate_boundary(&request)?;
     let mut multipart = Multipart::from_request(request, &())
         .await
@@ -158,10 +160,10 @@ async fn upload(
         }
     }
     let (path, name) = file.ok_or_else(invalid)?;
-    if app.db.get("printers", key).await?["provider"] != "moonraker" {
-        return Err(ApiError::bad("Moonraker printer is not connected"));
-    }
     let start = start.unwrap_or(false);
+    if start {
+        actor.require("printers:control")?;
+    }
     let result = app
         .command(
             key,

@@ -89,8 +89,7 @@
     if (payload === undefined || payload === null) {
       return '<empty>';
     }
-    const obj = typeof payload === 'string' ? JSON.parse(payload) : payload;
-    const json = JSON.stringify(obj, null, expanded ? 2 : 0);
+    const json = typeof payload === 'string' ? payload : JSON.stringify(payload, null, expanded ? 2 : 0);
     if (!expanded && json.length > 100) {
       return json.substring(0, 100) + '...';
     }

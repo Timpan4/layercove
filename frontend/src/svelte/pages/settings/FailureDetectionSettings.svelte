@@ -142,6 +142,7 @@
             <h2 class="text-lg font-semibold text-white">{$t('failureDetection.title')}</h2>
           </div>
           <Toggle
+            ariaLabel={$t('failureDetection.title')}
             checked={enabled}
             onChange={(value) => {
               enabled = value;

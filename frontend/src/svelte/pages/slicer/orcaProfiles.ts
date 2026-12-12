@@ -26,10 +26,11 @@ export function extractMetadata(name: string): PresetMeta {
   const printerMatch = name.match(
     /@?\s*(?:BBL\s+)?(?:Bambu\s+Lab\s+)?([XPAH][1-9][A-Z]?(?:\s*(?:Carbon|mini))?|H2D)/i,
   );
-  const nozzleMatch = name.match(/(\d+\.?\d*)\s*(?:mm\s*)?nozzle|nozzle\s*(\d+\.?\d*)/i);
-  const layerMatch = name.match(/(\d+\.?\d*)mm\s*(?:Standard|Fine|Extra Fine|Draft|Quality)?/i);
+  const nozzlePattern = /(\d+\.?\d*)\s*(?:mm\s*)?nozzle|nozzle\s*(\d+\.?\d*)/i;
+  const nozzleMatch = name.match(nozzlePattern);
+  const layerMatch = name.replace(nozzlePattern, '').match(/(\d+\.?\d*)\s*mm/i);
   const filamentMatch = name.match(
-    /\b(PLA|PETG|ABS|ASA|TPU|PC|PA|PVA|HIPS|PP|PET(?:-?CF)?|PA(?:-?CF)?|PLA(?:-?CF)?)\b/i,
+    /\b(PETG|ABS|ASA|TPU|PC|PVA|HIPS|PP|PET(?:-?CF)?|PA(?:-?CF)?|PLA(?:-?CF)?)\b/i,
   );
   return {
     printer: printerMatch ? printerMatch[1].trim() : null,
@@ -40,6 +41,7 @@ export function extractMetadata(name: string): PresetMeta {
 }
 
 export interface OrcaCloudProfilesViewProps {
+  scope: readonly (string | number | null)[];
   settings: OrcaProfileListResponse;
   lastSyncTime?: Date;
   onRefresh: () => void;
@@ -56,6 +58,7 @@ export interface PresetColumnProps {
 }
 
 export interface OrcaPresetDetailModalProps {
+  scope: OrcaCloudProfilesViewProps['scope'];
   setting: OrcaProfileMeta;
   onClose: () => void;
   t: TFunction;

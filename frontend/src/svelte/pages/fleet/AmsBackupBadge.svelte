@@ -10,14 +10,10 @@
       'flex items-center justify-center w-[18px] h-[18px] rounded text-[10px] transition-colors ';
     let title: string;
     if (state === true) {
-      className += known
-        ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-400 hover:bg-blue-500/30 cursor-pointer'
-        : 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-400 cursor-default';
+      className += 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-400 hover:bg-blue-500/30 cursor-pointer';
       title = $t('printers.amsBackup.titleOn');
     } else if (state === false) {
-      className += known
-        ? 'bg-bambu-dark text-bambu-gray hover:text-white hover:bg-bambu-dark/80 cursor-pointer'
-        : 'bg-bambu-dark text-bambu-gray cursor-default';
+      className += 'bg-bambu-dark text-bambu-gray hover:text-white hover:bg-bambu-dark/80 cursor-pointer';
       title = $t('printers.amsBackup.titleOff');
     } else {
       className += 'bg-bambu-dark text-bambu-gray/50 cursor-default';

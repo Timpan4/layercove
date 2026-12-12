@@ -39,6 +39,15 @@ export const defaultNavItems: NavItem[] = [
   { id: 'settings', to: '/settings', icon: Settings, labelKey: 'nav.settings' },
 ];
 
+export function notificationsAvailable(
+  authEnabled: boolean,
+  advancedEnabled: boolean | undefined,
+  userNotifications: boolean | undefined,
+  permitted: boolean,
+): boolean {
+  return authEnabled && !!advancedEnabled && userNotifications !== false && permitted;
+}
+
 // Get default view from localStorage
 export function getDefaultView(): string {
   return localStorage.getItem('defaultView') || '/';

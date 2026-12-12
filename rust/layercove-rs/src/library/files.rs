@@ -175,7 +175,9 @@ async fn detail(app: &App, actor: &Actor, row: Value) -> Reply {
     }
     item["metadata"] = row["file_metadata"].clone();
     item["folder_name"] = lookup(&folders, &row["folder_id"]);
-    item["project_name"] = if let Some(pid) = row["project_id"].as_i64() {
+    item["project_name"] = if actor.has("projects:read")
+        && let Some(pid) = row["project_id"].as_i64()
+    {
         app.db.get("projects", pid).await?["name"].clone()
     } else {
         Value::Null

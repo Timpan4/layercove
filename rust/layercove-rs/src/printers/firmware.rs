@@ -1,5 +1,6 @@
 use super::*;
 use futures_util::{StreamExt, stream};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::{fs, io::AsyncWriteExt};
 use url::Url;
@@ -339,21 +340,41 @@ async fn preflight(app: &App, key: i64, q: &Params) -> ApiResult<(Value, Option<
     let mut data = json!({"filename":name,"version":target.or(latest),"latest_version":latest,"target_version":target,"model":printer["model"],
         "firmware_size":100*1024*1024,"update_available":target.is_some()||state["firmware_version"].is_null()||update["update_available"]==true});
     let report = app.command(key, "firmware/prepare", data.clone()).await?;
-    data["file_path"] = json!(format!("firmware/{name}"));
+    data["file_path"] = json!(artifact_path(&url, &data, &name));
     Ok((report, Some(Download { url, payload: data })))
+}
+fn artifact_path(url: &Url, payload: &Value, name: &str) -> String {
+    let identity = json!([payload["model"], payload["version"], url.as_str()]);
+    let digest = hex::encode(Sha256::digest(identity.to_string()));
+    format!("firmware/{digest}/{name}")
+}
+
+fn publish(guard: tempfile::TempPath, path: &std::path::Path) -> ApiResult<()> {
+    // A competing request may have already queued the winner for transfer.
+    match guard.persist_noclobber(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.error.into()),
+    }
+}
+async fn checked_artifact(app: &App, relative: &str) -> ApiResult<PathBuf> {
+    let path = app.file(relative)?;
+    let stat = fs::metadata(&path).await?;
+    if !stat.is_file() || !(1..=MAX_BINARY).contains(&stat.len()) {
+        return Err(ApiError::bad("Invalid cached firmware file"));
+    }
+    Ok(path)
 }
 async fn binary(app: &App, download: &Download) -> ApiResult<PathBuf> {
     let relative = crate::required(&download.payload, "file_path")?;
-    let path = app.data_dir.join(relative);
+    let path = app.file(relative)?;
     if path.try_exists()? {
-        let path = app.file(relative)?;
-        let stat = fs::metadata(&path).await?;
-        if stat.is_file() && (1..=MAX_BINARY).contains(&stat.len()) {
-            return Ok(path);
-        }
+        return checked_artifact(app, relative).await;
     }
-    let dir = app.data_dir.join("firmware");
-    fs::create_dir_all(&dir).await?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| ApiError::bad("Invalid firmware path"))?;
+    fs::create_dir_all(dir).await?;
     let error = || ApiError::new(502, "Firmware download failed");
     let mut response = app
         .http
@@ -367,7 +388,7 @@ async fn binary(app: &App, download: &Download) -> ApiResult<PathBuf> {
     {
         return Err(error());
     }
-    let (file, guard) = tempfile::NamedTempFile::new_in(&dir)?.into_parts();
+    let (file, guard) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
     let mut file = fs::File::from_std(file);
     let mut remaining = MAX_BINARY;
     while let Some(chunk) = response.chunk().await.map_err(|_| error())? {
@@ -384,9 +405,10 @@ async fn binary(app: &App, download: &Download) -> ApiResult<PathBuf> {
         return Err(error());
     }
     file.flush().await?;
-    guard.persist(&path).map_err(|e| e.error)?;
-    app.file(relative)
+    publish(guard, &path)?;
+    checked_artifact(app, relative).await
 }
+
 async fn upload(
     Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
@@ -430,4 +452,42 @@ async fn status(
         app.command(key, "firmware/upload/status", json!({}))
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_identity_separates_same_named_firmware() {
+        let url = Url::parse("https://bambulab.com/a/update.bin?revision=1").unwrap();
+        let path = |url: &Url, model: &str, version: &str| {
+            artifact_path(
+                url,
+                &json!({"model":model,"version":version,"filename":"update.bin"}),
+                "update.bin",
+            )
+        };
+        let first = path(&url, "X1C", "1");
+        let mut other = url.clone();
+        other.set_query(Some("revision=2"));
+        assert_ne!(first, path(&other, "X1C", "1"));
+        assert_ne!(first, path(&url, "X1C", "2"));
+        assert_ne!(first, path(&url, "P1S", "1"));
+        assert!(first.ends_with("/update.bin"));
+    }
+
+    #[test]
+    fn later_publisher_cannot_replace_queued_firmware() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.bin");
+        for bytes in [b"first", b"later"] {
+            let guard = tempfile::NamedTempFile::new_in(dir.path())
+                .unwrap()
+                .into_temp_path();
+            std::fs::write(&guard, bytes).unwrap();
+            publish(guard, &path).unwrap();
+        }
+        assert_eq!(std::fs::read(path).unwrap(), b"first");
+    }
 }

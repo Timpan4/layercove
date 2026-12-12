@@ -1,4 +1,7 @@
 <script lang="ts">
+  import type { TFunction } from 'i18next';
+  import { normalizeBulkCreate } from './inventoryData';
+  import { showToast } from '../../toast.svelte';
   import {
     api,
     type BuiltinFilament,
@@ -47,10 +50,10 @@
     t,
   }: {
     currencySymbol: string;
-    onCreated: (spool: InventorySpool) => void;
+    onCreated: (spool: InventorySpool, createdInSpoolman: boolean) => void;
     selectedSpool: InventorySpool | null;
     spoolmanMode: boolean;
-    t: (key: string, fallback: string) => string;
+    t: TFunction;
   } = $props();
   // Read inventory + settings from the shared query cache to drive the
   // category autocomplete and low-stock-threshold placeholder. #729
@@ -367,30 +370,33 @@
       low_stock_threshold_pct: formData.low_stock_threshold_pct,
     };
 
+    const createdInSpoolman = spoolmanMode;
     creating = true;
     try {
-      if (quantity > 1) {
-        // Spoolman bulk returns SpoolmanBulkCreateResult (207-style envelope);
-        // internal bulk returns InventorySpool[]. Mirrors SpoolFormModal's
-        // duck-typed handling so partial failures surface as a warning toast.
-        const raw = spoolmanMode
+      const raw = quantity > 1
+        ? spoolmanMode
           ? await api.bulkCreateSpoolmanInventorySpools(payload, quantity)
-          : await api.bulkCreateSpools(payload, quantity);
-        const created: InventorySpool[] =
-          spoolmanMode && raw && typeof raw === 'object' && 'created' in raw
-            ? (raw as { created: InventorySpool[] }).created
-            : (raw as InventorySpool[]);
-        for (const spool of created) {
-          await saveKProfiles(spool.id);
+          : await api.bulkCreateSpools(payload, quantity)
+        : [spoolmanMode ? await api.createSpoolmanInventorySpool(payload) : await api.createSpool(payload)];
+      const { created, failed, requested } = normalizeBulkCreate(raw);
+      if (failed || !created.length) {
+        const message = t('inventory.spoolsPartiallyCreated', { created: created.length, total: requested || quantity });
+        if (!created.length) {
+          createError = message;
+          return;
         }
-        if (created.length > 0) onCreated(created[0]);
-      } else {
-        const created = spoolmanMode
-          ? await api.createSpoolmanInventorySpool(payload)
-          : await api.createSpool(payload);
-        await saveKProfiles(created.id);
-        onCreated(created);
+        showToast(message, 'warning');
       }
+      let profileFailed = false;
+      for (const spool of created) {
+        try {
+          await saveKProfiles(spool.id);
+        } catch {
+          profileFailed = true;
+        }
+      }
+      if (profileFailed) showToast(t('inventory.kProfileSaveFailed'), 'warning');
+      onCreated(created[0], createdInSpoolman);
     } catch {
       createError = t('spoolbuddy.writeTag.createFailed', 'Failed to create spool');
     } finally {

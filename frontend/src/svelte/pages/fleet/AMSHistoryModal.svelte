@@ -99,33 +99,13 @@
       };
     }) || [],
   );
-  const domainStart = $derived(Date.now() - hours * 60 * 60 * 1000);
-  const domainEnd = $derived(Date.now());
-  const chartData = $derived.by(() => {
-    const chartData = [...rawPoints];
-    if (chartData.length > 0) {
-      const first = chartData[0];
-      if (first.time > domainStart) {
-        chartData.unshift({
-          ...first,
-          time: domainStart,
-        });
-      }
-      const last = chartData[chartData.length - 1];
-      if (last.time < domainEnd) {
-        chartData.push({
-          ...last,
-          time: domainEnd,
-        });
-      }
-    }
-    return chartData;
-  });
+  const end = $derived(dataQuery.current.dataUpdatedAt || Date.now());
+  const start = $derived(end - hours * 60 * 60 * 1000);
   const humidityGood = $derived(thresholds?.humidityGood || 40);
   const humidityFair = $derived(thresholds?.humidityFair || 60);
   const tempGood = $derived(thresholds?.tempGood || 30);
   const tempFair = $derived(thresholds?.tempFair || 35);
-  const lastPoint = $derived(chartData[chartData.length - 1]);
+  const lastPoint = $derived(rawPoints[rawPoints.length - 1]);
   const currentHumidity = $derived(lastPoint?.humidity);
   const currentTemp = $derived(lastPoint?.temperature);
   const getTrend = (values: (number | null)[]) => {
@@ -139,8 +119,8 @@
     if (Math.abs(diff) < 2) return 'stable';
     return diff > 0 ? 'up' : 'down';
   };
-  const humidityTrend = $derived(getTrend(chartData.map((d) => d.humidity)));
-  const tempTrend = $derived(getTrend(chartData.map((d) => d.temperature)));
+  const humidityTrend = $derived(getTrend(rawPoints.map((d) => d.humidity)));
+  const tempTrend = $derived(getTrend(rawPoints.map((d) => d.temperature)));
   const getHumidityColor = (value: number | undefined | null) => {
     if (value == null) return '#9ca3af';
     if (value <= humidityGood) return '#22a352';
@@ -472,7 +452,7 @@
               {$t('common.loading', 'Loading...')}
             </div>{:else}{#if error}<div class="h-[300px] flex items-center justify-center text-red-500">
                 {$t('common.error', 'Error loading data')}
-              </div>{:else}{#if chartData.length === 0}<div
+              </div>{:else}{#if rawPoints.length === 0}<div
                   class="h-[300px] flex items-center justify-center"
                   style={inlineStyles({
                     color: textSecondary,
@@ -483,7 +463,9 @@
                   {timeFormat}
                   {axisColor}
                   {hours}
-                  points={chartData.map((d) => ({ time: d.time, value: d[mode] }))}
+                  {start}
+                  {end}
+                  points={rawPoints.map((d) => ({ time: d.time, value: d[mode] }))}
                   color={mode === 'humidity' ? '#3b82f6' : '#f97316'}
                   label={mode === 'humidity'
                     ? $t('printers.amsHistory.humidity', 'Humidity')

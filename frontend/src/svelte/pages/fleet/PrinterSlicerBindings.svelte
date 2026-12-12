@@ -14,6 +14,7 @@
     profileMatchesModel,
     reportedNozzle,
     standardPresetFor,
+    MixedStandardBatchError,
     RejectedStandardRevisionError,
     importStandardPreset,
   } from './PrinterSlicerBindingsData';
@@ -92,33 +93,23 @@
   const classifications = $derived(
     new Map(activeBindings.map((binding, index) => [binding.id, classificationQueries[index]])),
   );
-  const refreshPrinter = (printerId: number) => {
+  const refreshPrinter = (printerId: number, bindingId: number) => {
     queryClient.invalidateQueries({
-      queryKey: ['slicerCatalogBindings'],
+      queryKey: ['slicerCatalogBindings', printerId],
     });
     queryClient.invalidateQueries({
       queryKey: ['slicerCatalogSuggestion', printerId],
     });
     queryClient.invalidateQueries({
-      queryKey: ['slicerCatalogGroups'],
+      queryKey: ['slicerCatalogGroups', printerId, bindingId],
     });
   };
   const create = createMutation({
     mutationFn: api.createSlicerCatalogBinding,
     onSuccess: (binding) => {
       draft = null;
-      refreshPrinter(binding.printer_id);
+      refreshPrinter(binding.printer_id, binding.id);
     },
-  });
-  const update = createMutation({
-    mutationFn: ({ bindingId, data }: { bindingId: number; data: Partial<SlicerCatalogBindingInput> }) =>
-      api.updateSlicerCatalogBinding(bindingId, data),
-    onSuccess: (binding) => refreshPrinter(binding.printer_id),
-  });
-  const disable = createMutation({
-    mutationFn: ({ bindingId }: { bindingId: number; printerId: number }) =>
-      api.disableSlicerCatalogBinding(bindingId),
-    onSuccess: (_, variables) => refreshPrinter(variables.printerId),
   });
   const importStandard = createMutation({
     mutationFn: ({ presetName }: { printerId: number; presetName: string }) =>
@@ -201,7 +192,7 @@
           {@const suggestedProfile = suggestedProfileFor(printer)}
           {@const setupRequired = printer.provider === 'moonraker' && bindings.length === 0}
           {@const model = printer.model?.trim() ?? ''}
-          {@const importNeeded = needsCatalogImport(printer)}
+          {@const importNeeded = bindings.length === 0 && needsCatalogImport(printer)}
           {@const standardPreset =
             importNeeded && canImportStandard
               ? standardPresetFor(standardPresets.data?.standard.printer ?? [], model, nozzleFor(printer.id))
@@ -280,9 +271,13 @@
                   </p>{/if}
                 {#if failedImport}<p role="alert">
                     {$t('printerSlicerBindings.importFailed', {
-                      detail: errorMessage(importStandard.error, $t('printerSlicerBindings.requestFailed')),
+                      detail: importStandard.error instanceof MixedStandardBatchError
+                        ? $t('printerSlicerBindings.mixedBatch')
+                        : errorMessage(importStandard.error, $t('printerSlicerBindings.requestFailed')),
                     })}
-                    {#if !(importStandard.error instanceof RejectedStandardRevisionError)}<Button
+                    {#if importStandard.error instanceof MixedStandardBatchError}
+                      <a href="/profiles?tab=catalog" class="ml-2 text-bambu-green underline">{$t('nav.profiles')}</a>
+                    {:else if !(importStandard.error instanceof RejectedStandardRevisionError)}<Button
                         class="ml-2"
                         size="sm"
                         variant="secondary"
@@ -325,21 +320,10 @@
                 <BindingEditor
                   {binding}
                   compatibleProfiles={classifications.get(binding.id)?.data?.selected_printer ?? []}
-                  classificationsLoading={classifications.get(binding.id)?.isLoading ?? false}
+                  classificationsReady={classifications.get(binding.id)?.isSuccess ?? false}
+                  classificationError={classifications.get(binding.id)?.error}
                   {canUpdate}
-                  updatePending={update.isPending && update.variables?.bindingId === binding.id}
-                  updateError={update.variables?.bindingId === binding.id ? update.error : null}
-                  disablePending={disable.isPending && disable.variables?.bindingId === binding.id}
-                  onUpdate={(data) =>
-                    update.mutate({
-                      bindingId: binding.id,
-                      data,
-                    })}
-                  onDisable={() =>
-                    disable.mutate({
-                      bindingId: binding.id,
-                      printerId: printer.id,
-                    })}
+                  onSaved={() => refreshPrinter(printer.id, binding.id)}
                 />
               {/each}
             </div>

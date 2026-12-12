@@ -518,7 +518,7 @@
 </script>
 
 {#if configLoading}
-  <div class="flex items-center justify-center py-12">
+  <div id="card-backup-history" class="flex items-center justify-center py-12">
     <Loader2 class="w-8 h-8 animate-spin text-bambu-green" />
   </div>
 {:else}
@@ -535,6 +535,7 @@
             {#if config}<div class="flex items-center gap-2">
                 <span class="text-sm text-bambu-gray">{$t('backup.enabled')}</span>
                 <Toggle
+                  ariaLabel={$t('backup.githubBackup')}
                   checked={enabled}
                   onChange={(value) => {
                     enabled = value;
@@ -909,7 +910,8 @@
       </Card>
 
       <!-- Backup History - only show if configured and has logs -->
-      {#if logs && logs.length > 0}<Card id="card-backup-history">
+      <div id="card-backup-history">
+      {#if logs && logs.length > 0}<Card>
           <CardHeader>
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
@@ -960,6 +962,7 @@
             </div>
           </CardContent>
         </Card>{/if}
+      </div>
     </div>
 
     <!-- Right Column - Local Backup -->
@@ -1108,6 +1111,7 @@
               <h2 class="text-lg font-semibold text-white">{$t('backup.scheduledBackup')}</h2>
             </div>
             <Toggle
+              ariaLabel={$t('backup.scheduledBackup')}
               checked={localBackupStatus?.enabled ?? false}
               onChange={async (checked) => {
                 try {

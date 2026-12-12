@@ -79,7 +79,7 @@ impl Ftp {
         let peer = tcp.peer_addr()?;
         // These firmware variants require synchronous TLS 1.2 session reuse.
         let tls12 = matches!(device.model.as_str(), "P2S" | "N7" | "X2D" | "N6");
-        let connector = TlsConnector::from(tls::config(tls12)?);
+        let connector = TlsConnector::from(tls::config(&device.serial, tls12)?);
         let socket = timed(connector.connect(ServerName::from(peer.ip()), tcp)).await?;
         let mut ftp = Self {
             socket: BufReader::new(socket),

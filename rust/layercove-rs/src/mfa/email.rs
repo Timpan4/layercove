@@ -34,7 +34,7 @@ async fn enabled(tx: &mut Tx, uid: i64) -> ApiResult<bool> {
         .is_some_and(|s| s.eq_ignore_ascii_case("true")))
 }
 
-async fn deliver(app: &App, mut account: Account) -> ApiResult<Json<Value>> {
+async fn deliver(app: &App, account: Account) -> ApiResult<Json<Value>> {
     let login = account.challenge.is_some();
     let mut tx = account.lock(app).await?;
     account.check_limit(&mut tx, "email_send").await?;
@@ -56,17 +56,10 @@ async fn deliver(app: &App, mut account: Account) -> ApiResult<Json<Value>> {
             return Err(ApiError::internal("Email service is not configured"));
         }
     }
-    // Reserve the send and rotate the challenge before releasing the lock.
-    // Failed delivery gives the caller their original token and quota back.
+    // Reserve quota, but keep the caller's challenge usable until SMTP succeeds.
+    // The final account lock rejects concurrent rotations and consumed challenges.
     let next = token();
     let event = account.record(&mut tx, "email_send").await?;
-    let old = account.challenge.take();
-    if let Some(challenge) = &old {
-        account.challenge = Some(
-            tx.update(TOKENS, id(challenge)?, json!({"token":next}))
-                .await?,
-        );
-    }
     tx.commit().await?;
     let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
     let (subject, body) = if login {
@@ -109,14 +102,6 @@ async fn deliver(app: &App, mut account: Account) -> ApiResult<Json<Value>> {
                 }),
             )
             .await?;
-            if let Some(challenge) = old {
-                tx.update_where(
-                    TOKENS,
-                    json!({"token_type":"pre_auth","token":next}),
-                    json!({"token":challenge["token"]}),
-                )
-                .await?;
-            }
             tx.commit().await?;
             return Err(err);
         }
@@ -144,7 +129,7 @@ async fn deliver(app: &App, mut account: Account) -> ApiResult<Json<Value>> {
         tx.update(
             TOKENS,
             id(challenge)?,
-            json!({"expires_at":Utc::now()+Duration::minutes(5)}),
+            json!({"token":next,"expires_at":Utc::now()+Duration::minutes(5)}),
         )
         .await?;
         json!({"message":"Code sent to your email address","pre_auth_token":next})

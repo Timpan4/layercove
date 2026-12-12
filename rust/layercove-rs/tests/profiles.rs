@@ -645,3 +645,173 @@ async fn private_catalog_hides_copies_and_retains_history_only_for_owner() {
         "profile_tombstoned"
     );
 }
+
+#[tokio::test]
+async fn inheritance_cache_separates_same_name_by_kind() {
+    let s = Server::start().await;
+    for kind in ["process", "printer"] {
+        s.app.db.insert("orca_base_profiles",json!({"name":"Template","profile_type":kind,"setting":json!({"marker":kind}).to_string()})).await.unwrap();
+    }
+    for kind in ["printer", "process"] {
+        let p = create(&s, kind, kind, json!({"inherits":"Template"})).await;
+        let path = format!("/local-presets/{}", p["id"]);
+        request(
+            &s,
+            Method::PUT,
+            &path,
+            json!({"setting":{"inherits":"Template"}}),
+            200,
+        )
+        .await;
+        let row = get(&s, &path).await;
+        assert_eq!(row["setting"]["marker"], kind);
+    }
+}
+
+#[tokio::test]
+async fn retirement_preserves_binding_when_replacement_breaks_defaults_or_nozzle() {
+    let s = Server::start().await;
+    let pid = printer(&s).await["id"].clone();
+    for (name, size) in [("A", "0.4"), ("B", "0.6"), ("C", "0.4")] {
+        create(&s, name, "printer", json!({"nozzle_diameter":[size]})).await;
+    }
+    for kind in ["filament", "process"] {
+        create(&s, kind, kind, json!({"compatible_printers":["A","B"]})).await;
+    }
+    s.app.db.insert("printer_snapshots",json!({"printer_id":pid,"status":{"connected":true,"nozzles":[{"nozzle_diameter":"0.4"}]}})).await.unwrap();
+    let rows = get(&s, "/slicer/catalog/profiles").await;
+    let original = &rows[0]["profile_id"];
+    request(&s,Method::POST,"/slicer/catalog/bindings",json!({"printer_id":pid,"profile_id":original,"default_filament_profile_id":rows[3]["profile_id"],"default_process_profile_id":rows[4]["profile_id"],"enforcement_state":"enforced","expected_nozzle_diameter":0.4}),201).await;
+    for i in [1, 2] {
+        request(
+            &s,
+            Method::POST,
+            &format!("/slicer/catalog/profiles/{original}/retire"),
+            json!({"replacement_profile_id":rows[i]["profile_id"]}),
+            422,
+        )
+        .await;
+        assert_eq!(
+            get(&s, "/slicer/catalog/bindings").await[0]["profile_id"],
+            *original
+        );
+    }
+}
+
+#[tokio::test]
+async fn exact_reslice_rejects_reassigned_binding_even_if_both_printers_are_compatible() {
+    use layercove_rs::{Actor, profiles::select_profiles};
+    let actor = Actor {
+        user_id: None,
+        username: None,
+        api_key_id: None,
+        printer_ids: None,
+        auth_enabled: false,
+        is_admin: false,
+        permissions: Default::default(),
+    };
+    let s = Server::start().await;
+    let pid = printer(&s).await["id"].clone();
+    let first = create(&s, "A", "printer", json!({"nozzle_diameter":["0.4"]})).await;
+    create(&s, "B", "printer", json!({"nozzle_diameter":["0.4"]})).await;
+    for kind in ["filament", "process"] {
+        create(&s, kind, kind, json!({"compatible_printers":["A","B"]})).await;
+    }
+    let rows = get(&s, "/slicer/catalog/profiles").await;
+    let b = request(
+        &s,
+        Method::POST,
+        "/slicer/catalog/bindings",
+        json!({"printer_id":pid,"profile_id":rows[0]["profile_id"],"expected_nozzle_diameter":0.4}),
+        201,
+    )
+    .await;
+    let mut req = json!({"catalog_binding_id":b["id"],"catalog_printer_id":pid,"catalog_process_profile_id":rows[3]["profile_id"],"catalog_filament_profile_ids":[rows[2]["profile_id"]],"catalog_acknowledgement":{"confirmed":true}});
+    let data = select_profiles(&s.app, &actor, &req).await.unwrap();
+    req["revision_ids"] = data["evaluation"]["selected_revision_ids"].clone();
+    request(
+        &s,
+        Method::PUT,
+        &format!("/local-presets/{}", first["id"]),
+        json!({"setting":{"nozzle_diameter":["0.4"],"version":"2"}}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        select_profiles(&s.app, &actor, &req).await.unwrap()["evaluation"]["selected_revision_ids"],
+        req["revision_ids"]
+    );
+    request(
+        &s,
+        Method::PUT,
+        &format!("/slicer/catalog/bindings/{}", b["id"]),
+        json!({"profile_id":rows[1]["profile_id"]}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        select_profiles(&s.app, &actor, &req)
+            .await
+            .unwrap_err()
+            .into_detail()["code"],
+        "binding_profile_mismatch"
+    );
+}
+
+async fn retired_history() -> (Server, String) {
+    let s = Server::start().await;
+    let pid = printer(&s).await["id"].clone();
+    let first = create(&s, "A", "printer", json!({"nozzle_diameter":["0.4"]})).await;
+    let rows = get(&s, "/slicer/catalog/profiles").await;
+    let b = request(
+        &s,
+        Method::POST,
+        "/slicer/catalog/bindings",
+        json!({"printer_id":pid,"profile_id":rows[0]["profile_id"],"expected_nozzle_diameter":0.4}),
+        201,
+    )
+    .await;
+    request(
+        &s,
+        Method::PUT,
+        &format!("/local-presets/{}", first["id"]),
+        json!({"setting":{"nozzle_diameter":["0.4"],"version":"2"}}),
+        200,
+    )
+    .await;
+    // A corrupt unused historical body must not break active reads.
+    if let layercove_rs::Db::Sqlite(pool) = &s.app.db {
+        sqlx::query("UPDATE slicer_profile_revisions SET content = 'broken' WHERE id = ?")
+            .bind(rows[0]["revision_id"].as_i64().unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    (
+        s,
+        format!(
+            "/slicer/catalog/printers/{pid}/classification?binding_id={}",
+            b["id"]
+        ),
+    )
+}
+
+#[tokio::test]
+async fn catalog_page_only_decodes_selected_revisions() {
+    let (s, _) = retired_history().await;
+    for inactive in [false, true] {
+        let rows = get(
+            &s,
+            &format!("/slicer/catalog/profiles?limit=1&include_inactive={inactive}"),
+        )
+        .await;
+        assert_eq!(rows[0]["display_name"], "A");
+        assert!(rows[0]["revision_id"].as_i64().unwrap() > 1);
+    }
+}
+#[tokio::test]
+async fn bindings_only_decode_active_revisions() {
+    let (s, path) = retired_history().await;
+    assert!(get(&s, "/slicer/catalog/bindings").await[0]["id"].is_number());
+    assert!(get(&s, &path).await["selected_printer"].is_array());
+}

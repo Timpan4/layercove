@@ -104,7 +104,7 @@ fn checked(row: Option<Value>, actor: &Actor) -> ApiResult<Value> {
     actor.printer(positive(&s["printer_id"])?)?;
     Ok(s)
 }
-async fn load(app: &App, actor: &Actor, key: i64, write: bool) -> ApiResult<Value> {
+pub(super) async fn load(app: &App, actor: &Actor, key: i64, write: bool) -> ApiResult<Value> {
     authorize(actor, write)?;
     checked(app.db.one(SESSIONS, json!({"id":key})).await?, actor)
 }
@@ -257,11 +257,9 @@ async fn delete(
     tx.delete_where("calibration_evidence", json!({"session_id":key}))
         .await?;
     tx.delete(SESSIONS, key).await?;
-    let path = app.file(&format!("calibration/{key}"))?;
-    if path.exists() {
-        tokio::fs::remove_dir_all(path).await?;
-    }
+    crate::auth::queue_calibration_cleanup(&mut tx, key).await?;
     tx.commit().await?;
+    crate::auth::retry_calibration_cleanup(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

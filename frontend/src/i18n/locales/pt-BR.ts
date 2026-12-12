@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "Não foi possível preparar o refatiamento histórico.",
+    enqueueError: "Não foi possível colocar o refatiamento histórico na fila.",
+    unknown: "Origem do fatiamento desconhecida",
+    legacy: "As revisões exatas deste trabalho antigo não foram mantidas. Não é possível repetir o fatiamento exato.",
+    pinned: "Revisões fixadas do catálogo",
+    revisions: "Impressora {{printer}} · Processo {{process}} · Filamento {{filaments}}",
+    none: "nenhuma",
+    exact: "Repetir exatamente",
+    upgrade: "Atualizar catálogo",
+    safetyTitle: "Confirmar destino e bico atuais",
+    safety: "Os dados atuais do destino ou do bico exigem confirmação. A segurança será verificada novamente ao colocar o trabalho na fila. Uma incompatibilidade confirmada não pode ser ignorada.",
+    tombstoneTitle: "Revisões históricas retiradas",
+    tombstone: "Algumas revisões fixadas foram retiradas. Continue somente se aceitar essas revisões mantidas. O fatiamento não será atualizado.",
+    acknowledge: "Aceitar e visualizar",
+    confirmExact: "Confirmar refatiamento histórico exato",
+    confirmUpgrade: "Confirmar atualização do catálogo",
+    preview: "Prévia das revisões que entrarão na fila. Impressora {{printer}}, processo {{process}}, filamentos {{filaments}}.",
+    confirm: "Confirmar refatiamento",
+    saved: "Resultado do fatiamento salvo",
+    progress: "Fatiamento em andamento",
+    failed: "Falha no fatiamento",
+    cancelled: "Fatiamento cancelado",
+    back: "Voltar à origem",
+    print: "Imprimir resultado salvo",
+    settingsHint: "Estas configurações pertencem a este trabalho. Fatie novamente para alterar o resultado.",
+    unverified: "Não foi possível verificar as configurações salvas. Volte à origem para fatiar novamente.",
+    settings: "Configurações de fatiamento salvas",
+    printer: "Perfil da impressora",
+    process: "Perfil de processo",
+    filaments: "Perfis de filamento",
+    unavailable: "Indisponível",
+    plate: "Placa",
+    allPlates: "Todas as placas",
+    bed: "Tipo de mesa",
+    arrange: "Organizar",
+    on: "Ativado",
+    off: "Desativado",
+    overrides: "Ajustes de processo substituídos",
+    objects: "Objetos salvos",
+    position: "Posição",
+    rotation: "Rotação",
+    scale: "Escala",
+    hidden: "Oculto",
+    flat: "Deitar na mesa",
+    toolpath: "Prévia da trajetória salva",
+    noToolpath: "A trajetória salva não está disponível.",
+    nonRectangular: "A placa não é retangular. A prévia não consegue verificar se a trajetória cabe na placa.",
+    estimates: "Estimativas do fatiamento",
+    time: "Tempo estimado",
+    material: "Filamento estimado",
+    output: "Arquivo de fatiamento salvo",
+    savedLibrary: "Salvo no gerenciador de arquivos",
+    savedArchive: "Salvo nos arquivos de impressão",
+    openLibrary: "Abrir gerenciador de arquivos",
+    openArchive: "Abrir arquivos de impressão",
+    download: "Baixar fatiamento",
+    stale: "Este é o fatiamento anterior. Fatie novamente para salvar as alterações.",
+    downloadError: "Não foi possível baixar o fatiamento. Tente novamente.",
+    storageError: "Não foi possível salvar os modelos neste navegador.",
+  },
   slicerCatalog: {
     savedMappings: "Mapeamentos de compatibilidade salvos",
     profileUnavailable: "Perfil indisponível",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} objetos",
   },
   printerSlicerBindings: {
+    mixedBatch: 'Este lote inclui outros perfis. Confira o lote completo em Perfis.',
     title: "Perfil do slicer",
     subtitle: "Qual perfil de impressora do slicer corresponde a esta impressora. Necessário antes que o LayerCove possa fatiar para ela.",
     permissionRequired: "Alterações de vínculo exigem PRINTERS_UPDATE.",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: 'Primeira página',
+    lastPage: 'Última página',
     save: 'Salvar',
     saving: 'Salvando...',
     cancel: 'Cancelar',
@@ -692,7 +756,7 @@ export default {
       manualEntry: 'Entrada Manual',
       addFromCloud: 'Adicionar da Nuvem',
       subnetToScan: 'Sub-rede para escanear',
-      dockerNote: 'Docker detectado. Insira a sub-rede da sua impressora em notação CIDR. Requer network_mode: host no docker-compose.yml.',
+      dockerNote: 'O contêiner precisa receber os anúncios das impressoras locais. Caso contrário, adicione a impressora pelo endereço.',
       scanSubnet: 'Escanear Sub-rede para Impressoras',
       discoverNetwork: 'Descobrir Impressoras na Rede',
       scanningSubnet: 'Escaneando sub-rede para impressoras Bambu...',
@@ -702,7 +766,7 @@ export default {
       failedToStart: 'Falha ao iniciar a descoberta',
       customSubnetOption: 'Sub-rede personalizada...',
       customSubnetLabel: 'Sub-rede personalizada (CIDR)',
-      customSubnetNote: 'Use uma sub-rede personalizada se sua impressora estiver em uma rede diferente deste servidor. As portas FTP (990) e MQTT (8883) devem estar acessíveis através do limite de roteamento.',
+      customSubnetNote: 'Escolha uma sub-rede local. Para impressoras de outra rede, digite o endereço manualmente.',
     },
     // AMS Drying
     drying: {
@@ -1874,6 +1938,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: 'Testar configurações SMTP salvas',
       smtpSettings: 'Configuração SMTP',
       smtpHost: 'Servidor SMTP',
       smtpPort: 'Porta SMTP',
@@ -3074,6 +3139,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: 'Substituir sua sessão atual por esta sessão de quiosque do SpoolBuddy?',
     title: 'Login LayerCove',
     subtitle: 'Faça login na sua conta',
     username: 'Nome de usuário',
@@ -3192,7 +3258,7 @@ export default {
       setupCompleted: 'Configuração concluída',
       enterBothCredentials: 'Por favor, insira o nome de usuário e a senha do administrador, ou deixe ambos vazios para usar os usuários administradores existentes',
       passwordsDoNotMatch: 'As senhas não coincidem',
-      passwordTooShort: 'A senha deve ter pelo menos 6 caracteres',
+      passwordTooShort: 'A senha deve ter pelo menos 8 caracteres',
     },
   },
 
@@ -3202,11 +3268,11 @@ export default {
     currentPassword: 'Senha Atual',
     currentPasswordPlaceholder: 'Digite a senha atual',
     newPassword: 'Nova Senha',
-    newPasswordPlaceholder: 'Digite a nova senha (mínimo 6 caracteres)',
+    newPasswordPlaceholder: 'Digite a nova senha (mínimo 8 caracteres)',
     confirmPassword: 'Confirmar Senha',
     confirmPasswordPlaceholder: 'Confirme a nova senha',
     passwordsDoNotMatch: 'As senhas não coincidem',
-    passwordTooShort: 'A senha deve ter pelo menos 6 caracteres',
+    passwordTooShort: 'A senha deve ter pelo menos 8 caracteres',
     changing: 'Alterando...',
     success: 'Senha alterada com sucesso',
     failed: 'Falha ao alterar a senha',
@@ -5433,6 +5499,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: 'Insira novamente os URLs e cabeçalhos ocultos para testar a conexão.',
+    reenterPassword: 'Digite a senha novamente para testar a conexão.',
     offline: 'Offline',
     admin: 'Administrador',
     openPlugAdminPage: 'Abrir o painel de administração da tomada inteligente',
@@ -5593,6 +5661,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: 'Digite as credenciais novamente para testar a configuração alterada.',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5884,6 +5953,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: 'Ir para {{name}}',
+    open: 'Abrir {{name}}',
+    rightClick: 'Clique com o botão direito',
     title: 'Atalhos de Teclado',
     navigation: 'Navegação',
     archivesSection: 'Arquivos',

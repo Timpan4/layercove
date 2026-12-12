@@ -43,34 +43,19 @@
   }
   // Slicer preset sources — match the per-spool form (cloud Bambu + cloud Orca
   // + local + built-in). Gated on `isOpen` so closed modal doesn't fetch.
-  const cloudPresetsQuery = createQuery(() => ({
-    queryKey: ['bulk-edit-cloud-presets'],
+  const bambu = createQuery(() => ({
+    queryKey: ['bulk-edit-cloud-presets', 'bambu'],
     enabled: isOpen,
-    staleTime: 5 * 60 * 1000,
-    queryFn: async () => {
-      const out: Awaited<ReturnType<typeof api.getFilamentPresets>> = [];
-      try {
-        const status = await api.getCloudStatus();
-        if (status.is_authenticated) {
-          const bambu = await api.getFilamentPresets();
-          out.push(...bambu);
-        }
-      } catch {
-        /* cloud offline → empty */
-      }
-      try {
-        const orca = await api.orcaCloudStatus();
-        if (orca.connected) {
-          const list = await api.orcaCloudListProfiles();
-          out.push(...list.filament);
-        }
-      } catch {
-        /* orca offline → empty */
-      }
-      return out;
-    },
+    staleTime: 300000,
+    queryFn: async () => (await api.getCloudStatus()).is_authenticated ? api.getFilamentPresets() : [],
   }));
-  const { data: cloudPresets = [] } = $derived(cloudPresetsQuery.current);
+  const orca = createQuery(() => ({
+    queryKey: ['bulk-edit-cloud-presets', 'orca'],
+    enabled: isOpen,
+    staleTime: 300000,
+    queryFn: async () => (await api.orcaCloudStatus()).connected ? (await api.orcaCloudListProfiles()).filament : [],
+  }));
+  const cloudPresets = $derived([...(bambu.current.data ?? []), ...(orca.current.data ?? [])]);
   const localPresetsRespQuery = createQuery(() => ({
     queryKey: ['bulk-edit-local-presets'],
     enabled: isOpen,
@@ -93,6 +78,12 @@
   // (user decision on #1795): leave clearing to the per-spool editor so
   // an accidental "blank everything" isn't a single mis-click away.
   let values = $state.raw<Record<string, string>>({});
+  $effect.pre(() => {
+    if (!isOpen) values = {};
+  });
+  $effect(() => {
+    if (isOpen && isPending) dialogRef?.focus();
+  });
   // Merge inventory-seen values with the canonical option lists so users
   // see the same dropdown choices the per-spool editor surfaces.
   const materialOptions: Option[] = $derived.by(() =>
@@ -110,18 +101,16 @@
   const slicerFilamentOptions: Option[] = $derived.by(() => {
     // value = preset code (what goes into spool.slicer_filament),
     // label = display name so the user can find it by name.
-    const fromPresets = filamentOptions.map((p) => ({ value: p.code, label: p.displayName }));
+    const fromPresets = Array.from(new Map(filamentOptions.map((p) => [p.code, p.displayName])),
+      ([value, label]) => ({ value, label }));
     const fromInventory = availableSlicerFilaments
       .filter((code) => !fromPresets.some((p) => p.value === code))
       .map((code) => ({ value: code, label: code }));
     return [...fromPresets, ...fromInventory].sort((a, b) => a.label.localeCompare(b.label));
   });
   const slicerFilamentNameOptions: Option[] = $derived.by(() => {
-    const fromPresets = filamentOptions.map((p) => ({ value: p.displayName, label: p.displayName }));
-    const fromInventory = availableSlicerFilamentNames
-      .filter((name) => !fromPresets.some((p) => p.value === name))
+    return combineUnique(filamentOptions.map((p) => p.displayName), availableSlicerFilamentNames)
       .map((name) => ({ value: name, label: name }));
-    return [...fromPresets, ...fromInventory].sort((a, b) => a.label.localeCompare(b.label));
   });
   const locationOptions: Option[] = $derived.by(() =>
     availableLocations.map((l) => ({ value: String(l.id), label: l.name })),
@@ -143,7 +132,12 @@
       if (trimmed === '' || trimmed === null) continue;
       if (f.type === 'number') {
         const n = Number(trimmed);
-        if (Number.isFinite(n)) patch[f.id] = n;
+        if (!Number.isFinite(n) || (f.min !== undefined && n < f.min) ||
+            (f.max !== undefined && n > f.max)) continue;
+        const steps = (n - (f.min ?? 0)) / (f.step ?? 1);
+        if (Math.abs(steps - Math.round(steps)) <= Number.EPSILON * Math.max(1, Math.abs(steps))) {
+          patch[f.id] = n;
+        }
       } else if (f.id === 'location_id') {
         const n = Number(trimmed);
         if (Number.isFinite(n) && n > 0) patch[f.id] = n;
@@ -233,9 +227,12 @@
         disabled={isPending}
         {value}
         oninput={(e) => setField(f.id, e.currentTarget.value)}
+        aria-invalid={f.type === 'number' && value.trim() !== '' && patch[f.id] === undefined}
         min={f.min}
         max={f.max}
         step={f.step}
+        class:ring-2={f.type === 'number' && value.trim() !== '' && patch[f.id] === undefined}
+        class:ring-red-500={f.type === 'number' && value.trim() !== '' && patch[f.id] === undefined}
         class="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray/50 focus:border-bambu-green focus:outline-none"
       />{/if}{/snippet}
   <div
@@ -266,10 +263,14 @@
         ).filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0);
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (!first || !last) return;
+        if (!first || !last || isPending) {
+          event.preventDefault();
+          dialog.focus();
+          return;
+        }
         if (
           event.shiftKey &&
-          (document.activeElement === first || !dialog.contains(document.activeElement))
+          (document.activeElement === dialog || document.activeElement === first || !dialog.contains(document.activeElement))
         ) {
           event.preventDefault();
           last.focus();
@@ -313,6 +314,7 @@
               <input
                 type="checkbox"
                 class="h-4 w-4 cursor-pointer"
+                disabled={isPending}
                 checked={enabled}
                 onchange={(e) => {
                   if (e.currentTarget.checked) setField(f.id, '');

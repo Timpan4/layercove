@@ -394,19 +394,27 @@ async fn failed_email_delivery_restores_challenge_and_accepts_legacy_otp() {
     let auth = challenge(&s).await;
     // SMTP rejects the delivery after the challenge was reserved.
     let listener = smtp(&s).await;
+    let sending = post(&s, "2fa/email/send")
+        .header("Cookie", &auth.1)
+        .json(&json!({"pre_auth_token":auth.0}));
+    let request = tokio::spawn(sending.send());
+    let (mut client, _) = listener.accept().await.unwrap();
+    // Hanging SMTP must not strand the browser without a usable challenge.
+    let pending = db
+        .one(
+            "auth_ephemeral_tokens",
+            json!({"token_type":"pre_auth","token":auth.0}),
+        )
+        .await
+        .unwrap();
+    assert!(pending.is_some());
     let rejection = tokio::spawn(async move {
-        let (mut client, _) = listener.accept().await.unwrap();
         client
             .write_all(b"554 Service unavailable\r\n")
             .await
             .unwrap();
     });
-    let send = post(&s, "2fa/email/send")
-        .header("Cookie", &auth.1)
-        .json(&json!({"pre_auth_token":auth.0}))
-        .send()
-        .await
-        .unwrap();
+    let send = request.await.unwrap().unwrap();
     let failure = result(send, 500).await;
     assert_eq!(failure["detail"], "Failed to send OTP email");
     rejection.await.unwrap();
@@ -612,4 +620,55 @@ async fn email_setup_resend_and_verify_on_another_listener() {
     }
     assert_eq!(status(&s, &jwt).await["email_otp_enabled"], false);
     mailbox.await.unwrap();
+}
+
+#[tokio::test]
+async fn replacement_keeps_current_authenticator_until_confirmation() {
+    let s = Server::start().await;
+    let (jwt, uid) = setup(&s).await;
+    let original = "JBSWY3DPEHPK3PXP";
+    let old = Builder::new()
+        .with_secret(Secret::try_from_base32(original).unwrap())
+        .build_noncompliant();
+    s.app.db.insert("user_totp",json!({"user_id":uid,"is_enabled":true,"secret":original,"backup_codes_json":"[\"legacy\"]"})).await.unwrap();
+    let pending = result(
+        post(&s, "2fa/totp/setup")
+            .bearer_auth(&jwt)
+            .json(&json!({"code":old.generate_current().to_string()}))
+            .send()
+            .await
+            .unwrap(),
+        200,
+    )
+    .await;
+    assert_eq!(status(&s, &jwt).await["backup_codes_remaining"], 1);
+    assert_eq!(status(&s, &jwt).await["totp_enabled"], true);
+    challenge(&s).await;
+    let next = Builder::new()
+        .with_secret(Secret::try_from_base32(pending["secret"].as_str().unwrap()).unwrap())
+        .build()
+        .unwrap();
+    let code = next.generate_current().to_string();
+    let confirmed = result(
+        post(&s, "2fa/totp/enable")
+            .bearer_auth(&jwt)
+            .json(&json!({"code":code}))
+            .send()
+            .await
+            .unwrap(),
+        200,
+    )
+    .await;
+    assert_eq!(confirmed["backup_codes"].as_array().unwrap().len(), 10);
+    let active = s
+        .app
+        .db
+        .one("user_totp", json!({"user_id":uid}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        s.app.decrypt(active["secret"].as_str().unwrap()).unwrap(),
+        pending["secret"]
+    );
 }

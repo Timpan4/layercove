@@ -68,11 +68,50 @@ pub async fn peers(host: &str, port: u16) -> ApiResult<Vec<SocketAddr>> {
     Ok(result)
 }
 
-pub async fn client(url: &Url) -> ApiResult<reqwest::Client> {
-    Ok(builder(url).await?.build()?)
+/// A validated device origin. Keep the underlying client private so reused
+/// connections and saved credentials cannot drift to an unrelated destination.
+pub struct Client {
+    inner: reqwest::Client,
+    origin: url::Origin,
 }
 
-pub(crate) async fn builder(url: &Url) -> ApiResult<reqwest::ClientBuilder> {
+impl Client {
+    pub(crate) fn for_origin(url: &Url, inner: reqwest::Client) -> Self {
+        Self {
+            inner,
+            origin: url.origin(),
+        }
+    }
+
+    pub fn request(
+        &self,
+        method: reqwest::Method,
+        target: impl reqwest::IntoUrl,
+    ) -> ApiResult<reqwest::RequestBuilder> {
+        let target = target.into_url()?;
+        if target.origin() != self.origin
+            || !target.username().is_empty()
+            || target.password().is_some()
+        {
+            return Err(ApiError::bad(
+                "Device request changed its configured origin",
+            ));
+        }
+        Ok(self.inner.request(method, target))
+    }
+    pub fn get(&self, url: impl reqwest::IntoUrl) -> ApiResult<reqwest::RequestBuilder> {
+        self.request(reqwest::Method::GET, url)
+    }
+    pub fn post(&self, url: impl reqwest::IntoUrl) -> ApiResult<reqwest::RequestBuilder> {
+        self.request(reqwest::Method::POST, url)
+    }
+}
+
+pub async fn client(url: &Url) -> ApiResult<Client> {
+    with_builder(url, reqwest::Client::builder()).await
+}
+
+pub(crate) async fn with_builder(url: &Url, builder: reqwest::ClientBuilder) -> ApiResult<Client> {
     let invalid = || {
         ApiError::coded(
             400,
@@ -88,10 +127,39 @@ pub(crate) async fn builder(url: &Url) -> ApiResult<reqwest::ClientBuilder> {
     }
     let host = url.host_str().ok_or_else(invalid)?;
     let addresses = peers(host, url.port_or_known_default().ok_or_else(invalid)?).await?;
-    Ok(reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(30))
-        .resolve_to_addrs(host, &addresses))
+    Ok(Client::for_origin(
+        url,
+        builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(30))
+            .resolve_to_addrs(host, &addresses)
+            .build()?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn pinned_requests_allow_only_the_validated_origin() {
+        let base = Url::parse("http://127.0.0.1:12345/api").unwrap();
+        let http = test_scope(client(&base)).await.unwrap();
+        // Building requests must not send anything to the loopback fixtures.
+        let allowed = |url: &str| {
+            http.get(url)
+                .and_then(|request| Ok(request.build()?))
+                .is_ok()
+        };
+        assert!(allowed("http://127.0.0.1:12345/another/path?q=value"));
+        for url in [
+            "http://127.0.0.1:12346/",
+            "https://127.0.0.1:12345/",
+            "http://localhost:12345/",
+            "http://name@127.0.0.1:12345/",
+        ] {
+            assert!(!allowed(url), "unexpected destination accepted: {url}");
+        }
+    }
 }

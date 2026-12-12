@@ -111,47 +111,90 @@ async fn run(app: App, ports: Ports) -> ApiResult<()> {
     let _logs = logging::Scope(app.data_dir.clone());
     // All session futures are children of this future. Dropping it on loss of
     // leadership also drops every socket, pending reconnect and write.
-    let mut sessions = FuturesUnordered::new();
-    let mut active: HashMap<i64, (Arc<Device>, AbortHandle)> = HashMap::new();
-    let mut tick = tokio::time::interval(Duration::from_secs(3));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tokio::select! {
+        _ = app.shutdown.cancelled() => Ok(()),
+        _ = supervise(&app,ports) => Ok(()),
+    }
+}
+
+// Drive all subscriptions even while a database operation is pending.
+async fn drive<T>(
+    sessions: &mut FuturesUnordered<impl Future>,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
     loop {
         tokio::select! {
-            biased;
-            _=app.shutdown.cancelled()=>return Ok(()),
-            _=sessions.next(),if !sessions.is_empty()=>continue,
-            _=tick.tick()=>{}
+            result = &mut work => return result,
+            _ = sessions.next(), if !sessions.is_empty() => {}
         }
-        let rows = app.db.find("printers", json!({"provider":"bambu"})).await?;
-        let mut next = HashMap::new();
-        for row in rows {
-            let id = crate::id(&row)?;
-            let device = Device::from_row(&app, &row);
-            if row["is_active"] != true || device.is_err() {
-                if let Some((_, handle)) = active.remove(&id) {
-                    handle.abort();
-                }
-                logging::remove(&app, id);
-                status::offline(&app, id).await?;
-                continue;
-            }
-            let device = Arc::new(device?);
-            if let Some((old, handle)) = active.remove(&id) {
-                if old == device {
-                    next.insert(id, (old, handle));
+    }
+}
+
+async fn supervise(app: &App, ports: Ports) {
+    let mut sessions = FuturesUnordered::new();
+    let mut active: HashMap<i64, (Arc<Device>, AbortHandle)> = HashMap::new();
+    let mut backoff = 3;
+    loop {
+        let result = async {
+            let rows = drive(
+                &mut sessions,
+                app.db.find("printers", json!({"provider":"bambu"})),
+            )
+            .await?;
+            let rows = rows
+                .into_iter()
+                .map(|row| Ok((crate::id(&row)?, row)))
+                .collect::<ApiResult<Vec<_>>>()?;
+            let mut next = HashMap::new();
+            let mut offline = Vec::new();
+            for (id, row) in rows {
+                let device = Device::from_row(app, &row);
+                if row["is_active"] != true || device.is_err() {
+                    if let Some((_, handle)) = active.remove(&id) {
+                        handle.abort();
+                    }
+                    logging::remove(app, id);
+                    offline.push(id);
                     continue;
                 }
-                handle.abort();
+                let device = Arc::new(device?);
+                if let Some((old, handle)) = active.remove(&id) {
+                    if old == device {
+                        next.insert(id, (old, handle));
+                        continue;
+                    }
+                    handle.abort();
+                }
+                let (session, handle) = abortable(reconnect(app, device.clone(), ports.mqtt));
+                sessions.push(session);
+                next.insert(id, (device, handle));
             }
-            let (session, handle) = abortable(reconnect(&app, device.clone(), ports.mqtt));
-            sessions.push(session);
-            next.insert(id, (device, handle));
+            for (id, (_, handle)) in active.drain() {
+                handle.abort();
+                logging::remove(app, id);
+            }
+            active = next;
+            for id in offline {
+                drive(&mut sessions, status::offline(app, id)).await?;
+            }
+            Ok::<_, ApiError>(())
         }
-        for (id, (_, handle)) in active {
-            handle.abort();
-            logging::remove(&app, id);
-        }
-        active = next;
+        .await;
+        let delay = if result.is_err() {
+            let delay = backoff;
+            tracing::warn!(delay, "Retrying Bambu printer reconciliation");
+            backoff = (backoff * 2).min(30);
+            delay
+        } else {
+            backoff = 3;
+            3
+        };
+        drive(
+            &mut sessions,
+            tokio::time::sleep(Duration::from_secs(delay)),
+        )
+        .await;
     }
 }
 
@@ -205,7 +248,7 @@ async fn perform(
     if op == "diagnostic" {
         return diagnostic(app, row, ports).await;
     }
-    let mut device = Device::from_row(app, row)?;
+    let device = Device::from_row(app, row)?;
     if matches!(
         op,
         "logging" | "logging/clear" | "logging/enable" | "logging/disable"
@@ -241,9 +284,15 @@ async fn perform(
         _ => {}
     }
     let mut current = app.status(device.id).await?;
-    device.dual |= list(&current["nozzles"]).len() > 1;
     if op == "dispatch" {
-        return dispatch::execute(app, &device, ports, payload).await;
+        return dispatch::execute(
+            app,
+            &device,
+            ports,
+            payload,
+            list(&current["nozzles"]).len() > 1,
+        )
+        .await;
     }
     if current["connected"] != true || row["is_active"] == false {
         return Err(ApiError::bad("Printer not connected"));
@@ -268,12 +317,18 @@ async fn perform(
     }
     if !messages.is_empty() {
         let mut session = mqtt::Session::connect(&device, ports.mqtt).await?;
-        if op == "hms/execute-action" {
-            session.subscribe().await?;
+        let confirm_resume = op == "hms/execute-action"
+            && current["state"] == "PAUSE"
+            && !text(&payload["job_id"]).is_empty()
+            && (payload["action"] == "IGNORE_RESUME"
+                || messages[0]["print"]["command"] == "resume");
+        if confirm_resume {
+            session.expect_resume(text(&payload["job_id"])).await?;
         }
         if op == "print/stop" {
             crate::workers::check_stop(app, device.id, payload).await?;
         }
+        let assignment = crate::inventory::guard_assignment(app, device.id, op, payload).await?;
         for m in messages {
             session.send(&m).await?;
             logging::record(app, &device, &m, false);
@@ -281,8 +336,10 @@ async fn perform(
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
-        if op == "hms/execute-action" {
-            session.require_report().await?;
+        drop(assignment);
+        if confirm_resume {
+            session.require_resume().await?;
+            result = json!({"success":true,"confirmed":true,"message":"Printer resumed the job"});
         }
         if let ["ams", unit, "tray", tray, "reset"] = op.split('/').collect::<Vec<_>>().as_slice()
             && let (Ok(unit), Ok(tray)) = (unit.parse::<i64>(), tray.parse::<i64>())

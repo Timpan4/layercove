@@ -24,6 +24,63 @@ async fn get(s: &Server, path: &str) -> Value {
 }
 
 #[tokio::test]
+async fn shopping_receipt_is_atomic_and_safe_to_retry() {
+    let s = Server::start().await;
+    let item = post(
+        &s,
+        "inventory/shopping-list",
+        json!({"brand":"Example","material":"PLA","quantity_spools":2}),
+    )
+    .await;
+    let path = format!("inventory/shopping-list/{}", item["id"]);
+    request(
+        &s,
+        Method::PATCH,
+        &format!("{path}/status"),
+        json!({"status":"purchased"}),
+        200,
+    )
+    .await;
+    let receipt = format!("{path}/receive");
+    request(&s, Method::POST, &receipt, json!({"label_weight":-1}), 422).await;
+    assert_eq!(
+        get(&s, "inventory/shopping-list").await[0]["status"],
+        "purchased"
+    );
+    assert!(s.app.db.list("spool").await.unwrap().is_empty());
+    let peer = Server::with_app(s.app.clone()).await;
+    let (a, b) = tokio::join!(
+        post(&s, &receipt, json!({"label_weight":750})),
+        post(&peer, &receipt, json!({"label_weight":750}))
+    );
+    assert_eq!(a, b);
+    assert_eq!(a["status"], "received");
+    request(
+        &s,
+        Method::PATCH,
+        &format!("{path}/status"),
+        json!({"status":"purchased"}),
+        409,
+    )
+    .await;
+    for invalid in [0, 101, -1] {
+        request(
+            &s,
+            Method::POST,
+            "inventory/shopping-list",
+            json!({"material":"PLA","quantity_spools":invalid}),
+            422,
+        )
+        .await;
+    }
+    let rows = s.app.db.list("spool").await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["category"] == "Stock"
+        && r["brand"] == "Example"
+        && r["label_weight"].as_f64() == Some(750.)));
+}
+
+#[tokio::test]
 async fn bulk_spool_lifecycle_retains_measurements_and_canonical_locations() {
     let s = Server::start().await;
     let loc = request(
@@ -733,4 +790,276 @@ async fn partial_reprint_deducts_once_and_leaves_original_cost_unchanged() {
     tx.commit().await.unwrap();
     assert_eq!(get(&s, &path).await["weight_used"], 40.0);
     assert_eq!(get(&s, "inventory/usage").await, records);
+}
+
+#[tokio::test]
+async fn assignment_pending_tracks_only_the_current_retry_marker() {
+    let s = Server::start().await;
+    let pid = printer(&s).await;
+    let spool = post(&s, "inventory/spools", json!({"material":"PLA"})).await;
+    let input = json!({"printer_id":pid,"ams_id":1,"tray_id":2,"spool_id":spool["id"]});
+    let row = post(&s, "inventory/assignments", input).await;
+    assert_eq!(row["pending_config"], true);
+    assert_eq!(
+        get(&s, "inventory/assignments").await[0]["pending_config"],
+        true
+    );
+    s.app
+        .db
+        .set_setting(&format!("_inventory:slot:{pid}:1:2"), "0")
+        .await
+        .unwrap();
+    assert_eq!(
+        get(&s, "inventory/assignments").await[0]["pending_config"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn failed_immediate_configuration_carries_generation_without_scheduling_retry() {
+    let s = Server::start().await;
+    let pid = printer(&s).await;
+    snapshot(
+        &s,
+        pid,
+        "IDLE",
+        json!({"id":2,"state":11,"tray_type":"PLA"}),
+    )
+    .await;
+    let spool = post(&s, "inventory/spools", json!({"material":"PLA"})).await;
+    let input = json!({"printer_id":pid,"ams_id":1,"tray_id":2,"spool_id":spool["id"]});
+    let reject = async {
+        loop {
+            if let Some(cmd) = s
+                .app
+                .db
+                .one("device_commands", json!({"status":"pending"}))
+                .await
+                .unwrap()
+            {
+                s.app
+                    .db
+                    .update(
+                        "device_commands",
+                        cmd["id"].as_i64().unwrap(),
+                        json!({"status":"failed","error":"fixture"}),
+                    )
+                    .await
+                    .unwrap();
+                break cmd;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let (row, command) = tokio::join!(
+        post(&s, "inventory/assignments", input),
+        tokio::time::timeout(std::time::Duration::from_secs(5), reject)
+    );
+    let payload = &command.unwrap()["payload"];
+    assert_eq!(row["configured"], false);
+    assert_eq!(
+        (
+            &row["pending_config"],
+            &payload["inventory_assignment"]["id"]
+        ),
+        (&json!(false), &row["id"])
+    );
+    assert_eq!(payload["inventory_assignment"]["spool_id"], spool["id"]);
+    assert_eq!(
+        payload["inventory_assignment"]["created_at"],
+        row["created_at"]
+    );
+}
+
+#[tokio::test]
+async fn rgba_catalog_lookup_matches_rgb_map() {
+    let s = Server::start().await;
+    post(&s,"inventory/colors",json!({"manufacturer":"Fixture","color_name":"Lake","material":"PETG","hex_color":"#ABcD1280"})).await;
+    assert_eq!(
+        get(&s, "inventory/colors/map").await["colors"]["abcd12"],
+        "Lake"
+    );
+    assert_eq!(
+        get(
+            &s,
+            "inventory/colors/by-material?hex=abcd12FF&material=PETG"
+        )
+        .await["color_name"],
+        "Lake"
+    );
+}
+
+#[tokio::test]
+async fn forwarded_scheme_cannot_change_label_qr() {
+    let s = Server::start().await;
+    let spool = post(&s, "inventory/spools", json!({"material":"PLA"})).await;
+    let render = |scheme| {
+        s.client
+            .post(s.url("/api/v1/inventory/labels"))
+            .header("x-forwarded-proto", scheme)
+            .json(&json!({"template":"box_40x30","spool_ids":[spool["id"]]}))
+            .send()
+    };
+    let a = render("http")
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let b = render("https")
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(a == b, "untrusted scheme changed the printed QR");
+}
+
+async fn legacy_location(
+    s: &Server,
+    initial: Value,
+    fail: Option<usize>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Value>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{
+        Json, Router,
+        extract::{Path, State},
+        http::StatusCode,
+        routing::{get, patch},
+    };
+    type Rows = std::sync::Arc<std::sync::Mutex<Value>>;
+    let rows = Rows::new(std::sync::Mutex::new(initial));
+    let fixture = Router::new()
+        .route(
+            "/api/v1/spool",
+            get(|State(rows): State<Rows>| async move { Json(rows.lock().unwrap().clone()) }),
+        )
+        .route(
+            "/api/v1/spool/{id}",
+            patch(
+                move |State(rows): State<Rows>,
+                      Path(id): Path<usize>,
+                      Json(update): Json<Value>| async move {
+                    if Some(id) == fail && update["location"] == "New" {
+                        return Err(StatusCode::BAD_GATEWAY);
+                    }
+                    let mut rows = rows.lock().unwrap();
+                    rows[id - 1]["location"] = update["location"].clone();
+                    Ok(Json(rows[id - 1].clone()))
+                },
+            ),
+        )
+        .with_state(rows.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    s.app.db.set_setting("spoolman_url", &url).await.unwrap();
+    s.app
+        .db
+        .set_setting("spoolman_enabled", "true")
+        .await
+        .unwrap();
+    let loc = request(
+        s,
+        Method::POST,
+        "inventory/locations",
+        json!({"name":"Rack"}),
+        201,
+    )
+    .await;
+    (format!("inventory/locations/{}", loc["id"]), rows, task)
+}
+
+#[tokio::test]
+async fn legacy_rename_moves_all_counted_variants() {
+    let s = Server::start().await;
+    let (path,rows,task)=legacy_location(&s,json!([{"id":1,"location":" RACK "},{"id":2,"location":"rack"},{"id":3,"location":"Other"}]),None).await;
+    let result = request(&s, Method::PATCH, &path, json!({"name":"New"}), 200).await;
+    assert_eq!(result["spool_count"], 2);
+    assert_eq!(rows.lock().unwrap()[2]["location"], "Other");
+    task.abort();
+}
+
+#[tokio::test]
+async fn legacy_rename_restores_previous_values_on_partial_failure() {
+    let s = Server::start().await;
+    let initial = json!([{"id":1,"location":" Rack "},{"id":2,"location":"Rack"}]);
+    let (path, rows, task) = legacy_location(&s, initial.clone(), Some(2)).await;
+    request(&s, Method::PATCH, &path, json!({"name":"New"}), 502).await;
+    assert_eq!(get(&s, "inventory/locations").await[0]["name"], "Rack");
+    assert_eq!(*rows.lock().unwrap(), initial);
+    task.abort();
+}
+
+#[tokio::test]
+async fn remote_mode_preserves_locally_referenced_location() {
+    let s = Server::start().await;
+    let (path, _, task) = legacy_location(&s, json!([]), None).await;
+    let row = post(
+        &s,
+        "inventory/spools",
+        json!({"material":"PLA","storage_location":"Rack"}),
+    )
+    .await;
+    request(&s, Method::DELETE, &path, Value::Null, 409).await;
+    assert_eq!(
+        get(&s, &format!("inventory/spools/{}", row["id"])).await["location_id"],
+        row["location_id"]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn usage_history_caps_oversized_pages_and_keeps_latest_rows() {
+    let s = Server::start().await;
+    let spool = post(&s, "inventory/spools", json!({"material":"PLA"})).await;
+    let mut tx = s.app.db.begin().await.unwrap();
+    for i in 0..=1000 {
+        tx.insert("spool_usage_history",json!({"spool_id":spool["id"],"print_name":i.to_string(),"weight_used":1,"percent_used":1,"status":"completed","created_at":"2026-01-01T00:00:00Z"})).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let rows = get(&s, "inventory/usage?limit=100000").await;
+    assert_eq!(rows.as_array().unwrap().len(), 1000);
+    assert_eq!(rows[0]["print_name"], "1000");
+    assert_eq!(
+        get(
+            &s,
+            &format!("inventory/spools/{}/usage?limit=1", spool["id"])
+        )
+        .await,
+        json!([rows[0]])
+    );
+}
+
+#[tokio::test]
+async fn expanded_csv_preview_is_bounded_and_commit_remains_atomic() {
+    let s = Server::start().await;
+    let data = format!("material\n{}", "PLA\n".repeat(12000));
+    let response = s
+        .client
+        .post(s.url("/api/v1/inventory/spools/import?dry_run=true"))
+        .multipart(Form::new().part(
+            "file",
+            Part::bytes(data.into_bytes()).file_name("inventory.csv"),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    assert_eq!(s.app.db.count("spool", json!({})).await.unwrap(), 0);
+    let data = format!("material\n{}", "PLA\n".repeat(257));
+    assert_eq!(
+        import(&s, false, data.into_bytes(), 200).await["created"],
+        257
+    );
+    let over = format!("material\n{}{}", "PLA\n".repeat(128), "\n".repeat(100000));
+    import(&s, false, over.into_bytes(), 413).await;
+    assert_eq!(s.app.db.count("spool", json!({})).await.unwrap(), 257);
 }

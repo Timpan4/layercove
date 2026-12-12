@@ -74,7 +74,9 @@ test("HTTP smoke checks reject an unready app, failed API and missing assets", a
     ["/gcode-viewer/css/prettygcode.css", ["text/css", ""]],
   ]);
   let failing;
+  let disconnected;
   const server = createServer((request, response) => {
+    if (request.url === disconnected) return request.socket.destroy();
     const [type, body] = routes.get(request.url) ?? ["text/plain", ""];
     const status = request.url === failing ? 503 : routes.has(request.url) ? 200 : 404;
     response.writeHead(status, { "content-type": type, connection: "close" }).end(body);
@@ -84,6 +86,13 @@ test("HTTP smoke checks reject an unready app, failed API and missing assets", a
     const env = { ...process.env, LAYERCOVE_URL: `http://127.0.0.1:${server.address().port}` };
     const run = () => promisify(execFile)("bash", ["-ec", command("Test integration endpoints")], { cwd: root, env, timeout: 10000 });
     await run();
+    disconnected = "/ready";
+    await assert.rejects(run(), error => error.stderr.includes("/ready"), "network error names endpoint");
+    disconnected = undefined;
+    const valid = routes.get("/openapi.json");
+    routes.set("/openapi.json", ["application/json", "{"]);
+    await assert.rejects(run(), error => error.stderr.includes("/openapi.json"), "invalid JSON names endpoint");
+    routes.set("/openapi.json", valid);
     for (failing of routes.keys()) {
       await assert.rejects(run(), error => error.code === 1, failing);
     }

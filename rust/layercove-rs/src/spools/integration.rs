@@ -369,6 +369,9 @@ async fn sync_printers(
                     })
                     .await
                 } else {
+                    if tag.is_some() {
+                        app.db.delete_where(SLOTS, slot.key()).await?;
+                    }
                     if actor.is_none() && tag.is_some() {
                         app.publish(json!({"type":"unknown_tag","printer_id":pid,"ams_id":ams,"tray_id":tray,
                             "tag_uid":string(&t["tag_uid"]),"tray_uuid":string(&t["tray_uuid"]),"tray_type":t["tray_type"],

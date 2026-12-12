@@ -151,7 +151,7 @@ fn changes(app: &App, input: &Value, create: bool) -> ApiResult<Value> {
                 if url.query().is_some() || url.fragment().is_some() {
                     return Err(ApiError::invalid("Invalid issuer_url"));
                 }
-                data[field] = json!(value.trim_end_matches('/'));
+                data[field] = json!(value);
             }
             "client_secret" => data[field] = json!(app.encrypt(value)?),
             "scopes" if !value.split_whitespace().any(|v| v == "openid") => {
@@ -278,6 +278,19 @@ async fn save(app: &App, pid: Option<i64>, input: &Value, refresh: bool) -> ApiR
             ));
         }
         check_link_policy(&data, &current)?;
+        if data.get("issuer_url").is_some() && data["issuer_url"] != current["issuer_url"] {
+            if tx
+                .one("user_oidc_links", json!({"provider_id":pid}))
+                .await?
+                .is_some()
+            {
+                return Err(ApiError::conflict(
+                    "Cannot change issuer while accounts are linked",
+                ));
+            }
+            tx.delete_where(TOKENS, json!({"token_type":"oidc_state","provider_id":pid}))
+                .await?;
+        }
     }
     if let Some(group) = data["default_group_id"].as_i64()
         && tx.one("groups", json!({"id":group})).await?.is_none()

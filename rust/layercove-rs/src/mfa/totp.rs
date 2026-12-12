@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use totp_rs::{Builder, Secret};
 
-use super::{Account, optional_body, text};
+use super::{Account, TOKENS, live, optional_body, text, token};
 use crate::{Actor, ApiError, ApiResult, App, Tx, auth, id};
 
 const ISSUER: &str = "Bambuddy";
@@ -122,22 +122,40 @@ pub(super) async fn setup(
     if tx.one(TABLE, filter.clone()).await? != existing {
         return Err(ApiError::bad("Authenticator changed. Please try again."));
     }
+    let encrypted = app.encrypt(&secret)?;
     if existing.is_some_and(|r| r["is_enabled"] == true) {
         account.clear(&mut tx).await?;
+        tx.delete_where(TOKENS, pending_filter(&account)).await?;
+        // Fernet output is ASCII and exceeds the 128-character nonce column.
+        let (first, rest) = encrypted.split_at(encrypted.len().min(128));
+        tx.insert(
+            TOKENS,
+            json!({
+                "username":account.name,"token_type":"totp_setup","token":token(),
+                "nonce":first,"code_verifier":rest,
+                "expires_at":Utc::now()+chrono::Duration::minutes(10)
+            }),
+        )
+        .await?;
+    } else {
+        tx.upsert(
+            TABLE,
+            filter,
+            json!({
+                "secret":encrypted,"is_enabled":false,
+                "last_totp_counter":null,"backup_codes_json":"[]"
+            }),
+        )
+        .await?;
     }
-    tx.upsert(
-        TABLE,
-        filter,
-        json!({
-            "secret":app.encrypt(&secret)?,"is_enabled":false,
-            "last_totp_counter":null,"backup_codes_json":"[]"
-        }),
-    )
-    .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"secret":secret,"qr_code_b64":qr,"issuer":ISSUER}),
     ))
+}
+
+fn pending_filter(account: &Account) -> Value {
+    json!({"username":account.name,"token_type":"totp_setup"})
 }
 
 // Recheck the snapshot after computing slow hashes without the DB write lock.
@@ -168,16 +186,37 @@ pub(super) async fn enable(
         .ok_or_else(|| {
             ApiError::bad("TOTP setup not initiated. Call /auth/2fa/totp/setup first.")
         })?;
-    let Some(step) = counter(&app, &record, code)? else {
-        return account.reject(tx, ApiError::bad("Invalid TOTP code")).await;
+    let pending = if record["is_enabled"] == true {
+        Some(
+            tx.one(TOKENS, pending_filter(&account))
+                .await?
+                .filter(live)
+                .ok_or_else(|| ApiError::bad("Start authenticator replacement first"))?,
+        )
+    } else {
+        None
     };
+    let candidate = if let Some(row) = &pending {
+        json!({"secret":format!("{}{}",text(row,"nonce",128)?,text(row,"code_verifier",128)?)})
+    } else {
+        record.clone()
+    };
+    if counter(&app, &candidate, code)?.is_none() {
+        return account.reject(tx, ApiError::bad("Invalid TOTP code")).await;
+    }
     tx.commit().await?;
     let (plain, hashes) = backup_codes().await?;
     let mut tx = unchanged(&app, &account, &record).await?;
     // Initial enrollment proves possession but does not count as a login.
     let mut fields = json!({"is_enabled":true,"backup_codes_json":hashes});
-    if record["is_enabled"] == true {
-        fields["last_totp_counter"] = json!(step)
+    if let Some(snapshot) = pending {
+        let current = tx.one(TOKENS, pending_filter(&account)).await?.filter(live);
+        if current.as_ref() != Some(&snapshot) {
+            return Err(ApiError::bad("Authenticator changed. Please try again."));
+        }
+        tx.delete(TOKENS, id(&snapshot)?).await?;
+        fields["secret"] = candidate["secret"].clone();
+        fields["last_totp_counter"] = Value::Null;
     }
     tx.update(TABLE, id(&record)?, fields).await?;
     account.clear(&mut tx).await?;
@@ -241,6 +280,7 @@ async fn manage(app: &App, actor: &Actor, code: &str, regenerate: bool) -> ApiRe
         ))
     } else {
         let mut tx = unchanged(app, &account, &record).await?;
+        tx.delete_where(TOKENS, pending_filter(&account)).await?;
         tx.delete(TABLE, id(&record)?).await?;
         tx.commit().await?;
         Ok(Json(json!({"message":"TOTP disabled"})))

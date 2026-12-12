@@ -357,7 +357,7 @@ async fn status_uses_persisted_plate_gate_and_resolves_live_ams_labels() {
     snapshot(&s,id,json!({"id":id,"name":"Lab","connected":true,"state":"IDLE","ams":[{"id":2,"serial_number":"ABCD","tray":[{"tray_type":"PLA","tray_color":"00000000"},{"tray_type":"PLA","tray_color":"000000FF"}]}]})).await;
     request(
         s.client
-            .put(format!("{url}/ams-labels/0"))
+            .put(format!("{url}/ams-labels/2"))
             .json(&json!({"label":"Dry box","ams_serial":"ABCD"})),
         200,
     )
@@ -603,4 +603,302 @@ async fn cover_serves_the_dispatched_plate_from_the_local_archive() {
     }
     assert!(s.app.data_dir.join("sample.3mf").is_file());
     assert!(s.app.db.list("device_commands").await.unwrap().is_empty());
+}
+
+async fn restricted_user(s: &Server, name: &str, permissions: &[&str]) -> String {
+    let password = uuid::Uuid::new_v4().to_string();
+    let hash = layercove_rs::auth::hash_password(&password).await.unwrap();
+    let db = &s.app.db;
+    let user=db.insert("users",json!({"username":name,"password_hash":hash,"is_active":true,"auth_source":"local","role":"user"})).await.unwrap();
+    let group = db
+        .insert("groups", json!({"name":name,"permissions":permissions}))
+        .await
+        .unwrap();
+    db.insert(
+        "user_groups",
+        json!({"user_id":user["id"],"group_id":group["id"]}),
+    )
+    .await
+    .unwrap();
+    db.set_setting("auth_enabled", "true").await.unwrap();
+    let login = request(
+        s.client
+            .post(s.url("/api/v1/auth/login"))
+            .json(&json!({"username":name,"password":password})),
+        200,
+    )
+    .await;
+    login["access_token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn probe_validates_credentials_from_json_only() {
+    let s = Server::start().await;
+    let url = s.url("/api/v1/printers/test");
+    let input =
+        json!({"ip_address":"127.0.0.1","serial_number":"bad/serial","access_code":"private"});
+    let err = request(s.client.post(&url).json(&input), 422).await;
+    assert_eq!(err["detail"], "Invalid serial_number");
+    let err = request(s.client.post(url).query(&input).json(&json!({})), 422).await;
+    assert_eq!(err["detail"], "Invalid ip_address");
+}
+
+#[tokio::test]
+async fn printer_deletion_retries_failed_photo_cleanup_after_commit() {
+    let s = Server::start().await;
+    let db = &s.app.db;
+    let id = printer(&s, "bambu").await;
+    let user = db
+        .insert("users", json!({"username":"Tester"}))
+        .await
+        .unwrap();
+    let account=db.insert("slicer_profile_accounts",json!({"source":"standard","remote_account_id":"bundled","sharing_state":"shared","consent_at":layercove_rs::now()})).await.unwrap();
+    let profile=db.insert("slicer_profiles",json!({"account_id":account["id"],"profile_type":"filament","remote_profile_id":"fixture","display_name":"Fixture"})).await.unwrap();
+    let revision=db.insert("slicer_profile_revisions",json!({"profile_id":profile["id"],"review_state":"approved","content_hash":"a".repeat(64),"content":{}})).await.unwrap();
+    let mut dirs = Vec::new();
+    for _ in 0..2 {
+        let session=db.insert("calibration_sessions",json!({"owner_id":user["id"],"printer_id":id,"filament_profile_id":profile["id"],"filament_revision_id":revision["id"],"nozzle_diameter":0.4,"tool_index":0,"parameters":{},"setting_limits":{},"results":{},"runs":{},"prints":{},"version":1})).await.unwrap();
+        dirs.push(
+            s.app
+                .data_dir
+                .join("calibration")
+                .join(session["id"].to_string()),
+        );
+    }
+    std::fs::create_dir_all(&dirs[0]).unwrap();
+    std::fs::write(dirs[0].join("photo"), b"fixture").unwrap();
+    std::fs::write(&dirs[1], b"blocked").unwrap();
+    request(
+        s.client.delete(s.url(&format!("/api/v1/printers/{id}"))),
+        200,
+    )
+    .await;
+    assert!(db.list("calibration_sessions").await.unwrap().is_empty());
+    assert!(!dirs[0].exists());
+    assert!(dirs[1].is_file());
+    std::fs::remove_file(&dirs[1]).unwrap();
+    std::fs::create_dir(&dirs[1]).unwrap();
+    std::fs::write(dirs[1].join("photo"), b"fixture").unwrap();
+    layercove_rs::auth::seed(&s.app).await.unwrap();
+    assert!(!dirs[1].exists());
+}
+
+#[tokio::test]
+async fn invalid_upload_targets_take_precedence_over_multipart_parsing() {
+    let s = Server::start().await;
+    let id = printer(&s, "bambu").await;
+    let upload = |id: i64| {
+        s.client
+            .post(s.url(&format!("/api/v1/printers/{id}/moonraker/upload-gcode")))
+            .body("malformed")
+    };
+    request(upload(id + 1), 404).await;
+    assert_eq!(
+        request(upload(id), 400).await["detail"],
+        "Moonraker printer is not connected"
+    );
+}
+
+// Simulate only the device worker response. No device or network provider runs.
+async fn with_device_reply(s: &Server, req: RequestBuilder, expected: u16, result: Value) -> Value {
+    let worker = async {
+        loop {
+            if let Some(cmd) = s
+                .app
+                .db
+                .one("device_commands", json!({"status":"pending"}))
+                .await
+                .unwrap()
+            {
+                s.app
+                    .db
+                    .update(
+                        "device_commands",
+                        cmd["id"].as_i64().unwrap(),
+                        json!({"status":"completed","result":result}),
+                    )
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        response=request(req,expected)=>response,
+        ()=worker=>unreachable!(),
+        ()=tokio::time::sleep(std::time::Duration::from_secs(5))=>panic!("printer request stalled"),
+    }
+}
+
+#[tokio::test]
+async fn file_only_user_can_stage_but_cannot_start_prints() {
+    let s = Server::start().await;
+    let id = printer(&s, "moonraker").await;
+    let token = restricted_user(&s, "Uploader", &["printers:files"]).await;
+    let upload = |start: &'static str| {
+        s.client
+            .post(s.url(&format!("/api/v1/printers/{id}/moonraker/upload-gcode")))
+            .bearer_auth(&token)
+            .multipart(
+                Form::new()
+                    .part("file", Part::text("G1").file_name("test.gcode"))
+                    .text("start", start),
+            )
+    };
+    let staged = with_device_reply(
+        &s,
+        upload("false"),
+        200,
+        json!({"success":true,"started":false,"path":"test.gcode"}),
+    )
+    .await;
+    assert_eq!(staged["started"], false);
+    with_device_reply(
+        &s,
+        upload("true"),
+        403,
+        json!({"success":true,"started":true,"path":"test.gcode"}),
+    )
+    .await;
+    let commands = s.app.db.list("device_commands").await.unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["payload"]["start"], false);
+}
+
+#[tokio::test]
+async fn history_reader_cannot_delete_ams_telemetry() {
+    let s = Server::start().await;
+    let id = printer(&s, "bambu").await;
+    let token = restricted_user(&s, "Reader", &["ams_history:read"]).await;
+    let url = s.url(&format!("/api/v1/ams-history/{id}"));
+    request(s.client.get(format!("{url}/1")).bearer_auth(&token), 200).await;
+    request(s.client.delete(url).bearer_auth(token), 403).await;
+}
+
+#[tokio::test]
+async fn sqlite_ranges_handle_legacy_offsets_in_reads_and_purges() {
+    let s = Server::start().await;
+    if !matches!(s.app.db, layercove_rs::Db::Sqlite(_)) {
+        return;
+    }
+    let id = printer(&s, "bambu").await;
+    let now = Utc::now();
+    for h in [1, 3, 2, 72, 48] {
+        let at = now - Duration::hours(h);
+        let ts = if h == 2 {
+            at.to_rfc3339()
+        } else {
+            format!(
+                "{} +03:00",
+                (at + Duration::hours(3)).format("%Y-%m-%d %H:%M:%S")
+            )
+        };
+        s.app
+            .db
+            .insert(
+                "ams_sensor_history",
+                json!({"printer_id":id,"ams_id":1,"humidity":h,"recorded_at":ts}),
+            )
+            .await
+            .unwrap();
+    }
+    let url = s.url(&format!("/api/v1/ams-history/{id}"));
+    let data = request(s.client.get(format!("{url}/1?hours=4")), 200).await;
+    let values = data["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["humidity"].as_f64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(values, [3., 2., 1.]);
+    assert_eq!(
+        request(s.client.delete(format!("{url}?days=1")), 200).await["deleted"],
+        2
+    );
+    assert_eq!(s.app.db.list("ams_sensor_history").await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn ams_writes_cannot_target_another_printers_serial() {
+    let s = Server::start().await;
+    let id = printer(&s, "bambu").await;
+    let other = printer(&s, "moonraker").await;
+    snapshot(
+        &s,
+        id,
+        json!({"connected":true,"ams":[{"id":"2","sn":"OWN"}]}),
+    )
+    .await;
+    snapshot(
+        &s,
+        other,
+        json!({"connected":true,"ams":[{"id":2,"serial_number":"OTHER"}]}),
+    )
+    .await;
+    let labels = |key| s.url(&format!("/api/v1/printers/{key}/ams-labels"));
+    let url = format!("{}/2", labels(id));
+    request(
+        s.client
+            .put(format!("{}/2", labels(other)))
+            .json(&json!({"label":"Protected","ams_serial":"OTHER"})),
+        200,
+    )
+    .await;
+    request(
+        s.client
+            .put(&url)
+            .json(&json!({"label":"Wrong","ams_serial":"OTHER"})),
+        403,
+    )
+    .await;
+    request(s.client.delete(format!("{url}?ams_serial=OTHER")), 403).await;
+    assert_eq!(
+        request(s.client.get(labels(other)), 200).await,
+        json!({"2":"Protected"})
+    );
+    request(
+        s.client
+            .put(&url)
+            .json(&json!({"label":"Mine","ams_serial":"OWN"})),
+        200,
+    )
+    .await;
+    request(s.client.delete(format!("{url}?ams_serial=OWN")), 200).await;
+    assert_eq!(request(s.client.get(labels(id)), 200).await, json!({}));
+}
+
+#[tokio::test]
+async fn profile_permissions_follow_each_target_before_dispatch() {
+    let s = Server::start().await;
+    let id = printer(&s, "bambu").await;
+    let creator = restricted_user(&s, "Creator", &["kprofiles:create"]).await;
+    let editor = restricted_user(&s, "Editor", &["kprofiles:update"]).await;
+    let new = json!({"nozzle_id":"HS00-0.4","nozzle_diameter":"0.4","filament_id":"PLA","name":"Copy","k_value":"0.02"});
+    let mut slot = new.clone();
+    slot["slot_id"] = json!(0);
+    let mut setting = new.clone();
+    setting["setting_id"] = json!("existing");
+    for (batch, body, allowed, denied) in [
+        (false, new.clone(), &creator, &editor),
+        (true, json!([new]), &creator, &editor),
+        (false, slot.clone(), &editor, &creator),
+        (false, setting.clone(), &editor, &creator),
+        (true, json!([slot, setting]), &editor, &creator),
+    ] {
+        let suffix = if batch { "/batch" } else { "" };
+        let url = s.url(&format!("/api/v1/printers/{id}/kprofiles{suffix}"));
+        let post = |token: &str| s.client.post(&url).bearer_auth(token).json(&body);
+        snapshot(&s, id, json!({"connected":true})).await;
+        with_device_reply(&s, post(allowed), 200, json!({"success":true})).await;
+        with_device_reply(&s, post(denied), 403, json!({"success":true})).await;
+    }
+    for token in [&creator, &editor] {
+        let req = s
+            .client
+            .post(s.url(&format!("/api/v1/printers/{id}/kprofiles/batch")))
+            .bearer_auth(token)
+            .json(&json!([new, setting]));
+        with_device_reply(&s, req, 403, json!({"success":true})).await;
+    }
+    assert_eq!(s.app.db.list("device_commands").await.unwrap().len(), 5);
 }

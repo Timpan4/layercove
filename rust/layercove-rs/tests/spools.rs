@@ -1,5 +1,34 @@
 use layercove_rs::spools::print_started;
-use layercove_rs::testing::Server;
+use layercove_rs::testing::Server as Listener;
+
+struct Server {
+    listener: Listener,
+    daemon_key: Arc<tokio::sync::OnceCell<String>>,
+}
+
+impl std::ops::Deref for Server {
+    type Target = Listener;
+    fn deref(&self) -> &Listener {
+        &self.listener
+    }
+}
+
+impl Server {
+    async fn start() -> Self {
+        Self {
+            listener: Listener::start().await,
+            daemon_key: Arc::default(),
+        }
+    }
+
+    async fn second_listener(&self) -> Self {
+        Self {
+            listener: Listener::with_app(self.app.clone()).await,
+            daemon_key: self.daemon_key.clone(),
+        }
+    }
+}
+
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -17,13 +46,27 @@ async fn print_finished(
 }
 
 async fn send(s: &Server, method: Method, path: &str, data: Value, expected: StatusCode) -> Value {
-    let res = s
-        .client
-        .request(method, s.url(&format!("/api/v1/{path}")))
-        .json(&data)
-        .send()
-        .await
-        .unwrap();
+    let daemon = method == Method::POST
+        && (path.ends_with("/register")
+            || path.ends_with("/heartbeat")
+            || path.ends_with("/command-result")
+            || path.ends_with("/update-status")
+            || path.ends_with("/result")
+            || path.ends_with("/tag-scanned")
+            || path.ends_with("/write-result"));
+    let mut request = s.client.request(method, s.url(&format!("/api/v1/{path}")));
+    if daemon {
+        let key = s
+            .daemon_key
+            .get_or_init(|| async {
+                layercove_rs::auth::bootstrap_kiosk(&s.app, "test-station", false)
+                    .await
+                    .unwrap()
+            })
+            .await;
+        request = request.header("x-api-key", key);
+    }
+    let res = request.json(&data).send().await.unwrap();
     let status = res.status();
     let text = res.text().await.unwrap();
     assert_eq!(status, expected, "{path} {text}");
@@ -48,7 +91,7 @@ async fn register(s: &Server) -> Value {
 #[tokio::test]
 async fn kiosk_delivery_and_calibration_across_listeners() {
     let a = Server::start().await;
-    let b = Server::with_app(a.app.clone()).await;
+    let b = a.second_listener().await;
     let device = register(&a).await;
     assert_eq!(device["online"], true);
     assert_eq!(device["display_brightness"], 100);
@@ -180,7 +223,7 @@ async fn kiosk_delivery_and_calibration_across_listeners() {
 async fn local_ndef_write_scan_and_scale() {
     let s = Server::start().await;
     register(&s).await;
-    let spool=s.app.db.insert("spool",json!({"material":"PLA","subtype":"Basic","brand":"Fixture","rgba":"123456FF","label_weight":1000,"core_weight":210,"nozzle_temp_min":205})).await.unwrap();
+    let spool=s.app.db.insert("spool",json!({"material":"PLA","subtype":"Basic","brand":"123456789012345é","rgba":"123456FF","label_weight":1000,"core_weight":210,"nozzle_temp_min":205})).await.unwrap();
     let id = spool["id"].as_i64().unwrap();
     post(
         &s,
@@ -199,6 +242,7 @@ async fn local_ndef_write_scan_and_scale() {
     assert_eq!(&data[0..9], &[0xe1, 0x10, 0x12, 0, 3, 126, 0xd2, 21, 102]);
     assert_eq!(&data[9..30], b"application/opentag3d");
     assert_eq!(&data[30..42], b"\x03\xe8PLA  Basic");
+    assert_eq!(&data[57..73], b"123456789012345 ");
     assert_eq!(&data[105..109], &[0x12, 0x34, 0x56, 0xff]);
     assert_eq!(&data[122..127], &[6, 214, 3, 232, 41]);
     post(
@@ -284,12 +328,20 @@ async fn consume(
     let s = store.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     s["used_weight"] =
         json!(s["used_weight"].as_f64().unwrap() + body["use_weight"].as_f64().unwrap());
+    if s["interrupt"] == true {
+        drop(store);
+        std::future::pending::<()>().await;
+        unreachable!();
+    }
     Ok(Json(s.clone()))
 }
 async fn create(State(data): State<Store>, Json(body): Json<Value>) -> Json<Value> {
     let mut store = data.lock().await;
     let id = store.keys().next_back().unwrap() + 1;
     let mut row = json!({"id":id,"filament":{"id":body["filament_id"],"name":"PLA Silk","weight":1000,"material":"PLA","color_hex":"#ABCDEF"},"used_weight":0});
+    if body["filament_id"] == 3 {
+        row["filament"]["weight"] = json!(500);
+    }
     row.as_object_mut()
         .unwrap()
         .extend(body.as_object().unwrap().clone());
@@ -302,6 +354,7 @@ async fn fixture(s: &Server) -> (Store, tokio::task::JoinHandle<()>) {
         json!({"id":8,"remaining_weight":650,"used_weight":100,"spool_weight":180,"filament":{"id":2,"material":"PLA","name":"PLA Silk","weight":1000,"color_hex":"#abcdef","spool_weight":250},"extra":{"other":"123","tag":"\"AAAAAAAA\""}}),
     )])));
     let fake = Router::new()
+        .route("/api/v1/filament", get(||async{Json(json!([{"id":2,"material":"PLA","name":"PLA Silk","weight":1000,"color_hex":"#abcdef"}]))}).post(|Json(mut f):Json<Value>|async move{f["id"]=json!(3);Json(f)}))
         .route("/api/v1/health", get(|| async { "OK" }))
         .route(
             "/api/v1/field/spool/{field}",
@@ -390,10 +443,11 @@ async fn external_inventory_protocol() {
     .await;
     assert_eq!(new["tag_uid"], "AB12CD34");
     assert_eq!(data.lock().await[&8]["extra"]["other"], "123");
+    register(&s).await;
     let found = post(
         &s,
         "nfc/tag-scanned",
-        json!({"device_id":"station","tag_uid":"ab12cd34"}),
+        json!({"device_id":"kiosk","tag_uid":"ab12cd34"}),
     )
     .await;
     assert_eq!(found["spool_id"], 8);
@@ -638,6 +692,38 @@ async fn explicit_weight_sync_and_rfid_sync_have_distinct_effects() {
     .await;
     assert_eq!(response, json!({"synced":1,"skipped":0}));
     assert_eq!(data.lock().await[&8]["remaining_weight"], 420.0);
+    let mut unknown = status.clone();
+    unknown["ams"][0]["tray"][0]["tag_uid"] = json!("BEEF1234");
+    s.app
+        .db
+        .set_setting("auto_add_unknown_rfid", "false")
+        .await
+        .unwrap();
+    s.app
+        .db
+        .update_where(
+            "printer_snapshots",
+            json!({"printer_id":pid}),
+            json!({"status":unknown}),
+        )
+        .await
+        .unwrap();
+    send(
+        &s,
+        Method::POST,
+        &format!("spoolman/sync/{pid}"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        s.app
+            .db
+            .list("spoolman_slot_assignments")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     data.lock().await.remove(&8);
     assert_eq!(
         send(
@@ -746,10 +832,20 @@ async fn print_accounting_respects_owner_and_remain_delta() {
 async fn anonymous_requests_cannot_read_or_change_spools_when_auth_is_enabled() {
     let s = Server::start().await;
     register(&s).await;
+    let anonymous = || {
+        s.client
+            .post(s.url("/api/v1/spoolbuddy/devices/kiosk/heartbeat"))
+            .json(&json!({}))
+            .send()
+    };
+    assert_eq!(anonymous().await.unwrap().status(), StatusCode::FORBIDDEN);
     s.app.db.set_setting("auth_enabled", "true").await.unwrap();
+    assert_eq!(
+        anonymous().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
     for (method, path) in [
         (Method::GET, "spoolbuddy/devices"),
-        (Method::POST, "spoolbuddy/devices/kiosk/heartbeat"),
         (Method::GET, "spoolman/status"),
         (Method::POST, "spoolman/inventory/spools"),
     ] {
@@ -812,7 +908,7 @@ async fn legacy_station_acknowledgements_keep_their_original_meaning() {
 #[tokio::test]
 async fn concurrent_links_across_listeners_leave_a_single_holder() {
     let a = Server::start().await;
-    let b = Server::with_app(a.app.clone()).await;
+    let b = a.second_listener().await;
     let (data, task) = fixture(&a).await;
     data.lock()
         .await
@@ -967,6 +1063,23 @@ async fn interrupted_plate_uses_extrusion_and_completed_refill_splits_by_layer()
     assert!((rows[&8]["used_weight"].as_f64().unwrap() - 105.96).abs() < 0.0001);
     assert_eq!(rows[&9]["used_weight"], 47.02);
     drop(rows);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file("Metadata/plate_1.gcode", options).unwrap();
+    zip.write_all(b"M82\nM620 S0A\nM73 L1\nG92 E900\nG1 E950\nG1 E1000\nM73 L2\nG1 E1100\n")
+        .unwrap();
+    zip.finish().unwrap();
+    s.app
+        .db
+        .update("print_archives", aid, json!({"filament_used_grams":50}))
+        .await
+        .unwrap();
+    print_started(&s.app, pid, aid, &status, Some(&json!([0])))
+        .await
+        .unwrap();
+    print_finished(&s.app, pid, aid, &status, false)
+        .await
+        .unwrap();
+    assert!((data.lock().await[&8]["used_weight"].as_f64().unwrap() - 130.96).abs() < 0.0001);
     task.abort();
     let _ = task.await;
 }
@@ -974,7 +1087,7 @@ async fn interrupted_plate_uses_extrusion_and_completed_refill_splits_by_layer()
 #[tokio::test]
 async fn first_registration_and_subsequent_heartbeats_share_only_the_public_key() {
     let a = Server::start().await;
-    let b = Server::with_app(a.app.clone()).await;
+    let b = a.second_listener().await;
     let station = register(&a).await;
     let public = send(
         &b,
@@ -994,4 +1107,337 @@ async fn first_registration_and_subsequent_heartbeats_share_only_the_public_key(
     let heartbeat = post(&b, "devices/kiosk/heartbeat", json!({})).await;
     assert_eq!(heartbeat["ssh_public_key"], public["public_key"]);
     assert!(!heartbeat.to_string().contains("PRIVATE KEY"));
+}
+
+#[tokio::test]
+async fn new_spool_uses_matching_nominal_weight() {
+    let s = Server::start().await;
+    let (_, task) = fixture(&s).await;
+    let spool = send(
+        &s,
+        Method::POST,
+        "spoolman/inventory/spools",
+        json!({"material":"PLA","subtype":"Silk","rgba":"ABCDEFFF","label_weight":500}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(spool["weight_used"], 0.0);
+    task.abort();
+}
+
+async fn bambu_job(s: &Server, grams: i32) -> (i64, i64) {
+    let p = s
+        .app
+        .db
+        .insert(
+            "printers",
+            json!({"provider":"bambu","name":"Test","serial_number":"TESTJOB"}),
+        )
+        .await
+        .unwrap();
+    let pid = p["id"].as_i64().unwrap();
+    let a=s.app.db.insert("print_archives",json!({"printer_id":pid,"filename":"job.3mf","file_path":"job.3mf","file_size":0,"filament_used_grams":grams})).await.unwrap();
+    (pid, a["id"].as_i64().unwrap())
+}
+
+#[tokio::test]
+async fn assignments_must_be_accountable() {
+    let s = Server::start().await;
+    let (_, task) = fixture(&s).await;
+    let (pid, _) = bambu_job(&s, 10).await;
+    for (ams, tray) in [(128, 1), (255, 2)] {
+        send(
+            &s,
+            Method::POST,
+            "spoolman/inventory/slot-assignments",
+            json!({"printer_id":pid,"ams_id":ams,"tray_id":tray,"spoolman_spool_id":8}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn late_assignment_and_changed_uid_do_not_charge_replacement() {
+    for (grams, assigned) in [(10, false), (0, false), (0, true)] {
+        let s = Server::start().await;
+        let (data, task) = fixture(&s).await;
+        let (pid, aid) = bambu_job(&s, grams).await;
+        let assign = || {
+            s.app.db.insert(
+                "spoolman_slot_assignments",
+                json!({"printer_id":pid,"ams_id":0,"tray_id":0,"spoolman_spool_id":8}),
+            )
+        };
+        let status = |remain, uid: &str| json!({"tray_now":0,"ams":[{"id":0,"tray":[{"id":0,"tag_uid":uid,"remain":remain}]}]});
+        if assigned {
+            assign().await.unwrap();
+        }
+        print_started(&s.app, pid, aid, &status(60, "BEEFBEEF"), None)
+            .await
+            .unwrap();
+        if !assigned {
+            assign().await.unwrap();
+        }
+        print_finished(
+            &s.app,
+            pid,
+            aid,
+            &status(50, if assigned { "CAFECAFE" } else { "BEEFBEEF" }),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(data.lock().await[&8]["used_weight"], 100);
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn registration_preserves_active_update_and_abandoned_claim_can_restart() {
+    let s = Server::start().await;
+    register(&s).await;
+    post(&s, "devices/kiosk/update", json!({})).await;
+    assert_eq!(register(&s).await["update_status"], "pending");
+    s.app
+        .db
+        .update_where(
+            "spoolbuddy_devices",
+            json!({"device_id":"kiosk"}),
+            json!({"update_status":"updating"}),
+        )
+        .await
+        .unwrap();
+    let station = register(&s).await;
+    assert_eq!(station["update_status"], "updating");
+    let lease = format!("_spools:update:{}", station["id"]);
+    s.app
+        .db
+        .set_setting(&lease, "4102444800:owner")
+        .await
+        .unwrap();
+    assert_eq!(
+        post(&s, "devices/kiosk/update", json!({})).await["status"],
+        "already_updating"
+    );
+    s.app.db.set_setting(&lease, "1:owner").await.unwrap();
+    assert_eq!(
+        post(&s, "devices/kiosk/update", json!({})).await["status"],
+        "ok"
+    );
+}
+
+#[tokio::test]
+async fn only_bound_station_can_receive_and_ack_commands() {
+    let s = Server::start().await;
+    let first = layercove_rs::auth::bootstrap_kiosk(&s.app, "first", false)
+        .await
+        .unwrap();
+    let other = layercove_rs::auth::bootstrap_kiosk(&s.app, "other", false)
+        .await
+        .unwrap();
+    let editor = send(
+        &s,
+        Method::POST,
+        "api-keys",
+        json!({"name":"Editor","can_manage_inventory":true}),
+        StatusCode::OK,
+    )
+    .await;
+    s.app.db.set_setting("auth_enabled", "true").await.unwrap();
+    let request = |key: &str, path: &str, data: Value| {
+        s.client
+            .post(s.url(&format!("/api/v1/spoolbuddy/{path}")))
+            .header("x-api-key", key)
+            .json(&data)
+            .send()
+    };
+    for (key, name) in [(&first, "a"), (&other, "b")] {
+        assert_eq!(
+            request(
+                key,
+                "devices/register",
+                json!({"device_id":name,"hostname":"test","ip_address":"192.0.2.1"})
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+    }
+    assert_eq!(
+        request(
+            &first,
+            "devices/a/system/config",
+            json!({"backend_url":"https://station.invalid","api_key":"synthetic"})
+        )
+        .await
+        .unwrap()
+        .status(),
+        200
+    );
+    for key in [other.as_str(), editor["key"].as_str().unwrap()] {
+        assert_eq!(
+            request(key, "devices/a/heartbeat", json!({}))
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            request(
+                key,
+                "devices/register",
+                json!({"device_id":"a","hostname":"test","ip_address":"192.0.2.2"})
+            )
+            .await
+            .unwrap()
+            .status(),
+            403
+        );
+        assert_eq!(
+            request(
+                key,
+                "devices/a/system/command-result",
+                json!({"command":"apply_system_config","success":true})
+            )
+            .await
+            .unwrap()
+            .status(),
+            403
+        );
+    }
+    assert_eq!(
+        request(
+            &first,
+            "devices/register",
+            json!({"device_id":"third","hostname":"test","ip_address":"192.0.2.3"})
+        )
+        .await
+        .unwrap()
+        .status(),
+        403
+    );
+    assert_eq!(
+        request(
+            &other,
+            "devices/a/system/command",
+            json!({"command":"shutdown"})
+        )
+        .await
+        .unwrap()
+        .status(),
+        403
+    );
+    let reply: Value = request(&first, "devices/a/heartbeat", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["pending_system_payload"]["api_key"], "synthetic");
+}
+
+#[tokio::test]
+async fn interrupted_delivery_resumes_only_unsent_debits() {
+    let s = Server::start().await;
+    let (data, task) = fixture(&s).await;
+    let (pid, aid) = bambu_job(&s, 50).await;
+    data.lock().await.get_mut(&8).unwrap()["interrupt"] = json!(true);
+    data.lock().await.insert(
+        9,
+        json!({"id":9,"used_weight":0,"filament":{"weight":1000}}),
+    );
+    for (tray, spool) in [(0, 8), (1, 9)] {
+        s.app
+            .db
+            .insert(
+                "spoolman_slot_assignments",
+                json!({"printer_id":pid,"ams_id":0,"tray_id":tray,"spoolman_spool_id":spool}),
+            )
+            .await
+            .unwrap();
+    }
+    let status = json!({"ams":[{"id":0,"tray":[{"id":0},{"id":1}]}],"total_layers":2,"tray_change_log":[[0,0],[1,1]]});
+    print_started(&s.app, pid, aid, &status, None)
+        .await
+        .unwrap();
+    let wait_debit = async |id: i64| {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if data.lock().await[&id]["used_weight"].as_f64().unwrap()
+                    > if id == 8 { 100. } else { 0. }
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    tokio::select! {
+        result=print_finished(&s.app,pid,aid,&status,true)=>panic!("unexpected finish {result:?}"),
+        ()=wait_debit(8)=>{}
+    }
+    let worker = tokio::spawn(layercove_rs::spools::worker(s.app.clone()));
+    wait_debit(9).await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let entries = s.app.db.list("app_metadata").await.unwrap();
+            let entry = entries
+                .iter()
+                .find(|r| r["key"].as_str().unwrap().starts_with("spoolman.finish."))
+                .unwrap();
+            let batch: Value = serde_json::from_str(entry["value"].as_str().unwrap()).unwrap();
+            assert_eq!(batch["debits"]["8"]["state"], "uncertain");
+            if batch["debits"]["9"]["state"] == "confirmed" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    assert_eq!(data.lock().await[&8]["used_weight"], 125.0);
+    assert_eq!(data.lock().await[&9]["used_weight"], 25.0);
+    task.abort();
+}
+
+#[tokio::test]
+async fn existing_station_needs_explicit_binding_and_keeps_calibration() {
+    let s = Server::start().await;
+    s.app.db.insert("spoolbuddy_devices",json!({"device_id":"legacy","hostname":"desk","ip_address":"192.0.2.1","tare_offset":321})).await.unwrap();
+    let key = layercove_rs::auth::bootstrap_kiosk(&s.app, "local", false)
+        .await
+        .unwrap();
+    let kid = s
+        .app
+        .db
+        .one("api_keys", json!({"name":"local"}))
+        .await
+        .unwrap()
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let register = |token: &str| {
+        s.client
+            .post(s.url("/api/v1/spoolbuddy/devices/register"))
+            .header("x-api-key", token)
+            .json(&json!({"device_id":"legacy","hostname":"desk","ip_address":"192.0.2.2"}))
+            .send()
+    };
+    assert_eq!(register(&key).await.unwrap().status(), 403);
+    layercove_rs::spools::bind_station(&s.app, "legacy", kid)
+        .await
+        .unwrap();
+    let device: Value = register(&key).await.unwrap().json().await.unwrap();
+    assert_eq!(device["tare_offset"], 321);
+    let rotated = layercove_rs::auth::bootstrap_kiosk(&s.app, "local", true)
+        .await
+        .unwrap();
+    assert_eq!(register(&key).await.unwrap().status(), 401);
+    assert_eq!(register(&rotated).await.unwrap().status(), 200);
 }

@@ -231,12 +231,13 @@ async fn ingest(app: &App, plugs: &[Value], msg: Publish) -> ApiResult<()> {
             .await?
             .map(|mut row| row["value"].take())
             .unwrap_or_else(|| json!({}));
+        let power = changes.get("power").and_then(Value::as_f64);
         merge(&mut reading, Value::Object(changes));
         reading["seen"] = json!(now());
         tx.upsert(STATE, key, json!({"value":reading,"updated_at":now()}))
             .await?;
         tx.commit().await?;
-        if let Some(watts) = reading["power"].as_f64() {
+        if let Some(watts) = power {
             plugs::check_alerts(app, &current, watts).await?;
         }
     }

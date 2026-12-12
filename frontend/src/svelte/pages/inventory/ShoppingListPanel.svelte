@@ -11,6 +11,8 @@
     Download,
     RotateCcw,
   } from '@lucide/svelte';
+  import { hasPermission } from '../../auth.svelte';
+  import { showToast } from '../../toast.svelte';
   import { api, type ShoppingListItem } from '../../../api/client';
   import CartLogisticsRow from './CartLogisticsRow.svelte';
   import { createMutation, queryClient } from './query.svelte';
@@ -41,56 +43,23 @@
     mutationFn: async ({
       id,
       status,
-      item,
       avgSpoolG,
     }: {
       id: number;
       status: 'pending' | 'purchased' | 'received';
-      item?: ShoppingListItem;
       avgSpoolG?: number;
     }) => {
-      await api.updateShoppingListStatus(id, status);
-      if (status === 'received' && item) {
-        // Add received spools to stock category
-        const spoolWeight = avgSpoolG ?? 1000;
-        const spoolBase: Parameters<typeof api.bulkCreateSpools>[0] = {
-          material: item.material,
-          subtype: item.subtype,
-          brand: item.brand,
-          label_weight: spoolWeight,
-          core_weight: 0,
-          core_weight_catalog_id: null,
-          color_name: item.color_name,
-          rgba: null,
-          extra_colors: null,
-          effect_type: null,
-          nozzle_temp_min: null,
-          nozzle_temp_max: null,
-          note: item.note ?? null,
-          tag_uid: null,
-          tray_uuid: null,
-          data_origin: 'manual',
-          tag_type: null,
-          cost_per_kg: null,
-          last_scale_weight: null,
-          last_weighed_at: null,
-          weight_used: 0,
-          slicer_filament: null,
-          slicer_filament_name: null,
-          added_full: null,
-          last_used: null,
-          encode_time: null,
-          category: 'Stock',
-          low_stock_threshold_pct: null,
-        };
-        await api.bulkCreateSpools(spoolBase, item.quantity_spools);
-        await api.removeFromShoppingList(id);
+      if (status === 'received') {
+        await api.receiveShoppingListItem(id, avgSpoolG);
+      } else {
+        await api.updateShoppingListStatus(id, status);
       }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['shopping-list'] });
-      queryClient.invalidateQueries({ queryKey: ['spools'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory-spools'] });
     },
+    onError: (error) => showToast(error.message || t('forecast.failedSaveSettings'), 'error'),
   });
   // Build a forecast lookup keyed by (material||subtype||brand)
   const forecastMap = $derived.by(() => {
@@ -106,13 +75,12 @@
     })),
   );
   // Items where stock break before replenishment is detected
-  const breakAlerts = $derived.by(() =>
-    cartForecasts.filter(({ forecast: f }) => {
-      if (!f || f.dailyRateG === null) return false;
-      // Stock runs out before the lead time window ends
-      return f.stockBreakAlert || (f.daysRemaining !== null && f.daysRemaining <= f.effectiveLeadTimeDays);
-    }),
-  );
+  const breakAlerts = $derived(cartForecasts.filter(({ forecast }) => forecast?.stockBreakAlert));
+  function csvCell(value: string | number) {
+    const raw = String(value);
+    const safe = /^[=+@\t\r-]/.test(raw) ? "'" + raw : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
   function downloadCsv() {
     const headers = [
       t('forecast.qty'),
@@ -144,10 +112,10 @@
         i.status,
         i.note ?? '',
       ]
-        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+        .map(csvCell)
         .join(',');
     });
-    const csv = [headers.join(','), ...rows].join('\n');
+    const csv = [headers.map(csvCell).join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -332,15 +300,15 @@
                       {#if isPurchased}<RotateCcw class="w-4 h-4" />{:else}<CreditCard class="w-4 h-4" />{/if}
                     </button>
 
-                    <button
+                    {#if hasPermission('inventory:update')}<button
                       onclick={() =>
-                        statusMutation.mutate({ id: item.id, status: 'received', item, avgSpoolG })}
+                        statusMutation.mutate({ id: item.id, status: 'received', avgSpoolG })}
                       disabled={isMutating || !isPurchased || isReceived}
                       title={t('forecast.markReceived')}
                       class="p-1.5 rounded transition-colors text-bambu-green/50 hover:text-bambu-green disabled:opacity-30"
                     >
                       <PackageCheck class="w-4 h-4" />
-                    </button>
+                    </button>{/if}
 
                     <button
                       onclick={() => onRemove(item.id)}

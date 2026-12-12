@@ -174,7 +174,8 @@
 
       const reorderTriggerDate = daysUntilROP !== null ? addDays(today, Math.max(0, daysUntilROP)) : null;
       const stockBreakAlert =
-        daysRemaining !== null && effectiveLeadTimeDays > 0 && daysRemaining <= effectiveLeadTimeDays;
+        dailyRateG !== null && dailyRateG > 0 && effectiveLeadTimeDays > 0 &&
+        totalRemainingG / dailyRateG <= effectiveLeadTimeDays;
       const reorderAlert = !stockBreakAlert && daysUntilROP !== null && daysUntilROP <= 0;
 
       return {
@@ -216,8 +217,10 @@
           vb = [b.group.material, b.group.subtype ?? '', b.group.brand ?? ''].join(' ').toLowerCase();
           break;
         case 'used':
-          va = a.totalUsedG;
-          vb = b.totalUsedG;
+          if (a.dailyRateG === null) return b.dailyRateG === null ? 0 : 1;
+          if (b.dailyRateG === null) return -1;
+          va = a.dailyRateG;
+          vb = b.dailyRateG;
           break;
         case 'days_left':
           va = a.daysRemaining ?? 999999;
@@ -273,13 +276,18 @@
           {#if alertsOpen}<ChevronUp class="w-3.5 h-3.5" />{:else}<ChevronDown class="w-3.5 h-3.5" />{/if}
         </button>{/if}
 
-      {#if canWrite}<GlobalLeadTimeSetting
+      {#if hasPermission('settings:update')}<GlobalLeadTimeSetting
           value={globalLeadTime}
-          onSave={(v) => {
-            api.updateSettings({ forecast_global_lead_time_days: v }).then(() => {
-              queryClient.invalidateQueries({ queryKey: ['settings'] });
+          onSave={async (v) => {
+            try {
+              await api.updateSettings({ forecast_global_lead_time_days: v });
+              void queryClient.invalidateQueries({ queryKey: ['settings'] });
               showToast(t('forecast.globalLeadTimeSaved'), 'success');
-            });
+              return true;
+            } catch {
+              showToast(t('forecast.failedSaveSettings'), 'error');
+              return false;
+            }
           }}
         />{/if}
 
@@ -329,7 +337,7 @@
 
     {#if alertsOpen && alerts.length > 0}<div class="space-y-2">
         {#each alerts as f (f.group.key)}
-          <AlertBanner forecast={f} onCart={() => (cartModal = f)} />
+          <AlertBanner forecast={f} onCart={canWrite ? () => (cartModal = f) : undefined} />
         {/each}
       </div>{/if}
 
@@ -424,11 +432,11 @@
         </div>
       </div>{/if}
 
-    {#if cartModal}<AddToCartModal
+    {#if cartModal && canWrite}<AddToCartModal
         forecast={cartModal}
         onClose={() => (cartModal = null)}
         onAdd={(item) => {
-          api
+          return api
             .addToShoppingList(item)
             .then(() => {
               queryClient.invalidateQueries({ queryKey: ['shopping-list'] });

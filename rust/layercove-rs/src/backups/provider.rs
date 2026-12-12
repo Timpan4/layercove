@@ -4,7 +4,7 @@ use super::collect::Files;
 use crate::{ApiError, ApiResult};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{
-    Client, Method,
+    Method,
     header::{AUTHORIZATION, HeaderValue},
 };
 use serde_json::{Value, json};
@@ -148,7 +148,7 @@ impl Target {
 
 pub(super) struct Repository<'a> {
     target: &'a Target,
-    http: Client,
+    http: crate::network::Client,
     auth: HeaderValue,
 }
 
@@ -221,6 +221,7 @@ impl Repository<'_> {
         let mut req = self
             .http
             .request(method, url)
+            .map_err(|_| "Invalid Git provider endpoint")?
             .header(AUTHORIZATION, self.auth.clone())
             .header("Accept", "application/json")
             .header("User-Agent", "Layercove-Backup")

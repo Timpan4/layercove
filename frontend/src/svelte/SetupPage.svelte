@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Info } from '@lucide/svelte';
+  import { checkPasswordComplexity } from '../utils/password';
   import { api } from '../api/client';
   import { t } from './i18n';
   import { refreshAuth } from './auth.svelte';
@@ -19,7 +20,7 @@
     if (authEnabled && (adminUsername || adminPassword)) {
       if (!adminUsername || !adminPassword) return showToast($t('setup.toast.enterBothCredentials'), 'error');
       if (adminPassword !== confirmPassword) return showToast($t('setup.toast.passwordsDoNotMatch'), 'error');
-      if (adminPassword.length < 6) return showToast($t('setup.toast.passwordTooShort'), 'error');
+      if (checkPasswordComplexity(adminPassword)) return showToast($t('settings.passwordRequirements'), 'error');
     }
     saving = true;
     try {
@@ -116,11 +117,12 @@
                 bind:value={adminPassword}
                 class="block w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
                 placeholder={$t('setup.adminPasswordPlaceholder')}
-                minlength={6}
+                minlength={8}
                 autocomplete="new-password"
               />
             </div>
 
+            <p class="text-xs text-bambu-gray">{$t('settings.passwordRequirements')}</p>
             {#if adminPassword}
               <div>
                 <label for="confirm-password" class="block text-sm font-medium text-white mb-2">
@@ -132,7 +134,7 @@
                   bind:value={confirmPassword}
                   class="block w-full px-4 py-3 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors"
                   placeholder={$t('setup.confirmPasswordPlaceholder')}
-                  minlength={6}
+                  minlength={8}
                   autocomplete="new-password"
                 />
               </div>

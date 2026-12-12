@@ -34,6 +34,7 @@
         backendUrl.trim(),
         apiToken.trim() || undefined,
       );
+      apiToken = '';
       systemMsg = { type: 'ok', text: t('spoolbuddy.settings.systemQueued', 'Config queued.') };
     } catch (e) {
       systemMsg = { type: 'error', text: e instanceof Error ? e.message : t('common.error', 'Error') };
@@ -119,6 +120,7 @@
         {t('spoolbuddy.settings.systemConfig', 'Backend & Auth')}
       </h3>
       <input
+        disabled={systemBusy}
         value={backendUrl}
         oninput={(e) => (backendUrl = e.currentTarget.value)}
         placeholder="http://192.168.1.100:5000"
@@ -126,6 +128,7 @@
       />
       <div class="flex gap-2">
         <input
+          disabled={systemBusy}
           type="password"
           value={apiToken}
           oninput={(e) => (apiToken = e.currentTarget.value)}

@@ -146,8 +146,10 @@ pub(super) async fn preheat(
     loop {
         let live = validated_status(app, pid, item).await?;
         let temps = &live["temperatures"];
-        let at_target = temps["bed"].as_i64().is_some_and(|t| t >= bed - 2)
-            && temps["chamber"].as_i64().is_none_or(|t| t >= chamber - 2);
+        let at_target = temps["bed"].as_f64().is_some_and(|t| t >= (bed - 2) as f64)
+            && temps["chamber"]
+                .as_f64()
+                .is_none_or(|t| t >= (chamber - 2) as f64);
         let time = Instant::now();
         if (at_target || time >= deadline) && soaking.is_none() {
             soaking = Some(time + Duration::from_secs(soak.into()));

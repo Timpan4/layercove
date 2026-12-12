@@ -5,6 +5,8 @@
   type Point = { time: number; value: number | null; target?: number | null };
   let {
     points,
+    start,
+    end,
     label,
     unit,
     color,
@@ -15,6 +17,8 @@
     axisColor,
   }: {
     points: Point[];
+    start: number;
+    end: number;
     label: string;
     unit: string;
     color: string;
@@ -31,8 +35,6 @@
   const right = $derived(Math.max(width - 28, left + 10));
   const top = 14;
   const bottom = 236;
-  const start = $derived(points[0]?.time ?? 0);
-  const end = $derived(points.at(-1)?.time ?? 0);
   const range = $derived.by(() => {
     if (unit === '%') return { min: 0, max: 100 };
     let min = Infinity;
@@ -50,13 +52,27 @@
   });
   const x = (time: number) => left + ((time - start) / Math.max(1, end - start)) * (right - left);
   const y = (value: number) => bottom - ((value - range.min) / (range.max - range.min)) * (bottom - top);
-  const line = (key: 'value' | 'target') =>
-    points
-      .flatMap((p) => {
-        const value = p[key];
-        return value == null ? [] : [x(p.time) + ',' + y(value)];
-      })
-      .join(' ');
+  function segments(key: 'value' | 'target') {
+    const result: { x: number; y: number }[][] = [];
+    let segment: (typeof result)[number] | undefined;
+    for (const point of points) {
+      const value = point[key];
+      if (value == null || !Number.isFinite(value)) {
+        segment = undefined;
+        continue;
+      }
+      if (!segment) {
+        segment = [];
+        result.push(segment);
+      }
+      segment.push({ x: x(point.time), y: y(value) });
+    }
+    return result;
+  }
+  const lines = $derived([
+    { color, segments: segments('value'), dashed: false },
+    ...(targetColor ? [{ color: targetColor, segments: segments('target'), dashed: true }] : []),
+  ]);
   const ticks = $derived(Math.max(2, Math.floor((right - left) / 86)));
   const active = $derived.by(() => {
     if (cursor === null) return;
@@ -116,18 +132,20 @@
       {#if threshold >= range.min && threshold <= range.max}
         <line x1={left} x2={right} y1={y(threshold)} y2={y(threshold)} {stroke} stroke-dasharray="5 5" />
         <text x={right - 8} y={y(threshold) - 4} fill={stroke} font-size="10" text-anchor="end">
-          {index ? 'Fair' : 'Good'}
+          {index ? $t('printers.wifiSignal.fair') : $t('printers.wifiSignal.good')}
         </text>
       {/if}
     {/each}
-    <polyline points={line('value')} fill="none" stroke={color} stroke-width="2" />
-    {#if targetColor}<polyline
-        points={line('target')}
-        fill="none"
-        stroke={targetColor}
-        stroke-dasharray="5 5"
-        stroke-width="2"
-      />{/if}
+    {#each lines as line}
+      {#each line.segments as segment}
+        {#if segment.length === 1}
+          <circle cx={segment[0].x} cy={segment[0].y} r="3" fill={line.color} />
+        {:else}
+          <polyline points={segment.map((p) => p.x + ',' + p.y).join(' ')} fill="none"
+            stroke={line.color} stroke-dasharray={line.dashed ? '5 5' : undefined} stroke-width="2" />
+        {/if}
+      {/each}
+    {/each}
     {#if active}
       <line x1={x(active.time)} x2={x(active.time)} y1={top} y2={bottom} stroke={axisColor} />
       {#if active.value != null}<circle cx={x(active.time)} cy={y(active.value)} r="4" fill={color} />{/if}

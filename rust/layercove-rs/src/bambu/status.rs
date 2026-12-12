@@ -67,18 +67,9 @@ fn identity(v: &Value) -> Option<String> {
 }
 
 async fn store(app: &App, id: i64, s: &Value, changed: bool) -> ApiResult<()> {
-    app.db
-        .upsert(
-            "printer_snapshots",
-            json!({"printer_id":id}),
-            json!({"status":s,"updated_at":crate::now()}),
-        )
-        .await?;
-    if changed {
-        app.publish(json!({"type":"printer_status","printer_id":id,"data":s}))
-            .await?;
-    }
-    Ok(())
+    let mut tx = app.db.begin().await?;
+    tx.store_status(id, s, changed).await?;
+    tx.commit().await
 }
 
 pub(super) async fn offline(app: &App, id: i64) -> ApiResult<()> {
@@ -115,6 +106,7 @@ pub(super) struct State {
     snapshot: Value,
     persisted: Value,
     versions: HashMap<i64, Value>,
+    print_error: Option<u32>,
     queued: bool,
     bootstrap: bool,
 }
@@ -154,6 +146,7 @@ impl State {
             snapshot: s,
             persisted: Value::Null,
             versions: HashMap::new(),
+            print_error: None,
             queued: false,
             bootstrap: true,
         })
@@ -241,16 +234,15 @@ impl State {
         s["filename"] = s["current_print"].clone();
         let running = active(text(&s["state"]));
         if running {
-            if let Some(plate) = text(&s["gcode_file"])
-                .rsplit('/')
-                .next()
-                .and_then(|v| v.strip_prefix("plate_"))
-                .and_then(|v| v.strip_suffix(".gcode"))
-                .and_then(|v| v.parse::<u32>().ok())
-                .filter(|n| *n > 0)
-            {
-                s["current_plate_id"] = json!(plate);
-            }
+            s["current_plate_id"] = json!(
+                text(&s["gcode_file"])
+                    .rsplit('/')
+                    .next()
+                    .and_then(|v| v.strip_prefix("plate_"))
+                    .and_then(|v| v.strip_suffix(".gcode"))
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|n| *n > 0)
+            );
             if s["gcode_file"].is_string() {
                 s["cover_url"] = json!(format!("/api/v1/printers/{}/cover", device.id));
             }
@@ -288,8 +280,8 @@ impl State {
             Value::Null
         };
         sensors(s, d, report, &device.model);
-        ams::apply(s, d, report, &self.versions);
-        errors(s, d, &device.serial);
+        ams::apply(s, d, report, &self.versions, &device.model);
+        errors(s, d, &device.serial, &mut self.print_error);
         d["command"] == "push_status"
             || d["gcode_state"].is_string()
             || [
@@ -356,9 +348,6 @@ impl State {
                     s["provider_correlation_id"] = job["provider_correlation_id"].clone();
                     if active(&state) {
                         s["current_archive_id"] = job["archive_id"].clone();
-                        if s["current_plate_id"].is_null() {
-                            s["current_plate_id"] = job["plate_id"].clone();
-                        }
                     }
                 } else if s["provider_correlation_id"].is_null() {
                     s["provider_correlation_id"] = json!(
@@ -406,6 +395,7 @@ fn sensors(s: &mut Value, d: &Value, report: &Value, model: &str) {
     let device = &d["device"];
     let extruders = list(&device["extruder"]["info"]);
     let dual = extruders.len() > 1
+        || extruders.iter().any(|e| int(&e["id"]) == Some(1))
         || d["right_nozzle_diameter"].is_string()
         || list(&s["nozzles"]).len() > 1;
     if dual
@@ -491,7 +481,13 @@ fn sensors(s: &mut Value, d: &Value, report: &Value, model: &str) {
         }
     }
     if dual {
-        for (ext, key) in extruders.iter().zip(["nozzle_2", "nozzle"]) {
+        for (i, ext) in extruders.iter().enumerate() {
+            let key = match int(&ext["id"]) {
+                Some(0) => "nozzle_2",
+                Some(1) => "nozzle",
+                None if ext["id"].is_null() && i < 2 => ["nozzle_2", "nozzle"][i],
+                _ => continue,
+            };
             packed(t, key, &ext["temp"]);
         }
     }
@@ -630,7 +626,7 @@ fn sensors(s: &mut Value, d: &Value, report: &Value, model: &str) {
     }
 }
 
-fn errors(s: &mut Value, d: &Value, serial: &str) {
+fn errors(s: &mut Value, d: &Value, serial: &str, print_error: &mut Option<u32>) {
     static CATALOG: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("hms_actions.json")).expect("bundled HMS actions")
     });
@@ -685,11 +681,61 @@ fn errors(s: &mut Value, d: &Value, serial: &str) {
             add(a, c, false);
         }
     }
-    if let Some(n) = int(&d["print_error"])
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| n & 0xffff >= 0x4000)
-    {
+    if d.get("print_error").is_some() {
+        *print_error = int(&d["print_error"])
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| n & 0xffff >= 0x4000);
+    }
+    if let Some(n) = *print_error {
         add(n, n & 0xffff, true);
     }
     s["hms_errors"] = Value::Array(faults);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sparse_extruder_temperatures_follow_hardware_id() {
+        let mut s = json!({"temperatures":{},"nozzles":[{},{}]});
+        for info in [
+            json!([{"id":1,"temp":210},{"id":0,"temp":190}]),
+            json!([{"id":"1","temp":(225<<16)+211}]),
+        ] {
+            sensors(
+                &mut s,
+                &json!({"device":{"extruder":{"info":info}}}),
+                &Value::Null,
+                "H2D",
+            );
+        }
+        let t = &s["temperatures"];
+        assert_eq!(t["nozzle"], 211);
+        assert_eq!(t["nozzle_target"], 225);
+        assert_eq!(t["nozzle_2"], 190);
+    }
+    #[tokio::test]
+    async fn print_error_survives_hms_refresh_and_temporary_duplicate() {
+        let server = crate::testing::Server::start().await;
+        let d = Device {
+            id: 1,
+            model: "H2D".into(),
+            serial: "TEST01".into(),
+            host: String::new(),
+            code: String::new(),
+            dual: true,
+        };
+        let mut state = State::new(&server.app, &d).await.unwrap();
+        for report in [
+            json!({"print_error":0x03004001}),
+            json!({"hms":[{"attr":"03000000","code":"4001"}]}),
+            json!({"hms":[]}),
+        ] {
+            state.apply(&json!({"print":report}), &d);
+            assert_eq!(list(&state.snapshot["hms_errors"]).len(), 1);
+        }
+        assert_eq!(state.snapshot["hms_errors"][0]["full_code"], "03004001");
+        state.apply(&json!({"print":{"print_error":0}}), &d);
+        assert_eq!(state.snapshot["hms_errors"], json!([]));
+    }
 }

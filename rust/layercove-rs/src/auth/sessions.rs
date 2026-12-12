@@ -29,25 +29,41 @@ async fn setup(Extension(app): Extension<App>, Json(data): Json<Value>) -> ApiRe
         .ok_or_else(|| ApiError::invalid("auth_enabled is required"))?;
     optional_text(&data, "admin_username", 100)?;
     optional_text(&data, "admin_password", 256)?;
+    let configured = || {
+        ApiError::forbidden(
+            "Authentication is already configured. Use the admin panel to modify auth settings.",
+        )
+    };
+    if enabled(app.db.setting("auth_enabled").await?) {
+        return Err(configured());
+    }
+    let missing = || {
+        ApiError::bad(
+            "Admin username and password are required when enabling authentication (no admin users exist)",
+        )
+    };
+    let prepared = if enable
+        && app
+            .db
+            .one("users", json!({"role":"admin"}))
+            .await?
+            .is_none()
+    {
+        let username = data["admin_username"].as_str().ok_or_else(missing)?;
+        let password = data["admin_password"].as_str().ok_or_else(missing)?;
+        complexity(password, 8).map_err(|e| ApiError::bad(e.detail))?;
+        Some((username, hash_password(password).await?))
+    } else {
+        None
+    };
     let mut tx = app.db.begin().await?;
     if enabled(tx.setting("auth_enabled").await?) {
-        return Err(ApiError::forbidden(
-            "Authentication is already configured. Use the admin panel to modify auth settings.",
-        ));
+        return Err(configured());
     }
     let create = enable && tx.one("users", json!({"role":"admin"})).await?.is_none();
     if create {
-        let (Some(username), Some(password)) = (
-            data["admin_username"].as_str(),
-            data["admin_password"].as_str(),
-        ) else {
-            return Err(ApiError::bad(
-                "Admin username and password are required when enabling authentication (no admin users exist)",
-            ));
-        };
-        complexity(password, 0).map_err(|e| ApiError::bad(e.detail))?;
+        let (username, hash) = prepared.ok_or_else(missing)?;
         accounts::unique(&mut tx, None, Some(username), None).await?;
-        let hash = hash_password(password).await?;
         let admin=tx.insert("users",json!({"username":username,"password_hash":hash,"role":"admin","auth_source":"local","is_active":true})).await?;
         let group = tx
             .one("groups", json!({"name":"Administrators"}))
@@ -170,7 +186,7 @@ fn https_endpoint(headers: &HeaderMap) -> bool {
     trusted_peer(headers) && header_value(headers, "x-forwarded-proto") == Some("https")
 }
 
-fn https(headers: &HeaderMap) -> bool {
+pub(crate) fn https(headers: &HeaderMap) -> bool {
     https_endpoint(headers)
         || header_value(headers, "origin").is_some_and(|s| s.starts_with("https://"))
 }
@@ -203,7 +219,7 @@ pub(super) fn guard_csrf(app: &App, headers: &HeaderMap, active: bool) -> ApiRes
     Ok(())
 }
 
-fn set_cookie(
+pub(crate) fn set_cookie(
     res: &mut Response,
     name: &str,
     value: &str,
@@ -238,7 +254,7 @@ fn encode(app: &App, claims: &Value) -> ApiResult<String> {
 const MEDIA: &str = "layercove-media";
 const KEY_MEDIA: &str = "layercove-api-key-media";
 
-fn decode(app: &App, token: &str, media: bool) -> ApiResult<Value> {
+pub(super) fn decode(app: &App, token: &str, media: bool) -> ApiResult<Value> {
     let key = DecodingKey::from_secret(app.jwt_secret.as_bytes())
         .map_err(|_| ApiError::internal("Invalid signing key"))?;
     let mut validation = Validation::new(Algorithm::HS256);
@@ -268,18 +284,23 @@ fn decode(app: &App, token: &str, media: bool) -> ApiResult<Value> {
     Ok(claims)
 }
 
-async fn from_claims(app: &App, claims: &Value) -> ApiResult<Actor> {
+pub(super) async fn check_revocation(app: &App, jti: &str) -> ApiResult<()> {
     if app
         .db
         .one(
             "auth_ephemeral_tokens",
-            json!({"token_type":"revoked_jti","token":claims["jti"]}),
+            json!({"token_type":"revoked_jti","token":jti}),
         )
         .await?
         .is_some()
     {
         return Err(invalid_credentials());
     }
+    Ok(())
+}
+
+async fn from_claims(app: &App, claims: &Value) -> ApiResult<Actor> {
+    check_revocation(app, claims["jti"].as_str().ok_or_else(invalid_credentials)?).await?;
     let user = app
         .db
         .one("users", json!({"username":claims["sub"]}))
@@ -331,7 +352,7 @@ pub(super) async fn media_actor(app: &App, token: &str) -> ApiResult<Actor> {
     from_claims(app, &claims).await
 }
 
-pub(super) fn fingerprint(key: &Value) -> ApiResult<String> {
+pub(crate) fn fingerprint(key: &Value) -> ApiResult<String> {
     Ok(hex::encode(Sha256::digest(
         required(key, "key_hash")?.as_bytes(),
     )))
@@ -518,11 +539,14 @@ async fn me(
 ) -> ApiResult<Json<Value>> {
     if let Some(kid) = actor.api_key_id {
         let key = app.db.get("api_keys", kid).await?;
-        // Historical kiosk presentation only. The request Actor is always scoped.
-        let perms: BTreeSet<_> = permissions::all().collect();
-        return Ok(Json(
-            json!({"id":0,"username":format!("api-key:{}",required(&key,"key_prefix")?),"email":null,"role":"admin","is_active":true,"is_admin":true,"auth_source":"local","groups":[],"permissions":perms,"created_at":key["created_at"]}),
-        ));
+        let is_kiosk = is_kiosk(&app, &key).await?;
+        let permissions: BTreeSet<_> = actor.permissions.iter().collect();
+        return Ok(Json(json!({
+            "id":0,"username":format!("api-key:{}",required(&key,"key_prefix")?),
+            "email":null,"role":"user","is_active":true,"is_admin":false,
+            "auth_source":"api_key","is_kiosk":is_kiosk,
+            "groups":[],"permissions":permissions,"created_at":key["created_at"]
+        })));
     }
     let user = app
         .db

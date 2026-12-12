@@ -274,6 +274,24 @@ fn decoded_name(raw: &str) -> Option<String> {
     let name = name.rsplit(['/', '\\']).next()?;
     (name.to_lowercase().ends_with(".3mf") && check_name(name).is_ok()).then(|| name.to_owned())
 }
+async fn cached(
+    app: &App,
+    actor: &Actor,
+    model: u64,
+    profile: u64,
+) -> ApiResult<Option<Json<Value>>> {
+    let source = canonical(model, Some(profile));
+    if let Some(row) = app
+        .db
+        .find(FILES, json!({"deleted_at":null,"source_url":source}))
+        .await?
+        .into_iter()
+        .find(|r| visible(actor, r))
+    {
+        return Ok(Some(imported(&row, profile, true)));
+    }
+    Ok(None)
+}
 pub(super) async fn import(
     Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
@@ -284,15 +302,16 @@ pub(super) async fn import(
         return Err(ApiError::invalid("Invalid model or profile ID"));
     }
     storage::folder(&app, input.folder_id).await?;
+    if let Some(profile) = input.profile_id
+        && let Some(hit) = cached(&app, &actor, input.model_id, profile).await?
+    {
+        return Ok(hit);
+    }
     let token = cloud_token(&app, &actor).await?.ok_or_else(|| {
         ApiError::unauthorized("Downloading files from MakerWorld requires a Bambu Cloud login")
     })?;
     let path = format!("design-service/design/{}", input.model_id);
     let design = get(&app, &path, Some(&token), None).await?;
-    let model = design["modelId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(upstream)?;
     let profile = if let Some(pid) = input
         .profile_id
         .or_else(|| first_profile(&design["instances"]))
@@ -303,6 +322,15 @@ pub(super) async fn import(
         first_profile(&envelope["hits"])
             .ok_or_else(|| ApiError::new(502, "MakerWorld returned no instances for this model"))?
     };
+    if input.profile_id.is_none()
+        && let Some(hit) = cached(&app, &actor, input.model_id, profile).await?
+    {
+        return Ok(hit);
+    }
+    let model = design["modelId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(upstream)?;
     let source = canonical(input.model_id, Some(profile));
     let manifest = get(
         &app,
@@ -312,15 +340,6 @@ pub(super) async fn import(
     )
     .await?;
     let url = cdn(manifest["url"].as_str().ok_or_else(upstream)?, true)?;
-    if let Some(row) = app
-        .db
-        .find(FILES, json!({"deleted_at":null,"source_url":source}))
-        .await?
-        .into_iter()
-        .find(|r| visible(&actor, r))
-    {
-        return Ok(imported(&row, profile, true));
-    }
     let name = decoded_name(string(&manifest, "name"))
         .or_else(|| decoded_name(url.path()))
         .unwrap_or_else(|| format!("makerworld-{}.3mf", input.model_id));

@@ -335,7 +335,7 @@ async fn reset(
     if let Some(user) = tx.one("users", json!({"id":uid})).await? {
         tx.update("users", uid, json!({"password_changed_at":now()}))
             .await?;
-        for kind in ["pre_auth", "email_otp_setup", "oidc_exchange"] {
+        for kind in ["pre_auth", "email_otp_setup", "oidc_exchange", "totp_setup"] {
             tx.delete_where(
                 TOKENS,
                 json!({"username":user["username"],"token_type":kind}),

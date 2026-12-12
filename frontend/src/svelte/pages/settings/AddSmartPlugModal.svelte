@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import {
     X,
     Save,
@@ -93,6 +94,9 @@
 
   let restStatusUrl = $state(untrack(() => plug?.rest_status_url || ''));
 
+  const maskedRest = $derived(
+    [restStatusUrl, restHeaders, restOnUrl, restOffUrl].some(value => value.trim() === '********'),
+  );
   let restStatusPath = $state(untrack(() => plug?.rest_status_path || ''));
 
   let restStatusOnValue = $state(untrack(() => plug?.rest_status_on_value || ''));
@@ -204,7 +208,7 @@
   const { data: settings } = $derived(settingsRequest.current);
 
   // Check if HA is properly configured
-  const haConfigured = $derived(!!(settings?.ha_enabled && settings?.ha_url && settings?.ha_token));
+  const haConfigured = $derived(!!(settings?.ha_enabled && settings?.ha_url && (settings.ha_token || settings.ha_token_set)));
 
   // Debounce search input
   $effect(() => {
@@ -259,75 +263,60 @@
   }));
   const { data: haSensorEntities } = $derived(haSensorEntitiesRequest.current);
 
-  // Close on Escape key and cleanup scan polling
-  $effect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      if (scanPollRef) {
-        clearInterval(scanPollRef);
-      }
-    };
-  });
+  let scanGeneration = 0;
+  function cancelPolling() {
+    scanGeneration++;
+    if (scanPollRef) clearTimeout(scanPollRef);
+    scanPollRef = null;
+  }
+  onMount(() => cancelPolling);
 
-  // Start scanning for Tasmota devices (auto-detects network)
-  const startScan = async () => {
+  async function startScan() {
+    cancelPolling();
+    const generation = scanGeneration;
     isScanning = true;
     discoveredDevices = [];
     scanProgress = { scanned: 0, total: 0 };
     error = null;
 
+    const failed = (cause: unknown) => {
+      if (generation !== scanGeneration) return;
+      isScanning = false;
+      error = cause instanceof Error ? cause.message : $t('smartPlugs.failedToStartScan');
+    };
+    async function poll() {
+      try {
+        const status = await api.getTasmotaScanStatus();
+        if (generation !== scanGeneration) return;
+        const devices = await api.getDiscoveredTasmotaDevices();
+        if (generation !== scanGeneration) return;
+        scanProgress = { scanned: status.scanned, total: status.total };
+        discoveredDevices = devices;
+        isScanning = status.running;
+        if (status.running) scanPollRef = setTimeout(poll, 500);
+      } catch (cause) {
+        failed(cause);
+      }
+    }
     try {
       await api.startTasmotaScan();
-
-      // Poll function to fetch status and devices
-      const pollStatus = async () => {
-        try {
-          const status = await api.getTasmotaScanStatus();
-          scanProgress = { scanned: status.scanned, total: status.total };
-
-          const devices = await api.getDiscoveredTasmotaDevices();
-          discoveredDevices = devices;
-
-          if (!status.running) {
-            isScanning = false;
-            if (scanPollRef) {
-              clearInterval(scanPollRef);
-              scanPollRef = null;
-            }
-          }
-        } catch (e) {
-          console.error('Polling error:', e);
-        }
-      };
-
-      // Poll immediately, then every 500ms
-      await pollStatus();
-      scanPollRef = setInterval(pollStatus, 500);
-    } catch (err) {
-      isScanning = false;
-      const errorMsg =
-        err instanceof Error ? err.message : typeof err === 'string' ? err : JSON.stringify(err);
-      error = errorMsg || $t('smartPlugs.failedToStartScan');
+      if (generation === scanGeneration) await poll();
+    } catch (cause) {
+      failed(cause);
     }
-  };
+  }
 
-  // Stop scanning
-  const stopScan = async () => {
+  async function stopScan() {
+    cancelPolling();
+    const generation = scanGeneration;
     try {
       await api.stopTasmotaScan();
-    } catch {
-      // Ignore stop errors
+    } catch (cause) {
+      if (generation === scanGeneration && cause instanceof Error) error = cause.message;
+    } finally {
+      if (generation === scanGeneration) isScanning = false;
     }
-    isScanning = false;
-    if (scanPollRef) {
-      clearInterval(scanPollRef);
-      scanPollRef = null;
-    }
-  };
+  }
 
   // Select a discovered device
   const selectDevice = (device: DiscoveredTasmotaDevice) => {
@@ -358,7 +347,7 @@
     mutationFn: (data: SmartPlugCreate) => api.createSmartPlug(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
-      // Also invalidate printer card HA entity queries
+      queryClient.invalidateQueries({ queryKey: ['smartPlugByPrinter'] });
       queryClient.invalidateQueries({ queryKey: ['scriptPlugsByPrinter'] });
       onClose();
     },
@@ -372,7 +361,7 @@
     mutationFn: (data: SmartPlugUpdate) => api.updateSmartPlug(plug!.id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['smart-plugs'] });
-      // Also invalidate printer card HA entity queries
+      queryClient.invalidateQueries({ queryKey: ['smartPlugByPrinter'] });
       queryClient.invalidateQueries({ queryKey: ['scriptPlugsByPrinter'] });
       onClose();
     },
@@ -473,15 +462,15 @@
       rest_energy_multiplier: plugType === 'rest' ? parseFloat(restEnergyMultiplier) || 1 : 1,
       username: plugType === 'tasmota' ? username.trim() || null : null,
       password: plugType === 'tasmota' ? password.trim() || null : null,
-      printer_id: printerId,
+      printer_id: plugType === 'mqtt' ? null : printerId,
       // Power alerts
       power_alert_enabled: powerAlertEnabled,
       power_alert_high: powerAlertHigh ? parseFloat(powerAlertHigh) : null,
       power_alert_low: powerAlertLow ? parseFloat(powerAlertLow) : null,
       // Schedule
-      schedule_enabled: scheduleEnabled,
-      schedule_on_time: scheduleOnTime || null,
-      schedule_off_time: scheduleOffTime || null,
+      schedule_enabled: plugType !== 'mqtt' && scheduleEnabled,
+      schedule_on_time: plugType === 'mqtt' ? null : scheduleOnTime || null,
+      schedule_off_time: plugType === 'mqtt' ? null : scheduleOffTime || null,
       // Visibility
       show_in_switchbar: showInSwitchbar,
       show_on_printer_card: showOnPrinterCard,
@@ -497,16 +486,7 @@
   const isPending = $derived(createMutation.isPending || updateMutation.isPending);
 </script>
 
-<div
-  role="presentation"
-  class="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4"
-  onclick={onClose}
->
-  <div
-    role="presentation"
-    class="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md max-h-[90vh] flex flex-col"
-    onclick={(e) => e.stopPropagation()}
-  >
+<Modal label={isEditing ? $t('smartPlugs.editTitle') : $t('smartPlugs.addTitle')} close={onClose} class="flex flex-col">
     <!-- Header -->
     <div
       class="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary flex-shrink-0"
@@ -1662,15 +1642,20 @@
           </div>
 
           <!-- Test Connection -->
-          {#if restOnUrl.trim() || restOffUrl.trim()}<div class="flex gap-2">
+          {#if restStatusUrl.trim() && (maskedRest || ![restOnUrl.trim(), restOffUrl.trim()].includes(restStatusUrl.trim()))}
+            {#if maskedRest}<p class="text-xs text-bambu-gray">{$t('smartPlugs.reenterRest')}</p>{/if}
+            <div class="flex gap-2">
               <Button
                 type="button"
                 variant="secondary"
+                disabled={maskedRest}
                 onclick={async () => {
+                  if (maskedRest) return;
                   testResult = null;
                   try {
-                    const url = restOnUrl.trim() || restOffUrl.trim();
-                    const result = await api.testRESTConnection(url, restMethod, restHeaders.trim() || null);
+                    const result = await api.testRESTConnection(
+                      restStatusUrl.trim(), restHeaders.trim() || null, restOnUrl.trim(), restOffUrl.trim(),
+                    );
                     testResult = { success: result.success };
                     if (!result.success) {
                       error = result.error || $t('smartPlugs.addSmartPlug.connectionFailed');
@@ -1717,7 +1702,7 @@
               type="button"
               variant="secondary"
               onclick={() => testMutation.mutate()}
-              disabled={!ipAddress.trim() || testMutation.isPending}
+              disabled={!ipAddress.trim() || password.trim() === '********' || testMutation.isPending}
             >
               {#if testMutation.isPending}<Loader2 class="w-4 h-4 animate-spin" />{:else}<Wifi
                   class="w-4 h-4"
@@ -1727,7 +1712,9 @@
           </div>
         </div>{/if}
 
-      <!-- Test Result - only show for Tasmota -->
+      {#if plugType === 'tasmota' && password.trim() === '********'}
+          <p class="text-sm text-bambu-gray">{$t('smartPlugs.reenterPassword', 'Re-enter the password to test the connection.')}</p>
+        {/if}
       {#if plugType === 'tasmota' && testResult}<div
           class={`p-3 rounded-lg flex items-center gap-2 ${
             testResult.success
@@ -2006,5 +1993,4 @@
         </Button>
       </div>
     </form>
-  </div>
-</div>
+</Modal>

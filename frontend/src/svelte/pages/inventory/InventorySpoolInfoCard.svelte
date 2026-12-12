@@ -112,7 +112,7 @@
       : null,
   );
   const handleSyncWeight = async () => {
-    if (liveScaleWeight === null) return;
+    if (syncing || liveScaleWeight === null) return;
     const roundedLiveWeight = Math.round(Math.max(0, liveScaleWeight));
     syncing = true;
     try {
@@ -191,6 +191,7 @@
             <AlertTriangle class="w-3.5 h-3.5" />
             <button
               onclick={handleSyncWeight}
+              disabled={syncing}
               class="p-1 hover:bg-green-500/20 rounded transition-colors text-green-500"
               title={t('spoolbuddy.dashboard.syncWeight', 'Sync Weight')}
             >

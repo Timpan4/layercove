@@ -11,7 +11,7 @@
   import { createQuery, createMutation, queryClient } from './inventory/query.svelte';
   import { showToast } from '../toast.svelte';
   import { t as translations } from '../i18n';
-  import { tagsEquivalent } from './inventory/SpoolBuddyDashboardTypes';
+  import { normalizeHexTag, tagsEquivalent } from './inventory/SpoolBuddyDashboardTypes';
   import { createQueries } from './fleet/queries.svelte';
 
   const deviceState = observeKioskState();
@@ -95,6 +95,7 @@
     mutationFn: (spoolId: number) => api.unassignSpoolmanSlot(spoolId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments-all'] });
       void queryClient.invalidateQueries({ queryKey: ['spoolman-inventory-spools'] });
     },
     onError: () => showToast(t('inventory.unassignFailed', 'Failed to unassign spool'), 'error'),
@@ -109,7 +110,7 @@
   let quickAddBusy = $state.raw(false);
   let justLinkedSpool = $state.raw<InventorySpool | null>(null);
   // Track current tag from state
-  const currentTagId = $derived(sbState.matchedSpool?.tag_uid ?? sbState.unknownTagUid ?? null);
+  const currentTagId = $derived(sbState.matchedSpool?.tag_uid || sbState.unknownTagUid || sbState.unknownTrayUuid || null);
   const currentWeight = $derived(sbState.weight);
   const weightStable = $derived(sbState.weightStable);
   // Stabilized scale display: only update when change exceeds threshold to prevent bouncing
@@ -134,8 +135,12 @@
       if (byId) return byId;
     }
     if (!displayedTagId) return null;
-    const byTag = spools.find((s) => tagsEquivalent(s.tag_uid, displayedTagId));
-    if (byTag) return byTag;
+    const uid = normalizeHexTag(displayedTagId);
+    if (!uid) return null;
+    const exact = spools.filter((s) => normalizeHexTag(s.tag_uid) === uid || normalizeHexTag(s.tray_uuid) === uid);
+    if (exact.length) return exact.length === 1 ? exact[0] : null;
+    const candidates = spools.filter((s) => tagsEquivalent(s.tag_uid, uid));
+    if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
     // A newly linked tray UUID may not match the tag until the next scan.
     return justLinkedSpool;
   });
@@ -146,6 +151,16 @@
       ? spoolmanSlotAssignments.some((a) => a.spoolman_spool_id === effectiveModalSpool.id)
       : false,
   );
+  // A dialog is valid only for the scan and spool it was opened against.
+  const scanTarget = $derived(JSON.stringify([currentTagId, sbState.deviceId, sbState.unknownTrayUuid,
+    effectiveModalSpool?.id, spoolmanMode]));
+  $effect.pre(() => {
+    void scanTarget;
+    void selectedPrinterId;
+    showLinkModal = false;
+    showAssignAmsModal = false;
+    showQuickAddModal = false;
+  });
   // Untagged spools for the Link feature
   const untaggedSpools = $derived.by(() => {
     return spoolmanMode
@@ -184,7 +199,8 @@
     hiddenTagId = displayedTagId;
   };
   const handleLinkTagToSpool = async (spool: InventorySpool) => {
-    if (!displayedTagId) return;
+    if (!spoolmanSettings || !displayedTagId || currentTagId !== displayedTagId) return;
+    const target = scanTarget;
     try {
       if (spoolmanMode) {
         const tag_uid = sbState.unknownTagUid || undefined;
@@ -200,7 +216,7 @@
           showToast(t('spoolman.linkFailed'), 'error');
           return;
         }
-        justLinkedSpool = updated;
+        if (scanTarget === target) justLinkedSpool = updated;
         showToast(t('spoolman.linkSuccess'), 'success');
       } else {
         await api.linkTagToSpool(spool.id, {
@@ -214,11 +230,20 @@
       console.error('Failed to link tag:', e);
       showToast(t('spoolman.linkFailed'), 'error');
     } finally {
-      showLinkModal = false;
+      if (scanTarget === target) showLinkModal = false;
     }
   };
   const handleQuickAddToInventory = async () => {
-    if (!displayedTagId) return;
+    if (!spoolmanSettings || quickAddBusy || !displayedTagId || currentTagId !== displayedTagId) return;
+    const target = scanTarget;
+    const tag_uid = sbState.unknownTagUid?.trim() || undefined;
+    const tray_uuid = !tag_uid ? sbState.unknownTrayUuid?.trim() || undefined : undefined;
+    const tag = tag_uid ?? tray_uuid;
+    if (!tag || (spoolmanMode && (!/^[a-f0-9]+$/i.test(tag) || /^0+$/.test(tag) ||
+        (tag_uid ? tag.length < 8 || tag.length > 30 : tag.length !== 32)))) {
+      showToast(t('inventory.tagLinkFailed'), 'error');
+      return;
+    }
     quickAddBusy = true;
     try {
       const weight = liveWeight ?? displayedWeight;
@@ -253,10 +278,11 @@
           category: null,
           low_stock_threshold_pct: null,
         });
-        await api.linkTagToSpoolmanSpool(created.id, {
-          tag_uid: sbState.unknownTagUid || undefined,
-          tray_uuid: !sbState.unknownTagUid && sbState.unknownTrayUuid ? sbState.unknownTrayUuid : undefined,
-        });
+        try {
+          await api.linkTagToSpoolmanSpool(created.id, { tag_uid, tray_uuid });
+        } catch {
+          showToast(`#${created.id} · ${t('inventory.tagLinkFailed')}`, 'error');
+        }
       } else {
         await api.createSpool({
           material: 'PLA',
@@ -278,8 +304,8 @@
           added_full: null,
           last_used: null,
           encode_time: null,
-          tag_uid: displayedTagId,
-          tray_uuid: null,
+          tag_uid: tag_uid ?? null,
+          tray_uuid: tray_uuid ?? null,
           data_origin: 'spoolbuddy',
           tag_type: 'generic',
           cost_per_kg: null,
@@ -294,7 +320,7 @@
       console.error('Failed to quick-add spool:', msg);
       showToast(msg || t('spoolbuddy.errors.quickAddFailed', 'Failed to add spool'), 'error');
     } finally {
-      showQuickAddModal = false;
+      if (scanTarget === target) showQuickAddModal = false;
       quickAddBusy = false;
       refetchSpools();
     }
@@ -474,8 +500,8 @@
               onSyncWeight={() => refetchSpools()}
               onAssignToAms={() => (showAssignAmsModal = true)}
               isAssigned={isSpoolAssigned}
-              onUnassignFromAms={isSpoolAssigned && displayedSpool?.id != null
-                ? () => displayedSpool && unassignSpoolMutation.mutate(displayedSpool.id)
+              onUnassignFromAms={isSpoolAssigned && effectiveModalSpool.id != null
+                ? () => effectiveModalSpool && unassignSpoolMutation.mutate(effectiveModalSpool.id)
                 : undefined}
               onClose={handleCloseSpoolCard}
             />{:else if currentTagId && displayedTagId && !displayedSpool && !sbState.matchedSpool && hiddenTagId !== displayedTagId}<UnknownTagCard
@@ -490,7 +516,7 @@
     </div>
   </div>
 
-  {#if effectiveModalSpool && displayedTagId}<AssignToAmsModal
+  {#if effectiveModalSpool && displayedTagId && showAssignAmsModal}<AssignToAmsModal
       isOpen={showAssignAmsModal}
       onClose={() => (showAssignAmsModal = false)}
       spool={effectiveModalSpool}
@@ -498,7 +524,7 @@
       {spoolmanMode}
     />{/if}
 
-  {#if displayedTagId}<LinkSpoolModal
+  {#if displayedTagId && showLinkModal}<LinkSpoolModal
       isOpen={showLinkModal}
       onClose={() => (showLinkModal = false)}
       tagId={displayedTagId}

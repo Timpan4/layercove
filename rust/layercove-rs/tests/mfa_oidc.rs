@@ -59,7 +59,7 @@ async fn provider_settings_redaction_autologin_and_icons() {
     assert_eq!(resp.status(), 201);
     let provider = resp.json::<Value>().await.unwrap();
     assert!(provider.get("client_secret").is_none());
-    assert_eq!(provider["issuer_url"], "https://provider.invalid");
+    assert_eq!(provider["issuer_url"], "https://provider.invalid/");
     assert_eq!(provider["has_icon"], false);
     let id = provider["id"].as_i64().unwrap();
     let row = db.get("oidc_providers", id).await.unwrap();
@@ -199,12 +199,13 @@ fn idp(issuer: String) -> Router {
         let mut header = Header::new(Algorithm::ES256);
         header.kid = Some("test".into());
         let mut claims = json!({
-            "iss":format!("{issuer}/"),"sub":"demo","aud":"test-app","email":"Example@Example.Invalid",
+            "iss":issuer,"sub":"demo","aud":"test-app","email":"Example@Example.Invalid",
             "email_verified":true,"exp":Utc::now().timestamp()+120,"nonce":nonce,"preferred_username":"demo"
         });
         match scenario {
             "nonce" => claims["nonce"] = json!("mismatched"),
             "aud" => claims["aud"] = json!("different-app"),
+            "slash" => claims["iss"] = json!(format!("{issuer}/")),
             "issuer" => claims["iss"] = json!("https://other.invalid"),
             "exp" => claims["exp"] = json!(Utc::now().timestamp() - 1),
             "unverified" => {
@@ -261,6 +262,7 @@ async fn oidc_authorize_callback_and_single_use_exchange() {
         "nonce",
         "aud",
         "issuer",
+        "slash",
         "exp",
         "new",
         "other_subject",
@@ -290,25 +292,68 @@ async fn oidc_authorize_callback_and_single_use_exchange() {
                 .await
                 .unwrap();
         }
-        let body = client
+        let authorization = client
             .get(&authorize)
             .send()
             .await
             .unwrap()
             .error_for_status()
-            .unwrap()
-            .json::<Value>()
-            .await
             .unwrap();
+        let cookie = authorization.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            cookie.contains("HttpOnly")
+                && cookie.contains("SameSite=Lax")
+                && cookie.contains("Max-Age=600")
+        );
+        let cookie = cookie.split(';').next().unwrap();
+        let body = authorization.json::<Value>().await.unwrap();
         let uri = url::Url::parse(body["auth_url"].as_str().unwrap()).unwrap();
         let q: HashMap<_, _> = uri.query_pairs().collect();
         assert_eq!(q["code_challenge_method"], "S256");
         let code = format!("{}.{}.{scenario}", q["code_challenge"], q["nonce"]);
         let params = [("state", q["state"].as_ref()), ("code", code.as_str())];
-        let resp = client.get(&callback).query(&params).send().await.unwrap();
+        let missing = client.get(&callback).query(&params).send().await.unwrap();
+        assert!(
+            missing.headers()["location"]
+                .to_str()
+                .unwrap()
+                .ends_with("?oidc_error=invalid_state")
+        );
+        let wrong = client
+            .get(&callback)
+            .header(
+                "Cookie",
+                format!("{}=different", cookie.split_once('=').unwrap().0),
+            )
+            .query(&params)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            wrong.headers()["location"]
+                .to_str()
+                .unwrap()
+                .ends_with("?oidc_error=invalid_state")
+        );
+        let resp = client
+            .get(&callback)
+            .header("Cookie", cookie)
+            .query(&params)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(resp.status(), 302);
         let location = resp.headers()["location"].to_str().unwrap();
-        let replay = client.get(&callback).query(&params).send().await.unwrap();
+        let replay = client
+            .get(&callback)
+            .header("Cookie", cookie)
+            .query(&params)
+            .send()
+            .await
+            .unwrap();
         assert!(
             replay.headers()["location"]
                 .to_str()
@@ -317,7 +362,7 @@ async fn oidc_authorize_callback_and_single_use_exchange() {
         );
         let expected = match scenario {
             "nonce" => Some("nonce_mismatch"),
-            "aud" | "issuer" | "exp" => Some("token_validation_failed"),
+            "aud" | "issuer" | "slash" | "exp" => Some("token_validation_failed"),
             "unverified" | "other_subject" => Some("no_linked_account"),
             _ => None,
         };
@@ -438,4 +483,75 @@ async fn oidc_authorize_callback_and_single_use_exchange() {
     }
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn linked_provider_keeps_issuer() {
+    let s = Server::start().await;
+    let provider = s
+        .client
+        .post(s.url(PROVIDERS))
+        .json(&config("Linked"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let user = s
+        .app
+        .db
+        .insert(
+            "users",
+            json!({"username":"Tester","role":"user","auth_source":"oidc","is_active":true}),
+        )
+        .await
+        .unwrap();
+    s.app
+        .db
+        .insert(
+            "user_oidc_links",
+            json!({"provider_id":provider["id"],"user_id":user["id"],"provider_user_id":"subject"}),
+        )
+        .await
+        .unwrap();
+    let url = s.url(&format!("{PROVIDERS}/{}", provider["id"]));
+    assert_eq!(
+        s.client
+            .put(&url)
+            .json(&json!({"issuer_url":"https://other.invalid"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        s.client
+            .put(&url)
+            .json(&json!({"name":"Renamed"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+}
+
+#[tokio::test]
+async fn discovery_must_identify_configured_issuer() {
+    let s = Server::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let router = idp(format!("{issuer}/"));
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let provider=s.app.db.insert("oidc_providers",json!({"name":"Mismatch","issuer_url":issuer,"client_id":"test-app","client_secret":"example-only","scopes":"openid","is_enabled":true})).await.unwrap();
+    let response = s
+        .client
+        .get(s.url(&format!("/api/v1/auth/oidc/authorize/{}", provider["id"])))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    task.abort();
 }

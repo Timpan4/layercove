@@ -37,7 +37,7 @@ impl Slot {
         self.validate()
     }
     pub fn validate(self) -> ApiResult<()> {
-        if !matches!(self.ams_id,0..=7|128..=191|255) || !(0..=3).contains(&self.tray_id) {
+        if accounting::global(self.ams_id, self.tray_id).is_none() {
             return Err(ApiError::invalid("Invalid AMS or tray ID"));
         }
         Ok(())

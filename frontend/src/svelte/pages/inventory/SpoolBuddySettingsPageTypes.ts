@@ -20,7 +20,7 @@ export function formatDateTime(iso: string | null): string {
 }
 
 export const BLANK_OPTIONS = [
-  { label: 'Off', value: 0 },
+  { value: 0 },
   { label: '1m', value: 60 },
   { label: '2m', value: 120 },
   { label: '5m', value: 300 },

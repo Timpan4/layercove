@@ -15,7 +15,7 @@ pub(super) fn routes(r: &mut Router) {
 async fn insert(
     app: &App,
     kind: &str,
-    minutes: i64,
+    expires: DateTime<Utc>,
     username: Option<&str>,
     nonce: Option<&str>,
     api_key_id: Option<i64>,
@@ -34,7 +34,7 @@ async fn insert(
         "auth_ephemeral_tokens",
         json!({
             "token_type":kind,"token":raw,"username":username,"nonce":nonce,
-            "challenge_id":fingerprint,"expires_at":Utc::now()+Duration::minutes(minutes)
+            "challenge_id":fingerprint,"expires_at":expires
         }),
     )
     .await?;
@@ -46,7 +46,7 @@ pub async fn slicer_download_token(app: &App, resource: &str, id: i64) -> ApiRes
     insert(
         app,
         "slicer_download",
-        5,
+        Utc::now() + Duration::minutes(5),
         None,
         Some(&format!("{resource}:{id}")),
         None,
@@ -89,7 +89,7 @@ pub async fn camera_stream_token(app: &App, actor: &Actor) -> ApiResult<String> 
     insert(
         app,
         "camera_stream",
-        60,
+        Utc::now() + Duration::hours(1),
         Some(&owner),
         uid.as_deref(),
         actor.api_key_id,
@@ -100,15 +100,36 @@ pub async fn camera_stream_token(app: &App, actor: &Actor) -> ApiResult<String> 
 async fn ws_token(
     Extension(app): Extension<App>,
     Extension(actor): Extension<Actor>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     actor.require("websocket:connect")?;
-    let binding = actor.api_key_id.map(|kid| format!("api_key:{kid}"));
+    let mut expires = Utc::now() + Duration::hours(1);
+    let binding = if let Some(kid) = actor.api_key_id {
+        format!("api_key:{kid}")
+    } else if actor.auth_enabled {
+        let session = sessions::decode(
+            &app,
+            session_token(&headers).ok_or_else(invalid_credentials)?,
+            false,
+        )?;
+        let exp = session["exp"]
+            .as_i64()
+            .and_then(|t| DateTime::from_timestamp(t, 0))
+            .ok_or_else(invalid_credentials)?;
+        expires = expires.min(exp);
+        format!(
+            "session:{}",
+            session["jti"].as_str().ok_or_else(invalid_credentials)?
+        )
+    } else {
+        return Ok(Json(json!({"token":random_token()})));
+    };
     let token = insert(
         &app,
         "websocket",
-        60,
+        expires,
         actor.username.as_deref(),
-        binding.as_deref(),
+        Some(&binding),
         actor.api_key_id,
     )
     .await?;
@@ -168,6 +189,12 @@ pub(super) async fn websocket_actor(app: &App, token: &str) -> ApiResult<Actor> 
     let actor = if let Some(kid) = key_binding(&row["nonce"]) {
         bound_key(app, &row, kid).await?
     } else {
+        let jti = row["nonce"]
+            .as_str()
+            .and_then(|v| v.strip_prefix("session:"))
+            .filter(|v| !v.is_empty())
+            .ok_or_else(invalid_credentials)?;
+        sessions::check_revocation(app, jti).await?;
         let name = row["username"]
             .as_str()
             .filter(|s| !s.is_empty())

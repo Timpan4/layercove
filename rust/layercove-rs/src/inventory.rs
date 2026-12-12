@@ -25,6 +25,7 @@ mod spools;
 pub use accounting::record_usage;
 pub use assignments::worker;
 pub use catalog::seed;
+pub(crate) use preset::guard_assignment;
 
 const READ: &str = "inventory:read";
 const UPDATE: &str = "inventory:update";

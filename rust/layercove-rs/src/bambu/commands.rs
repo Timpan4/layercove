@@ -272,7 +272,7 @@ pub(super) fn build(op: &str, p: &Value, model: &str, status: &Value) -> ApiResu
 fn print_options(p: &Value) -> ApiResult<Plan> {
     let enabled = required_flag(&p["enabled"])?;
     let module = input(p, "module_name")?;
-    let halt = flag(&p["print_halt"], true)?;
+    let halt = flag(&p["print_halt"], true)? && p["sensitivity"] != "never_halt";
     let sensitivity = p["sensitivity"].as_str().unwrap_or("medium");
     if !matches!(sensitivity, "low" | "medium" | "high" | "never_halt") {
         return Err(invalid());
@@ -289,7 +289,7 @@ fn print_options(p: &Value) -> ApiResult<Plan> {
         | "pileup_detector"
         | "clump_detector"
         | "airprint_detector" => {
-            let mut xcam = json!({"command":"xcam_control_set","sequence_id":sequence(),"module_name":module,"control":enabled,"enable":enabled,"print_halt":true});
+            let mut xcam = json!({"command":"xcam_control_set","sequence_id":sequence(),"module_name":module,"control":enabled,"enable":enabled,"print_halt":halt});
             if sensitivity != "never_halt" {
                 xcam["halt_print_sensitivity"] = json!(sensitivity);
             }
@@ -458,7 +458,7 @@ fn hms(p: &Value) -> ApiResult<Plan> {
         "DISABLE_PURIFICATION" => json!({"command":"close_air_filt"}),
         "CHECK_ASSISTANT" | "JUMP_TO_LIVEVIEW" | "OK_JUMP_RACK" | "REMOVE_CLOSE_BTN"
         | "LOAD_VIRTUAL_TRAY" | "CANCLE" | "DBL_CHECK_CANCEL" => {
-            return Ok((vec![], success("HMS action executed")));
+            return Ok((vec![], success("No printer command required")));
         }
         _ => return Err(invalid()),
     };
@@ -469,7 +469,10 @@ fn hms(p: &Value) -> ApiResult<Plan> {
         messages.push(json!({"system":{"command":"uiop","name":"print_error","action":"close","source":1,"type":"dialog","err":code.to_ascii_uppercase(),"sequence_id":"0"}}));
         messages.push(refresh);
     }
-    Ok((messages, success("HMS action executed")))
+    Ok((
+        messages,
+        json!({"success":true,"confirmed":false,"message":"Broker received HMS action. Printer execution unconfirmed."}),
+    ))
 }
 
 const GENERIC: &[(&str, &str)] = &[

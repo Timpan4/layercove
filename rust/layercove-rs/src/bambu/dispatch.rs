@@ -9,7 +9,12 @@ pub(super) fn job_id(correlation: &str) -> Option<String> {
     Some((uuid.as_u128() % 2_147_483_647).max(1).to_string())
 }
 
-pub(super) fn remote_name(input: &str) -> ApiResult<String> {
+pub(super) fn remote_name(correlation: &str) -> Option<String> {
+    let uuid = Uuid::parse_str(correlation).ok()?;
+    Some(format!("lc-{uuid}.3mf"))
+}
+
+fn display_name(input: &str) -> ApiResult<String> {
     let mut stem = ftp::filename(input)?;
     while let Some(s) = stem
         .strip_suffix(".gcode.3mf")
@@ -20,7 +25,7 @@ pub(super) fn remote_name(input: &str) -> ApiResult<String> {
     if stem.is_empty() || stem.len() > 251 || stem.contains(['<', '>', '"', '|', '*']) {
         return Err(ApiError::bad("Invalid print filename"));
     }
-    Ok(format!("{}.3mf", stem.replace(' ', "_")))
+    Ok(stem.to_owned())
 }
 
 fn indices(raw: &Value) -> ApiResult<Option<Vec<i64>>> {
@@ -53,7 +58,14 @@ fn indices(raw: &Value) -> ApiResult<Option<Vec<i64>>> {
         .map(Some)
 }
 
-fn project(device: &Device, name: &str, id: &str, options: &Value) -> ApiResult<Value> {
+fn project(
+    model: &str,
+    dual: bool,
+    name: &str,
+    display: &str,
+    id: &str,
+    options: &Value,
+) -> ApiResult<Value> {
     let plate = match &options["plate_id"] {
         Value::Null => 1,
         n => n
@@ -63,37 +75,34 @@ fn project(device: &Device, name: &str, id: &str, options: &Value) -> ApiResult<
     };
     let bed = flag(&options["bed_levelling"], true)?;
     let flow = flag(&options["flow_cali"], false)?;
-    let vibration =
-        flag(&options["vibration_cali"], true)? && !matches!(device.model.as_str(), "P2S" | "N7");
-    let offset = device.dual && flag(&options["nozzle_offset_cali"], false)?;
+    let vibration = flag(&options["vibration_cali"], true)? && !matches!(model, "P2S" | "N7");
+    let offset = dual && flag(&options["nozzle_offset_cali"], false)?;
     let mut body = json!({"sequence_id":"20000","command":"project_file","param":format!("Metadata/plate_{plate}.gcode"),
         "url":format!("ftp://{name}"),"file":name,"md5":"","bed_type":"auto","timelapse":flag(&options["timelapse"],false)?,
         "bed_leveling":bed,"auto_bed_leveling":u8::from(bed),"flow_cali":flow,"vibration_cali":vibration,
         "layer_inspect":flag(&options["layer_inspect"],false)?,"use_ams":flag(&options["use_ams"],true)?,
         "cfg":"0","extrude_cali_flag":u8::from(flow),"extrude_cali_manual_mode":0,"nozzle_offset_cali":u8::from(offset),
-        "subtask_name":name.replace(".3mf","").replace(".gcode",""),"profile_id":"0","project_id":id,"task_id":id,"subtask_id":id});
+        "subtask_name":display,"profile_id":"0","project_id":id,"task_id":id,"subtask_id":id});
     if let Some(mapping) = indices(&options["ams_mapping"])? {
         let mut flat = Vec::new();
         let mut detail = Vec::new();
         for tray in mapping {
             let (index, ams, slot) = match tray {
                 -1 => (-1, 255, 255),
-                254 | 255 => (-1, if device.dual { tray } else { 255 }, 0),
+                254 | 255 => (-1, if dual { tray } else { 255 }, 0),
                 128..=253 => (tray, tray, 0),
                 _ => (tray, tray / 4, tray % 4),
             };
             flat.push(index);
             detail.push(json!({"ams_id":ams,"slot_id":slot}));
         }
-        if !device.dual && !flat.is_empty() && flat.iter().all(|i| *i < 0) {
+        if !dual && !flat.is_empty() && flat.iter().all(|i| *i < 0) {
             body["use_ams"] = json!(false);
         }
         body["ams_mapping"] = json!(flat);
         body["ams_mapping2"] = json!(detail);
     }
-    if device.dual
-        && let Some(mapping) = indices(&options["nozzle_mapping"])?
-    {
+    if dual && let Some(mapping) = indices(&options["nozzle_mapping"])? {
         body["nozzle_mapping"] = json!(mapping);
     }
     Ok(json!({"print":body}))
@@ -144,9 +153,10 @@ pub(super) async fn execute(
     device: &Device,
     ports: Ports,
     payload: &Value,
+    live_dual: bool,
 ) -> ApiResult<Value> {
     let options = &payload["options"];
-    let name = remote_name(text(&payload["filename"]))?;
+    let display = display_name(text(&payload["filename"]))?;
     let start = match payload.get("start") {
         Some(Value::Bool(b)) => *b,
         None => false,
@@ -157,7 +167,16 @@ pub(super) async fn execute(
         v => text(v).to_owned(),
     };
     let id = job_id(&correlation).ok_or_else(|| ApiError::invalid("Invalid dispatch identity"))?;
-    let command = project(device, &name, &id, options)?;
+    let name =
+        remote_name(&correlation).ok_or_else(|| ApiError::invalid("Invalid dispatch identity"))?;
+    let command = project(
+        &device.model,
+        device.dual || live_dual,
+        &name,
+        &display,
+        &id,
+        options,
+    )?;
     let path = app.file(crate::required(payload, "file_path")?)?;
     if start {
         check_start(app, device, options, &correlation).await?;

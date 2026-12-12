@@ -16,7 +16,7 @@
   import FilterDropdown from './FilterDropdown.svelte';
   import PresetColumn from './PresetColumn.svelte';
   import OrcaPresetDetailModal from './OrcaPresetDetailModal.svelte';
-  let { settings, lastSyncTime, onRefresh, isRefreshing, t }: OrcaCloudProfilesViewProps = $props();
+  let { settings, scope, lastSyncTime, onRefresh, isRefreshing, t }: OrcaCloudProfilesViewProps = $props();
   let searchQuery = $state('');
   let filterType = $state<ProfileType>('all');
   let filterNozzle = $state('all');
@@ -107,7 +107,11 @@
         { value: 'printer', label: t('profiles.cloudView.filters.printer'), count: settings.printer.length },
         { value: 'process', label: t('profiles.cloudView.filters.process'), count: settings.process.length },
       ]}
-      onChange={(v) => (filterType = v as ProfileType)}
+      onChange={(v) => {
+        filterType = v as ProfileType;
+        if (v !== 'all' && v !== 'filament') filterFilament = 'all';
+        if (v !== 'all' && v !== 'process') filterLayerHeight = 'all';
+      }}
     />
     {#if filterOptions.nozzles.length > 0}
       <FilterDropdown
@@ -220,5 +224,5 @@
   </div>
 {/if}
 {#if selectedSetting}
-  <OrcaPresetDetailModal setting={selectedSetting} onClose={() => (selectedSetting = null)} {t} />
+  <OrcaPresetDetailModal {scope} setting={selectedSetting} onClose={() => (selectedSetting = null)} {t} />
 {/if}

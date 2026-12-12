@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
 ENV CARGO_HOME=/home/tester/.cargo
 USER tester
 COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/.cargo/config.toml ./.cargo/config.toml
 COPY rust/layercove-rs/ ./layercove-rs/
 COPY gcode_viewer/ /app/gcode_viewer/
 RUN cargo test --workspace --locked --no-run

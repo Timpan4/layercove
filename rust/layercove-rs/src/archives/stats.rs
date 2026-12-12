@@ -142,9 +142,28 @@ impl Average {
     }
 }
 
-async fn plug_energy(app: &App, actor: &Actor, range: Range) -> ApiResult<(f64, bool)> {
+async fn plug_energy(
+    app: &App,
+    actor: &Actor,
+    range: Range,
+    printer: Option<i64>,
+) -> ApiResult<(f64, bool)> {
     let mut history = HashMap::<i64, Vec<(DateTime<Utc>, f64)>>::new();
-    for row in app.db.list("smart_plug_energy_snapshots").await? {
+    let filter = printer.map_or_else(|| json!({}), |id| json!({"printer_id":id}));
+    let mut tx = app.db.read().await?;
+    let mut plugs = tx.select("smart_plugs", &filter)?;
+    if let Some(ids) = &actor.printer_ids {
+        plugs.in_ids("printer_id", ids)?;
+    }
+    let ids = plugs
+        .rows(&mut tx)
+        .await?
+        .iter()
+        .map(id)
+        .collect::<ApiResult<Vec<_>>>()?;
+    let mut snapshots = tx.select("smart_plug_energy_snapshots", &json!({}))?;
+    snapshots.in_ids("plug_id", &ids)?;
+    for row in snapshots.rows(&mut tx).await? {
         if let (Some(i), Some(at), Some(kwh)) = (
             row["plug_id"].as_i64(),
             timestamp(string(&row, "recorded_at")),
@@ -155,11 +174,8 @@ async fn plug_energy(app: &App, actor: &Actor, range: Range) -> ApiResult<(f64, 
     }
     let mut sum = 0.;
     let mut warming = false;
-    for plug in app.db.list("smart_plugs").await? {
-        if !scoped(actor, &plug) {
-            continue;
-        }
-        let Some(samples) = history.get_mut(&id(&plug)?) else {
+    for plug_id in ids {
+        let Some(samples) = history.get_mut(&plug_id) else {
             warming = true;
             continue;
         };
@@ -230,15 +246,18 @@ pub(super) async fn totals(
         }
     }
     let mut warming = false;
-    if app
-        .db
-        .setting("energy_tracking_mode")
-        .await?
-        .as_deref()
-        .unwrap_or("total")
-        == "total"
+    // Lifetime meters cannot attribute consumption to projects or users.
+    if f.project_id.is_none()
+        && f.created_by_id.is_none()
+        && app
+            .db
+            .setting("energy_tracking_mode")
+            .await?
+            .as_deref()
+            .unwrap_or("total")
+            == "total"
     {
-        (energy, warming) = plug_energy(&app, &actor, range).await?;
+        (energy, warming) = plug_energy(&app, &actor, range, f.printer_id).await?;
         energy_cost = energy
             * app
                 .db

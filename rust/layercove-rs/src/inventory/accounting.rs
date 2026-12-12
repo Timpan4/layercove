@@ -16,11 +16,14 @@ struct Filter {
 }
 
 async fn usage(app: &App, actor: &Actor, filter: Value, limit: usize) -> Response {
-    let mut rows = app.db.find(HISTORY, filter).await?;
-    rows.retain(|row| accessible(actor, row));
-    sort_by(&mut rows, &["created_at"]);
-    rows.reverse();
-    rows.truncate(limit);
+    let mut tx = app.db.read().await?;
+    let mut query = tx.select(HISTORY, &filter)?;
+    if let Some(ids) = &actor.printer_ids {
+        query.in_ids("printer_id", ids)?;
+    }
+    query.order("created_at", true)?;
+    query.page(limit.min(1000), 0);
+    let mut rows = query.rows(&mut tx).await?;
     for row in &mut rows {
         if let Some(obj) = row.as_object_mut() {
             obj.remove("archive_id");
@@ -326,4 +329,49 @@ pub async fn record_usage(tx: &mut Tx, printer_id: i64, archive: &Value) -> ApiR
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn restricted_history_filters_before_limiting() {
+        let s = crate::testing::Server::start().await;
+        let spool = s
+            .app
+            .db
+            .insert("spool", json!({"material":"PLA"}))
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for name in ["Visible", "Hidden"] {
+            let pid = id(&s
+                .app
+                .db
+                .insert("printers", json!({"name":name,"provider":"bambu"}))
+                .await
+                .unwrap())
+            .unwrap();
+            ids.push(pid);
+            s.app.db.insert(HISTORY,json!({"printer_id":pid,"spool_id":spool["id"],"print_name":name,"weight_used":1,"percent_used":1,"status":"completed"})).await.unwrap();
+        }
+        let mut actor = Actor {
+            user_id: None,
+            username: None,
+            api_key_id: None,
+            printer_ids: Some(vec![ids[0]]),
+            is_admin: false,
+            auth_enabled: true,
+            permissions: HashSet::new(),
+        };
+        assert_eq!(
+            usage(&s.app, &actor, json!({}), 1).await.unwrap().0[0]["print_name"],
+            "Visible"
+        );
+        actor.printer_ids = Some(vec![]);
+        assert_eq!(
+            usage(&s.app, &actor, json!({}), 1).await.unwrap().0,
+            json!([])
+        );
+    }
 }

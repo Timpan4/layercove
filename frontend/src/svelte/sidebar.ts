@@ -1,3 +1,4 @@
+import { preferences } from '../utils/browserStorage';
 import type { Permission } from '../api/client';
 import {
   isExternalSidebarItemId,
@@ -22,8 +23,8 @@ export const navPermissions = new Map<string, Permission[]>([
 ]);
 
 export function applyDefaults(raw: string, userId?: number) {
-  const key = userId == null ? 'sidebarDefaultApplied' : 'sidebarDefaultApplied_' + userId;
-  if (localStorage.getItem(key)) return;
+  const key = userId === undefined ? 'sidebarDefaultApplied' : 'sidebarDefaultApplied_' + userId;
+  if (preferences.getItem(key)) return;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -47,5 +48,5 @@ export function applyDefaults(raw: string, userId?: number) {
       ),
     );
   }
-  localStorage.setItem(key, '1');
+  preferences.setItem(key, '1');
 }

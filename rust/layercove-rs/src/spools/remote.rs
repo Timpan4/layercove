@@ -3,7 +3,7 @@ use reqwest::{Client, Method};
 use url::Url;
 
 pub(crate) struct Spoolman {
-    pub(crate) http: Client,
+    pub(crate) http: crate::network::Client,
     pub base: String,
 }
 
@@ -62,19 +62,22 @@ impl Spoolman {
         // interface. Keep this exception local to the inventory integration.
         let http = if matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")) {
             let port = url.port_or_known_default().expect("HTTP port");
-            Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(30))
-                .resolve_to_addrs(
-                    "localhost",
-                    &[
-                        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-                        std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
-                    ],
-                )
-                .build()?
+            crate::network::Client::for_origin(
+                &url,
+                Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(8))
+                    .timeout(Duration::from_secs(30))
+                    .resolve_to_addrs(
+                        "localhost",
+                        &[
+                            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+                        ],
+                    )
+                    .build()?,
+            )
         } else {
             crate::network::client(&url).await?
         };
@@ -99,7 +102,7 @@ impl Spoolman {
     pub async fn health(&self) -> ApiResult<()> {
         let res = self
             .http
-            .get(format!("{}/api/v1/health", self.base))
+            .get(format!("{}/api/v1/health", self.base))?
             .timeout(Duration::from_secs(5))
             .send()
             .await
@@ -113,7 +116,7 @@ impl Spoolman {
     pub async fn call(&self, method: Method, path: &str, payload: Value) -> ApiResult<Value> {
         let mut req = self
             .http
-            .request(method.clone(), format!("{}/api/v1/{path}", self.base))
+            .request(method.clone(), format!("{}/api/v1/{path}", self.base))?
             .timeout(Duration::from_secs(15));
         if !payload.is_null() {
             req = req.json(&payload);

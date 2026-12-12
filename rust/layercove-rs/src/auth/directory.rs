@@ -292,8 +292,12 @@ impl Directory {
                     .simple_bind(&user.dn, password)
                     .await
                     .map_err(|_| unavailable())?;
-                if result.rc != 0 {
+                if result.rc == 49 {
+                    // LDAP invalidCredentials
                     return Ok(vec![]);
+                }
+                if result.rc != 0 {
+                    return Err(unavailable());
                 }
             }
         }
@@ -303,7 +307,8 @@ impl Directory {
     async fn sync(&self, app: &App, entry: Entry, manual: bool) -> ApiResult<Option<Value>> {
         let mut tx = app.db.begin().await?;
         let name = entry.name.to_lowercase();
-        let existing = tx.list("users").await?.into_iter().find(|u| {
+        let users = tx.list("users").await?;
+        let existing = users.iter().find(|u| {
             u["username"]
                 .as_str()
                 .is_some_and(|s| s.to_lowercase() == name)
@@ -319,7 +324,7 @@ impl Directory {
             if row["auth_source"] != "ldap" || row["is_active"] != true {
                 return Ok(None);
             }
-            row
+            row.clone()
         } else {
             if !manual && !self.provision {
                 return Ok(None);
@@ -362,7 +367,15 @@ impl Directory {
         }
         let mut change = json!({"ldap_applied_group_ids":new});
         if let Some(mail) = entry.email {
-            change["email"] = json!(mail);
+            let address = mail.to_lowercase();
+            if !users.iter().any(|other| {
+                other["id"] != user["id"]
+                    && other["email"]
+                        .as_str()
+                        .is_some_and(|email| email.to_lowercase() == address)
+            }) {
+                change["email"] = json!(mail);
+            }
         }
         let user = tx.update("users", uid, change).await?;
         tx.commit().await?;
@@ -375,9 +388,11 @@ pub(super) async fn login(app: &App, username: &str, password: &str) -> ApiResul
         return Ok(None);
     }
     let Ok(cfg) = config(app, false).await else {
+        tracing::warn!("LDAP configuration failed during login");
         return Ok(None);
     };
     let Ok(mut rows) = cfg.run(Operation::Lookup(username, Some(password))).await else {
+        tracing::warn!("LDAP operation failed during login");
         return Ok(None);
     };
     let Some(entry) = rows.pop() else {
@@ -439,6 +454,7 @@ async fn provision(
     Extension(actor): Extension<Actor>,
     Json(input): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    actor.admin()?;
     actor.require("users:create")?;
     let username = input["username"]
         .as_str()

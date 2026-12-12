@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { AlertTriangle } from '@lucide/svelte';
   import { type LongLivedCameraToken } from '../../../api/client';
   import { t } from '../../i18n';
@@ -12,12 +13,7 @@
   let { token, onConfirm, onCancel }: ConfirmRevokeModalProps = $props();
 </script>
 
-<div
-  class="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
-  role="dialog"
-  aria-modal="true"
->
-  <div class="bg-bambu-dark-secondary rounded-lg p-6 max-w-md w-full border border-red-500/40">
+<Modal label={$t('cameraTokens.confirmRevoke.title', 'Revoke this token?')} close={onCancel} class="p-6">
     <div class="flex items-start gap-3 mb-4">
       <AlertTriangle class="w-6 h-6 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
       <div>
@@ -49,5 +45,4 @@
         {$t('cameraTokens.confirmRevoke.confirm', 'Revoke')}
       </button>
     </div>
-  </div>
-</div>
+</Modal>

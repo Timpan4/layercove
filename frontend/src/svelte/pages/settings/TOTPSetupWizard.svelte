@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { copyTextToClipboard } from '../../../utils/clipboard';
+  import { onMount } from 'svelte';
   import { RefreshCw, Eye, EyeOff, Copy } from '@lucide/svelte';
   import { api } from '../../../api/client';
   import Button from '../../Button.svelte';
@@ -6,9 +8,9 @@
   import BackupCodesDisplay from './BackupCodesDisplay.svelte';
   import { t } from '../../i18n';
   import { showToast } from '../../toast.svelte';
-  import { queryClient, createQuery, createMutation as mutation } from '../inventory/query.svelte';
+  import { queryClient, createMutation as mutation } from '../inventory/query.svelte';
 
-  let { onDone }: { onDone: () => void } = $props();
+  let { onDone, activating = $bindable(false) }: { onDone: () => void; activating?: boolean } = $props();
 
   let step = $state.raw<'qr' | 'confirm' | 'backup'>('qr');
 
@@ -18,12 +20,17 @@
 
   let showSecret = $state(false);
 
-  const setupDataRequest = createQuery(() => ({
-    queryKey: ['totp-setup'],
-    queryFn: () => api.setupTOTP(),
-    staleTime: Infinity,
-  }));
-  const { data: setupData, isLoading } = $derived(setupDataRequest.current);
+  let setupData = $state.raw<Awaited<ReturnType<typeof api.setupTOTP>>>();
+  let setupError = $state<Error>();
+  async function setup() {
+    setupError = undefined;
+    try {
+      setupData = await api.setupTOTP();
+    } catch (cause) {
+      setupError = cause instanceof Error ? cause : new Error($t('common.unknownError'));
+    }
+  }
+  onMount(() => { void setup(); });
 
   const enableMutation = mutation({
     mutationFn: (c: string) => api.enableTOTP(c),
@@ -32,11 +39,15 @@
       step = 'backup';
       queryClient.invalidateQueries({ queryKey: ['2fa-status'] });
     },
+    onSettled: () => { activating = false; },
     onError: () => showToast($t('settings.twoFa.invalidCode'), 'error'),
   });
 </script>
 
-{#if isLoading || !setupData}
+{#if setupError}
+  <p role="alert">{setupError.message}</p>
+  <Button onclick={setup}>{$t('common.retry')}</Button>
+{:else if !setupData}
   <div class="flex items-center justify-center py-8">
     <RefreshCw class="w-6 h-6 animate-spin text-bambu-green" />
   </div>
@@ -62,7 +73,7 @@
           </button>
           <button
             onclick={() => {
-              navigator.clipboard.writeText(setupData.secret);
+              if (setupData) void copyTextToClipboard(setupData.secret);
             }}
             class="text-bambu-gray hover:text-white"
           >
@@ -86,14 +97,17 @@
           placeholder="000000"
         />
         <div class="flex gap-3">
-          <Button variant="secondary" onclick={() => (step = 'qr')} class="flex-1">
+          <Button variant="secondary" disabled={activating} onclick={() => (step = 'qr')} class="flex-1">
             {$t('common.back')}
           </Button>
           <Button
             variant="primary"
             class="flex-1"
             disabled={code.length !== 6 || enableMutation.isPending}
-            onclick={() => enableMutation.mutate(code)}
+            onclick={() => {
+              activating = true;
+              enableMutation.mutate(code);
+            }}
           >
             {enableMutation.isPending ? $t('common.saving') : $t('settings.twoFa.activate')}
           </Button>

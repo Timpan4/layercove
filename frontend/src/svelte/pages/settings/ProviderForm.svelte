@@ -35,6 +35,7 @@
   const labelCls = 'block text-sm font-medium text-white mb-1';
 
   const handleSave = () => {
+    if (autoLinkOn && form.email_claim !== 'email') return;
     const payload = { ...form };
     if (isEdit && !secretChanged) {
       delete (payload as Partial<OIDCProviderCreate>).client_secret;
@@ -129,20 +130,22 @@
 
   <div class="flex flex-wrap gap-6 pt-2">
     <label class="flex items-center gap-3 cursor-pointer">
-      <Toggle checked={form.is_enabled ?? true} onChange={(v) => set('is_enabled', v)} />
+      <Toggle ariaLabel={$t('settings.oidc.form.enabled')} checked={form.is_enabled ?? true} onChange={(v) => set('is_enabled', v)} />
       <span class="text-white text-sm">{$t('settings.oidc.form.enabled')}</span>
     </label>
     <label class="flex items-center gap-3 cursor-pointer">
-      <Toggle checked={form.auto_create_users ?? false} onChange={(v) => set('auto_create_users', v)} />
+      <Toggle ariaLabel={$t('settings.oidc.form.autoCreate')} checked={form.auto_create_users ?? false} onChange={(v) => set('auto_create_users', v)} />
       <div>
         <p class="text-white text-sm">{$t('settings.oidc.form.autoCreate')}</p>
         <p class="text-bambu-gray text-xs">{$t('settings.oidc.form.autoCreateDesc')}</p>
       </div>
     </label>
     <label class="flex items-center gap-3 cursor-pointer w-full">
-      <Toggle
+      <Toggle ariaLabel={$t('settings.oidc.form.autoLink')}
         checked={form.auto_link_existing_accounts ?? false}
-        onChange={(v) => set('auto_link_existing_accounts', v)}
+        onChange={(v) => {
+          form = { ...form, auto_link_existing_accounts: v, require_email_verified: v || emailVerifiedOn };
+        }}
       />
       <div>
         <p class="text-white text-sm">{$t('settings.oidc.form.autoLink')}</p>
@@ -150,7 +153,7 @@
       </div>
     </label>
     <label class="flex items-center gap-3 cursor-pointer w-full">
-      <Toggle
+      <Toggle ariaLabel={$t('settings.oidc.form.requireEmailVerified')}
         checked={emailVerifiedOn}
         onChange={(v) => set('require_email_verified', v)}
         disabled={autoLinkOn}
@@ -169,7 +172,7 @@
       </div>
     </label>
     <label class="flex items-center gap-3 cursor-pointer w-full">
-      <Toggle checked={form.is_autologin ?? false} onChange={(v) => set('is_autologin', v)} />
+      <Toggle ariaLabel={$t('settings.oidc.form.autologin')} checked={form.is_autologin ?? false} onChange={(v) => set('is_autologin', v)} />
       <div>
         <p class="text-white text-sm">{$t('settings.oidc.form.autologin')}</p>
         <p class="text-bambu-gray text-xs">{$t('settings.oidc.form.autologinDesc')}</p>
@@ -217,7 +220,7 @@
     <Button
       variant="primary"
       class="flex-1"
-      disabled={!form.name ||
+      disabled={(autoLinkOn && form.email_claim !== 'email') || !form.name ||
         !form.issuer_url ||
         !form.client_id ||
         (!isEdit && !form.client_secret) ||

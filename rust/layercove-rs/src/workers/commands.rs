@@ -67,23 +67,38 @@ async fn submit(
     payload: Value,
 ) -> ApiResult<(i64, Value)> {
     // Include time waiting for the serialized write in the pickup deadline.
-    let mut fields =
-        json!({"printer_id":printer_id,"operation":operation,"created_at":crate::now()});
-    fields["payload"] = payload;
+    let created_at = crate::now();
     let mut tx = app.db.begin().await?;
-    if tx.count(TABLE, json!({"status":"pending"})).await? >= MAX_PENDING {
-        return Err(ApiError::unavailable("Printer command queue is full"));
-    }
-    if app.shutdown.is_cancelled() {
-        return Err(ApiError::unavailable("Printer worker shutting down"));
-    }
-    let mut row = tx.insert(TABLE, fields).await?;
+    let mut row = app
+        .enqueue_command(&mut tx, printer_id, operation, payload, created_at)
+        .await?;
     let key = id(&row)?;
     tx.commit().await?;
     Ok((key, row["created_at"].take()))
 }
 
 impl App {
+    // The queue can commit a drying transition and its delivery intent together.
+    pub(crate) async fn enqueue_command(
+        &self,
+        tx: &mut crate::Tx,
+        printer_id: i64,
+        operation: &str,
+        payload: Value,
+        created_at: String,
+    ) -> ApiResult<Value> {
+        if tx.count(TABLE, json!({"status":"pending"})).await? >= MAX_PENDING {
+            return Err(ApiError::unavailable("Printer command queue is full"));
+        }
+        if self.shutdown.is_cancelled() {
+            return Err(ApiError::unavailable("Printer worker shutting down"));
+        }
+        let mut fields =
+            json!({"printer_id":printer_id,"operation":operation,"created_at":created_at});
+        fields["payload"] = payload;
+        tx.insert(TABLE, fields).await
+    }
+
     /// Submit an authorized operation to the current leader. Web handlers
     /// never invoke a device themselves, even when the leader is unavailable.
     pub async fn command(

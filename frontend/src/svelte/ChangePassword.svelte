@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Key, LoaderCircle, X } from '@lucide/svelte';
   import { api } from '../api/client';
+  import { checkPasswordComplexity } from '../utils/password';
   import { auth } from './auth.svelte';
   import { showToast } from './toast.svelte';
   import { t } from './i18n';
@@ -11,11 +12,12 @@
   let passwords = $state({ currentPassword: '', newPassword: '', confirmPassword: '' });
   let saving = $state(false);
   let mismatch = $derived(passwords.newPassword !== passwords.confirmPassword);
+  let invalidPassword = $derived(checkPasswordComplexity(passwords.newPassword) !== null);
   const fields = ['currentPassword', 'newPassword', 'confirmPassword'] as const;
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (saving || mismatch || passwords.newPassword.length < 6 || !passwords.currentPassword) return;
+    if (saving || mismatch || invalidPassword || !passwords.currentPassword) return;
     saving = true;
     try {
       await api.changePassword(passwords.currentPassword, passwords.newPassword);
@@ -66,11 +68,14 @@
               'w-full px-4 py-3 bg-bambu-dark-secondary border rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors',
               invalid ? 'border-red-500' : 'border-bambu-dark-tertiary',
             ]}
-            aria-invalid={invalid}
+            aria-invalid={invalid || (field === 'newPassword' && !!passwords.newPassword && invalidPassword)}
             placeholder={$t('changePassword.' + field + 'Placeholder')}
             autocomplete={field === 'currentPassword' ? 'current-password' : 'new-password'}
-            minlength={field === 'currentPassword' ? undefined : 6}
+            minlength={field === 'currentPassword' ? undefined : 8}
           />
+          {#if field === 'newPassword' && invalidPassword}
+            <p class="text-bambu-gray text-xs mt-1">{$t('settings.passwordRequirements')}</p>
+          {/if}
           {#if invalid}<p class="text-red-700 dark:text-red-400 text-xs mt-1">
               {$t('changePassword.passwordsDoNotMatch')}
             </p>{/if}
@@ -81,7 +86,7 @@
       <Button variant="secondary" onclick={close}>{$t('common.cancel')}</Button>
       <Button
         type="submit"
-        disabled={saving || !passwords.currentPassword || mismatch || passwords.newPassword.length < 6}
+        disabled={saving || !passwords.currentPassword || mismatch || invalidPassword}
       >
         {#if saving}<LoaderCircle class="w-4 h-4 animate-spin" />{$t('changePassword.changing')}
         {:else}<Key class="w-4 h-4" />{$t('changePassword.title')}{/if}

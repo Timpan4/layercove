@@ -4,6 +4,23 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source install/docker-install.sh
 
+docker() {
+    case "$*" in
+        'compose version') return 0 ;;
+        'compose up --help') printf '%s\n' "$help" ;;
+        *) echo "Unexpected Docker call" >&2; return 2 ;;
+    esac
+}
+for help in '--wait' '--wait-timeout int' '--build'; do
+    if detect_docker; then
+        echo "Accepted a Compose plugin missing readiness flags" >&2
+        exit 1
+    fi
+done
+help=$'    --wait      Wait for services\n    --wait-timeout int    Timeout'
+detect_docker
+unset -f docker
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for name in compose.yaml compose.yml docker-compose.yaml docker-compose.yml .env .git; do

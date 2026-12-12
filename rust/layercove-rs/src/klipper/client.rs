@@ -135,7 +135,7 @@ impl Client {
             .await
             .map_err(|_| timed_out())??;
         Ok(client
-            .request(method, url)
+            .request(method, url)?
             .headers(self.headers.clone())
             .timeout(TIMEOUT))
     }

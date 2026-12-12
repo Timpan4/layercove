@@ -84,7 +84,25 @@ async fn fake_slice(State(release): State<Arc<Notify>>, mut form: Multipart) -> 
         assert!(parts["file"].is_null());
         assert_eq!(parts["schemaHash"], schema()["schema_hash"]);
     }
-    let data = if parts["plate"] == "77" {
+    let profile: Value = serde_json::from_str(parts["presetProfile"].as_str().unwrap()).unwrap();
+    if profile["name"] == "Regular" {
+        assert_eq!(profile["curr_bed_type"], "Cool Plate");
+        assert_eq!(profile["enable_support"], true);
+        assert!(parts["schemaHash"].is_null() && parts["processOverrides"].is_null());
+    }
+    if profile["name"] == "Stall" {
+        let body = async_stream::stream! {
+            yield Ok::<_, std::io::Error>("PK");
+            release.notify_one();
+            std::future::pending::<()>().await;
+        };
+        return axum::body::Body::from_stream(body).into_response();
+    }
+    let data = if parts["plate"] == "78" {
+        sidecar_zip(&[("Metadata/plate_1.gcode", "G1 X1")])
+    } else if parts["plate"] == "79" {
+        sidecar_zip(&[("Metadata/plate_79.gcode", "")])
+    } else if parts["plate"] == "77" {
         b"GCDEbinary".to_vec()
     } else if parts["exportType"] == "3mf" {
         let plate = parts["plate"].as_str().unwrap_or("1");
@@ -114,6 +132,7 @@ async fn fake_slice(State(release): State<Arc<Notify>>, mut form: Multipart) -> 
         ],
         data,
     )
+        .into_response()
 }
 
 async fn setup() -> (Server, Arc<Notify>, JoinHandle<()>, Value, i64) {
@@ -132,6 +151,7 @@ async fn setup() -> (Server, Arc<Notify>, JoinHandle<()>, Value, i64) {
             get(async || Json(json!({"stage":"Generating G-code","total_percent":63}))),
         )
         .route("/slice", post(fake_slice))
+        .route("/slice/cancel/{id}", post(async |State(signal): State<Arc<Notify>>| signal.notify_one()))
         .with_state(release.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -858,6 +878,40 @@ async fn photo_validation_and_session_cleanup() {
     );
     let listed = json_response(s.client.get(s.url(&format!("{path}/evidence"))), 200).await;
     assert_eq!(listed, json!([saved]));
+    let sqlite = s.app.data_dir.join("layercove.db");
+    if sqlite.exists() {
+        use sqlx::Connection;
+        let mut connection =
+            sqlx::SqliteConnection::connect(&format!("sqlite://{}", sqlite.display()))
+                .await
+                .unwrap();
+        sqlx::query("CREATE TABLE preserve_evidence (session_id INTEGER REFERENCES calibration_sessions(id) DEFERRABLE INITIALLY DEFERRED)").execute(&mut connection).await.unwrap();
+        sqlx::query("INSERT INTO preserve_evidence VALUES (?)")
+            .bind(session["id"].as_i64().unwrap())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        assert!(
+            !s.client
+                .delete(s.url(&path))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let after = s.client.get(&url).send().await.unwrap();
+        assert_eq!(
+            after.status(),
+            200,
+            "a rolled-back deletion must keep the original photograph"
+        );
+        assert_eq!(after.bytes().await.unwrap(), data);
+        sqlx::query("DROP TABLE preserve_evidence")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
     assert_eq!(
         s.client.delete(s.url(&path)).send().await.unwrap().status(),
         204
@@ -872,4 +926,412 @@ async fn photo_validation_and_session_cleanup() {
     json_response(s.client.get(url), 404).await;
     fake.abort();
     let _ = fake.await;
+}
+
+async fn pipeline_fixture(s: &Server, mut input: Value) -> (String, i64, i64) {
+    let mut ids = Vec::new();
+    for name in ["Offline", "Ready"] {
+        let printer = s
+            .app
+            .db
+            .insert(
+                "printers",
+                json!({"name":name,"provider":"bambu","model":"X1C"}),
+            )
+            .await
+            .unwrap();
+        ids.push(printer["id"].as_i64().unwrap());
+    }
+    s.app.db.insert("printer_snapshots",json!({"printer_id":ids[1],"updated_at":layercove_rs::now(),"status":{"connected":true,"ams":[{"tray":[{"tray_type":"PLA"}]}]}})).await.unwrap();
+    input["name"] = json!("Pair");
+    input["filament_presets"] = json!([input["filament_preset"]]);
+    input["target_kind"] = json!("specific_printer");
+    input["target_printer_id"] = json!(ids[1]);
+    let pipeline = json_response(
+        s.client
+            .post(s.url("/api/v1/slicer-pipelines"))
+            .json(&input),
+        201,
+    )
+    .await;
+    (
+        s.url(&format!("/api/v1/slicer-pipelines/{}", pipeline["id"])),
+        ids[0],
+        ids[1],
+    )
+}
+
+async fn start_run(s: &Server, path: &str, file: i64, copies: i64) -> Value {
+    json_response(
+        s.client
+            .post(format!("{path}/run"))
+            .json(&json!({"source_library_file_id":file,"copies":copies})),
+        202,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn changing_target_clears_obsolete_fields() {
+    let (s, _, fake, input, _) = setup().await;
+    let (path, a, _) = pipeline_fixture(&s, input).await;
+    let class=json_response(s.client.put(&path).json(&json!({"target_kind":"printer_class","target_model_class":"X1C","target_printer_id":null})),200).await;
+    assert!(class["target_printer_id"].is_null());
+    let specific = json_response(
+        s.client
+            .put(&path)
+            .json(&json!({"target_kind":"specific_printer","target_printer_id":a})),
+        200,
+    )
+    .await;
+    assert!(specific["target_model_class"].is_null());
+    let renamed = json_response(s.client.put(&path).json(&json!({"name":"New"})), 200).await;
+    assert_eq!(renamed["target_printer_id"], a);
+    fake.abort();
+}
+
+#[tokio::test]
+async fn class_assignments_only_use_eligible_members() {
+    let (s, _, fake, input, file) = setup().await;
+    let (path, _, ready) = pipeline_fixture(&s, input).await;
+    let mut assignments = Vec::new();
+    for strategy in ["round_robin", "fill_one_first", "max_parallel"] {
+        json_response(s.client.put(&path).json(&json!({"target_kind":"printer_class","target_printer_id":0,"target_model_class":"X1C","fanout_strategy":strategy})),200).await;
+        let run = start_run(&s, &path, file, 2).await;
+        for job in run["jobs"].as_array().unwrap() {
+            assignments.push(job["assigned_printer_id"].as_i64());
+        }
+    }
+    assert_eq!(assignments, vec![Some(ready); 6]);
+    fake.abort();
+}
+
+#[tokio::test]
+async fn historical_target_survives_retarget_and_slice_expiry() {
+    let (s, _, fake, input, file) = setup().await;
+    let (path, a, b) = pipeline_fixture(&s, input).await;
+    let run = start_run(&s, &path, file, 1).await;
+    json_response(
+        s.client
+            .post(s.url(&format!("/api/v1/pipeline-runs/{}/cancel", run["id"]))),
+        200,
+    )
+    .await;
+    s.app
+        .db
+        .delete("slice_jobs", run["slice_job_id"].as_i64().unwrap())
+        .await
+        .unwrap();
+    json_response(
+        s.client
+            .put(&path)
+            .json(&json!({"target_printer_id":a,"fanout_strategy":"fill_one_first"})),
+        200,
+    )
+    .await;
+    let page = json_response(
+        s.client.get(format!("{path}/runs?target_printer_id={b}")),
+        200,
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["runs"][0]["fanout_strategy"], run["fanout_strategy"]);
+    fake.abort();
+}
+
+#[tokio::test]
+async fn pipeline_list_includes_latest_visible_run() {
+    let (s, _, fake, input, file) = setup().await;
+    let (path, _, _) = pipeline_fixture(&s, input).await;
+    let url = s.url("/api/v1/slicer-pipelines");
+    let empty = json_response(s.client.get(&url), 200).await;
+    assert_eq!(empty["pipelines"][0].get("last_run"), Some(&Value::Null));
+    start_run(&s, &path, file, 1).await;
+    let latest = start_run(&s, &path, file, 2).await;
+    let list = json_response(s.client.get(&url), 200).await;
+    assert_eq!(list["pipelines"][0]["last_run"], latest);
+    fake.abort();
+}
+
+#[tokio::test]
+async fn cancelling_does_not_detach_printing_copies() {
+    let (s, _, fake, input, file) = setup().await;
+    let (path, _, _) = pipeline_fixture(&s, input).await;
+    let run = start_run(&s, &path, file, 2).await;
+    let worker = tokio::spawn(slicer::worker(s.app.clone()));
+    let url = format!("/api/v1/pipeline-runs/{}", run["id"]);
+    let dispatched = wait_for(&s, &url, |r| r["sliced_library_file_id"].is_i64()).await;
+    let q = dispatched["jobs"][0]["queue_entry_id"].as_i64().unwrap();
+    s.app
+        .db
+        .update("print_queue", q, json!({"status":"printing"}))
+        .await
+        .unwrap();
+    let active = json_response(s.client.get(format!("{path}/runs?status=in_progress")), 200).await;
+    assert_eq!(active["total"], 1);
+    assert_eq!(active["runs"][0]["id"], run["id"]);
+    let result = json_response(s.client.post(s.url(&format!("{url}/cancel"))), 200).await;
+    assert_eq!(result["jobs"][0]["status"], "printing");
+    assert_eq!(result["copies_cancelled"], 1);
+    assert_eq!(result["status"], "in_progress");
+    assert!(
+        result["error_message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be cancelled")
+    );
+    s.app
+        .db
+        .update("print_queue", q, json!({"status":"completed"}))
+        .await
+        .unwrap();
+    let finished = json_response(s.client.get(s.url(&url)), 200).await;
+    assert_eq!(finished["copies_completed"], 1);
+    let partial = json_response(
+        s.client.get(format!("{path}/runs?status=partial_failure")),
+        200,
+    )
+    .await;
+    assert_eq!(partial["total"], 1);
+    assert_eq!(partial["runs"][0]["id"], run["id"]);
+    let retry = json_response(s.client.post(s.url(&format!("{url}/retry-failed"))), 202).await;
+    assert_eq!(retry["copies"], 1);
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn cancellation_interrupts_stalled_response_body() {
+    let (s, signal, fake, mut input, file) = setup().await;
+    input["process_preset"] = json!({"source":"standard","id":"Stall"});
+    let (path, _, _) = pipeline_fixture(&s, input).await;
+    let run = start_run(&s, &path, file, 1).await;
+    let worker = tokio::spawn(slicer::worker(s.app.clone()));
+    tokio::time::timeout(Duration::from_secs(5), signal.notified())
+        .await
+        .unwrap();
+    json_response(
+        s.client
+            .post(s.url(&format!("/api/v1/pipeline-runs/{}/cancel", run["id"]))),
+        200,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), signal.notified())
+        .await
+        .expect("sidecar cancellation");
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    assert!(s.app.db.list("print_queue").await.unwrap().is_empty());
+    fake.abort();
+}
+
+#[tokio::test]
+async fn standard_process_accepts_bed_and_embedded_support_without_workbench_hash() {
+    let (s, _, fake, mut input, file) = setup().await;
+    tokio::fs::write(
+        s.app.data_dir.join("gear.3mf"),
+        zip(&[(
+            "Metadata/project_settings.config",
+            r#"{"enable_support":"1"}"#,
+        )]),
+    )
+    .await
+    .unwrap();
+    input["process_preset"] = json!({"source":"standard","id":"Regular"});
+    input["bed_type"] = json!("Cool Plate");
+    let url = s.url(&format!("/api/v1/library/files/{file}/slice"));
+    let job = json_response(s.client.post(&url).json(&input), 202).await;
+    input["process_overrides"] = json!({"layer_height":0.2});
+    json_response(s.client.post(url).json(&input), 422).await;
+    let worker = tokio::spawn(slicer::worker(s.app.clone()));
+    wait_for(&s, job["status_url"].as_str().unwrap(), |r| {
+        r["status"] == "completed"
+    })
+    .await;
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn rejects_missing_or_empty_plate_before_storage() {
+    let (s, _, fake, mut input, file) = setup().await;
+    let worker = tokio::spawn(slicer::worker(s.app.clone()));
+    let mut statuses = Vec::new();
+    for plate in [78, 79] {
+        input["plate"] = json!(plate);
+        let job = json_response(
+            s.client
+                .post(s.url(&format!("/api/v1/library/files/{file}/slice")))
+                .json(&input),
+            202,
+        )
+        .await;
+        let done = wait_for(&s, job["status_url"].as_str().unwrap(), |r| {
+            !r["completed_at"].is_null()
+        })
+        .await;
+        statuses.push(done["error_status"].as_i64());
+    }
+    assert_eq!(statuses, vec![Some(502); 2]);
+    assert_eq!(s.app.db.list("library_files").await.unwrap().len(), 1);
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn dispatch_conflict_with_schema_hash_is_not_schema_mismatch() {
+    let (s, _, fake, input, file) = setup().await;
+    let (path, _, printer) = pipeline_fixture(&s, input).await;
+    let run = start_run(&s, &path, file, 1).await;
+    let key = run["slice_job_id"].as_i64().unwrap();
+    let mut snapshot = s.app.db.get("slice_jobs", key).await.unwrap()["request_snapshot"].take();
+    snapshot["schema_hash"] = schema()["schema_hash"].clone();
+    snapshot.sort_all_objects();
+    s.app.db.update("slice_jobs",key,json!({"schema_hash":snapshot["schema_hash"],"request_snapshot":snapshot,"request_fingerprint":hex::encode(Sha256::digest(snapshot.to_string()))})).await.unwrap();
+    s.app
+        .db
+        .update("printers", printer, json!({"is_active":false}))
+        .await
+        .unwrap();
+    let worker = tokio::spawn(slicer::worker(s.app.clone()));
+    let failed = wait_for(&s, &format!("/api/v1/slice-jobs/{key}"), |r| {
+        r["status"] == "failed"
+    })
+    .await;
+    assert_eq!(failed["error_status"], 409);
+    assert_eq!(failed["error_code"], "slice_failed");
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn worker_skips_unrelated_history_and_only_decodes_next_pending_job() {
+    let (s, release, fake, mut input, file) = setup().await;
+    input["plate"] = json!(2);
+    input["arrange"] = json!(true);
+    let layercove_rs::Db::Sqlite(pool) = &s.app.db else {
+        fake.abort();
+        return;
+    };
+    let submit = s.url(&format!("/api/v1/library/files/{file}/slice"));
+    let first = json_response(s.client.post(&submit).json(&input), 202).await;
+    let later = json_response(s.client.post(&submit).json(&input), 202).await;
+    // A malformed legacy snapshot must not block processing an earlier job.
+    sqlx::query("UPDATE slice_jobs SET request_snapshot='{' WHERE id=?")
+        .bind(later["job_id"].as_i64().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    let expired=s.app.db.insert("slice_jobs",json!({"source_kind":"library_file","source_id":file,"source_name":"gear","created_at":layercove_rs::now(),"status":"failed","expires_at":"2000-01-01T00:00:00Z"})).await.unwrap();
+    let mut worker = tokio::spawn(slicer::worker(s.app.clone()));
+    tokio::select! {
+        _=wait_for(&s,first["status_url"].as_str().unwrap(),|r|r["progress"]["total_percent"]==63)=>{},
+        result=&mut worker=>panic!("worker stopped before first job completed: {result:?}")
+    }
+    s.app
+        .db
+        .delete("slice_jobs", later["job_id"].as_i64().unwrap())
+        .await
+        .unwrap();
+    release.notify_one();
+    wait_for(&s, first["status_url"].as_str().unwrap(), |r| {
+        r["status"] == "completed"
+    })
+    .await;
+    assert!(
+        s.app
+            .db
+            .one("slice_jobs", json!({"id":expired["id"]}))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn filtered_page_does_not_decode_off_page_history() {
+    let (s, _, fake, input, file) = setup().await;
+    let (path, _, b) = pipeline_fixture(&s, input).await;
+    let old = start_run(&s, &path, file, 1).await;
+    let latest = start_run(&s, &path, file, 1).await;
+    if let layercove_rs::Db::Sqlite(pool) = &s.app.db {
+        // SQLite cannot project a blob into json_object. Only the newest row is requested.
+        sqlx::query("UPDATE pipeline_runs SET error_message=x'FF' WHERE id=?")
+            .bind(old["id"].as_i64().unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let url = format!("{path}/runs?target_printer_id={b}&status=queued&limit=1");
+    let page = json_response(s.client.get(&url), 200).await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["runs"], json!([latest]));
+    let empty = json_response(s.client.get(format!("{url}&offset=2")), 200).await;
+    assert_eq!(empty, json!({"runs":[],"total":2}));
+    fake.abort();
+}
+
+#[tokio::test]
+async fn postgres_cancellation_wins_while_publication_waits_for_row() {
+    let (s, release, fake, mut input, file) = setup().await;
+    let layercove_rs::Db::Postgres(pool) = &s.app.db else {
+        fake.abort();
+        return;
+    };
+    input["plate"] = json!(0);
+    input["arrange"] = json!(true);
+    let job = json_response(
+        s.client
+            .post(s.url(&format!("/api/v1/library/files/{file}/slice")))
+            .json(&input),
+        202,
+    )
+    .await;
+    let key = job["job_id"].as_i64().unwrap();
+    let worker = tokio::spawn(slicer::worker(s.app.clone()));
+    wait_for(&s, job["status_url"].as_str().unwrap(), |v| {
+        v["progress"]["multi_plate_index"] == 2
+    })
+    .await;
+    // Simulate a competing writer outside the application's advisory lock.
+    let mut cancel = pool.begin().await.unwrap();
+    sqlx::query("UPDATE slice_jobs SET status='cancelled' WHERE id=$1")
+        .bind(key)
+        .execute(&mut *cancel)
+        .await
+        .unwrap();
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='slice_jobs'::regclass
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *cancel)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("publication waiting for cancellation");
+    cancel.commit().await.unwrap();
+    s.app.shutdown.cancel();
+    worker.await.unwrap().unwrap();
+    assert_eq!(
+        s.app.db.get("slice_jobs", key).await.unwrap()["status"],
+        "cancelled"
+    );
+    assert_eq!(s.app.db.list("library_files").await.unwrap().len(), 1);
+    fake.abort();
 }

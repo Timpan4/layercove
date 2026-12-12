@@ -39,8 +39,13 @@
   const update = mutation({
     mutationFn: ({ camera, patch }: { camera: PrinterCamera; patch: PrinterCameraUpdate }) =>
       api.updatePrinterCamera(printer.id, camera.id, patch),
-    onSuccess: () => {
+    onSuccess: (_, { camera, patch }) => {
       error = null;
+      const remaining = { ...manualEdits[camera.id] };
+      for (const key of Object.keys(patch) as (keyof PrinterCameraUpdate)[]) {
+        if (remaining[key] === patch[key]) delete remaining[key];
+      }
+      manualEdits = { ...manualEdits, [camera.id]: remaining };
       void queryClient.invalidateQueries({ queryKey: ['printerCameras', printer.id] });
     },
     onError: (cause: Error) => (error = cause.message),
@@ -217,7 +222,12 @@
     </button>
   </div>
   {#if error}<div class="rounded bg-red-500/10 px-2 py-1 text-xs text-red-400">{error}</div>{/if}
-  {#if isLoading}<div class="text-xs text-bambu-gray">
+  {#if camerasRequest.current.isError && !camerasRequest.current.data}
+  <div role="alert" class="p-3 text-sm">
+    {camerasRequest.current.error.message}
+    <button class="ml-2 underline" onclick={() => camerasRequest.current.refetch()}>{$t('common.retry')}</button>
+  </div>
+{:else if isLoading}<div class="text-xs text-bambu-gray">
       {$t('common.loading')}
     </div>{:else}{#if active.length}<div class="space-y-2">
         {#each active as item}

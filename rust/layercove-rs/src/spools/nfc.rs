@@ -21,9 +21,9 @@ fn encode(row: &Value) -> String {
     ] {
         let slot = &mut payload[range];
         slot.fill(b' ');
-        let src = string(&row[field]).as_bytes();
-        let len = src.len().min(slot.len());
-        slot[..len].copy_from_slice(&src[..len]);
+        let src = string(&row[field]);
+        let len = src.floor_char_boundary(slot.len());
+        slot[..len].copy_from_slice(&src.as_bytes()[..len]);
     }
     let rgba = string(&row["rgba"]);
     if valid_hex(rgba) && rgba.len() <= 8 {
@@ -111,6 +111,7 @@ async fn scan(
 ) -> Reply {
     actor.require(UPDATE)?;
     let (key, uid) = scan_fields(&v)?;
+    buddy::station(&app, &actor, key).await?.0.commit().await?;
     let uuid = string(&v["tray_uuid"]);
     if (!uuid.is_empty() && !valid_hex(uuid))
         || (!v["sak"].is_null() && !v["sak"].is_i64())
@@ -172,6 +173,7 @@ async fn removed(
 ) -> Reply {
     actor.require(UPDATE)?;
     let (key, uid) = scan_fields(&v)?;
+    buddy::station(&app, &actor, key).await?.0.commit().await?;
     app.publish(json!({"type":"spoolbuddy_tag_removed","device_id":key,"tag_uid":uid}))
         .await?;
     ok()
@@ -189,6 +191,7 @@ async fn write(
     if !v["data_origin"].is_null() && !matches!(string(&v["data_origin"]), "local" | "spoolman") {
         return Err(ApiError::invalid("Invalid data origin"));
     }
+    buddy::operator(&app, &actor, key).await?;
     buddy::device(&app, key).await?;
     let local = if v["data_origin"] == "spoolman" {
         None
@@ -267,8 +270,7 @@ async fn result(
     if uid.len() < 8 || !valid_hex(uid) || !v["success"].is_boolean() {
         return Err(ApiError::invalid("Invalid write result"));
     }
-    let mut tx = app.db.begin().await?;
-    let device = buddy::locked(&mut tx, key).await?;
+    let (mut tx, device) = buddy::station(&app, &actor, key).await?;
     let payload =
         serde_json::from_str::<Value>(string(&device["pending_write_payload"])).unwrap_or_default();
     // Stations registered before payload persistence only recorded write_tag.
@@ -334,6 +336,7 @@ async fn cancel(
     Path(key): Path<String>,
 ) -> Reply {
     actor.require(UPDATE)?;
+    buddy::operator(&app, &actor, &key).await?;
     let mut tx = app.db.begin().await?;
     let row = buddy::locked(&mut tx, &key).await?;
     if row["pending_command"] == "write_tag" {

@@ -1,7 +1,6 @@
 //! A drying cycle may outlive its worker. Persist the request before delivery
 //! and require an observed cycle end or a low humidity reading before rearming.
 use super::*;
-use scheduler::Commands;
 
 const META: &str = "app_metadata";
 
@@ -115,7 +114,7 @@ impl Config {
     }
 }
 
-pub(super) async fn check(app: &App, commands: &mut Commands) -> ApiResult<()> {
+pub(super) async fn check(app: &App) -> ApiResult<()> {
     let config = Config::load(app).await?;
     if !config.queue
         && !config.ambient
@@ -168,7 +167,7 @@ pub(super) async fn check(app: &App, commands: &mut Commands) -> ApiResult<()> {
                     )
                     .await?;
                 if !wanted && !printing {
-                    stop(app, pid, unit, commands).await?;
+                    stop(app, pid, unit).await?;
                 }
                 continue;
             }
@@ -203,23 +202,15 @@ pub(super) async fn check(app: &App, commands: &mut Commands) -> ApiResult<()> {
                 continue;
             }
             tx.upsert(META, key, json!({"value":"requested"})).await?;
+            app.enqueue_command(&mut tx, pid, "drying/start", payload, now())
+                .await?;
             tx.commit().await?;
-            let app = app.clone();
-            commands.spawn(async move {
-                app.command(pid, "drying/start", payload).await?;
-                Ok(())
-            });
         }
     }
     Ok(())
 }
 
-pub(super) async fn stop(
-    app: &App,
-    pid: i64,
-    unit: &Value,
-    commands: &mut Commands,
-) -> ApiResult<()> {
+pub(super) async fn stop(app: &App, pid: i64, unit: &Value) -> ApiResult<()> {
     if !running(unit) {
         return Ok(());
     }
@@ -232,12 +223,13 @@ pub(super) async fn stop(
     }
     tx.update(META, id(&row)?, json!({"value":"stopping"}))
         .await?;
-    tx.commit().await?;
-    let app = app.clone();
-    let payload = json!({"ams_id":unit["id"]});
-    commands.spawn(async move {
-        app.command(pid, "drying/stop", payload).await?;
-        Ok(())
-    });
-    Ok(())
+    app.enqueue_command(
+        &mut tx,
+        pid,
+        "drying/stop",
+        json!({"ams_id":unit["id"]}),
+        now(),
+    )
+    .await?;
+    tx.commit().await
 }

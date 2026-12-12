@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Modal from '../../Modal.svelte';
   import { ShoppingCart, X } from '@lucide/svelte';
   import { t as translations } from '../../i18n';
   import { type SkuForecast } from './ForecastPanelTypes';
@@ -17,7 +18,7 @@
       color_name: string | null;
       quantity_spools: number;
       note: string | null;
-    }) => void;
+    }) => Promise<void>;
   } = $props();
   const t = $derived($translations);
   const label = $derived(
@@ -34,26 +35,38 @@
       f.group.spools.length > 0
         ? f.group.spools.reduce((s, sp) => s + sp.label_weight, 0) / f.group.spools.length
         : 1000;
-    return Math.ceil(neededG / avgSpoolG);
+    return avgSpoolG > 0 ? Math.ceil(neededG / avgSpoolG) : null;
   });
-  const finalQty = $derived(mode === 'qty' ? parseInt(qty, 10) || 1 : (spoolsForDuration ?? 1));
-  function submit(e: SubmitEvent) {
+  const finalQty = $derived(mode === 'qty' ? Number(qty) : (spoolsForDuration ?? 0));
+  const days = $derived(Number(durationDays));
+  const valid = $derived(
+    Number.isInteger(finalQty) && finalQty >= 1 && finalQty <= 99 &&
+    (mode === 'qty' || (Number.isInteger(days) && days >= 1 && days <= 365)),
+  );
+  let pending = $state(false);
+  function close() {
+    if (!pending) onClose();
+  }
+  async function submit(e: SubmitEvent) {
     e.preventDefault();
-    onAdd({
-      material: f.group.material,
-      subtype: f.group.subtype,
-      brand: f.group.brand,
-      color_name: f.group.colorName,
-      quantity_spools: finalQty,
-      note: note || null,
-    });
+    if (pending || !valid) return;
+    pending = true;
+    try {
+      await onAdd({
+        material: f.group.material,
+        subtype: f.group.subtype,
+        brand: f.group.brand,
+        color_name: f.group.colorName,
+        quantity_spools: finalQty,
+        note: note || null,
+      });
+    } finally {
+      pending = false;
+    }
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-  <div
-    class="bg-bambu-dark-secondary rounded-2xl border border-bambu-dark-tertiary w-full max-w-sm shadow-2xl"
-  >
+<Modal label={t('forecast.addToCartTitle')} {close} class="max-w-sm">
     <div class="flex items-center justify-between px-5 pt-5 pb-4 border-b border-bambu-dark-tertiary">
       <div class="flex items-center gap-2">
         <ShoppingCart class="w-5 h-5 text-bambu-green" />
@@ -61,11 +74,12 @@
       </div>
       <button
         aria-label={t('common.close')}
-        onclick={onClose}
+        onclick={close} disabled={pending}
         class="p-1 text-bambu-gray hover:text-white transition-colors"><X class="w-5 h-5" /></button
       >
     </div>
-    <form onsubmit={submit} class="p-5 space-y-4">
+    <form onsubmit={submit} class="p-5">
+      <fieldset disabled={pending} class="space-y-4">
       <div class="text-sm text-bambu-gray">{label}</div>
       <div class="flex bg-bambu-dark-tertiary rounded-lg p-0.5">
         <button
@@ -95,7 +109,6 @@
             value={qty}
             oninput={(e) => (qty = e.currentTarget.value)}
             class="w-full px-3 py-2 bg-bambu-dark-tertiary border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
-            {@attach (node) => node.focus()}
           />
         </div>{:else}<div class="space-y-2">
           <div class="space-y-1.5">
@@ -110,7 +123,6 @@
               value={durationDays}
               oninput={(e) => (durationDays = e.currentTarget.value)}
               class="w-full px-3 py-2 bg-bambu-dark-tertiary border border-bambu-dark-tertiary rounded-lg text-white text-sm focus:outline-none focus:border-bambu-green"
-              {@attach (node) => node.focus()}
             />
           </div>
           {#if f.dailyRateG !== null}<div
@@ -140,19 +152,19 @@
       </div>
       <div class="flex items-center gap-3 pt-1">
         <button
-          type="submit"
+          type="submit" disabled={!valid || pending}
           class="flex-1 py-2 bg-bambu-green text-white text-sm font-medium rounded-lg hover:bg-bambu-green/80 transition-colors"
         >
           {t('forecast.addNSpools', { count: finalQty })}
         </button>
         <button
           type="button"
-          onclick={onClose}
+          onclick={close} disabled={pending}
           class="px-4 py-2 text-sm text-bambu-gray hover:text-white border border-bambu-dark-tertiary rounded-lg transition-colors"
         >
           {t('forecast.cancel')}
         </button>
       </div>
+      </fieldset>
     </form>
-  </div>
-</div>
+</Modal>

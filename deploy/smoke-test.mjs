@@ -5,10 +5,15 @@ import assert from 'node:assert/strict'
 const base = process.env.LAYERCOVE_URL || 'http://integration:8000'
 
 async function get(path, type) {
-  const response = await fetch(new URL(path, base), {
-    redirect: 'manual',
-    signal: AbortSignal.timeout(10000),
-  })
+  let response
+  try {
+    response = await fetch(new URL(path, base), {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    })
+  } catch (cause) {
+    throw new Error(`Request failed for ${path}`, { cause })
+  }
   assert.equal(response.status, 200, path)
   assert.match(response.headers.get('content-type') || '', type, path)
   return response
@@ -16,7 +21,11 @@ async function get(path, type) {
 
 async function json(path) {
   const response = await get(path, /application\/json/)
-  return response.json()
+  try {
+    return await response.json()
+  } catch (cause) {
+    throw new Error(`Invalid JSON from ${path}`, { cause })
+  }
 }
 
 assert.equal((await json('/health')).status, 'healthy')

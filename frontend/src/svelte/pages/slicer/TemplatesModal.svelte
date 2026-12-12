@@ -44,12 +44,18 @@
     filterType === 'all' ? templates : templates.filter((tpl) => tpl.type === filterType),
   );
   const saveTemplates = (updated: CustomTemplate[]) => {
+    try {
+      saveCustomTemplates(updated);
+    } catch {
+      showToast(t('slicerReview.storageError'), 'error');
+      return false;
+    }
     templates = updated;
-    saveCustomTemplates(updated);
+    return true;
   };
   const handleDelete = (id: string) => {
     const updated = templates.filter((tpl) => tpl.id !== id);
-    saveTemplates(updated);
+    if (!saveTemplates(updated)) return;
     deleteConfirmId = null;
     showToast(t('profiles.templates.toast.deleted'));
   };
@@ -75,7 +81,7 @@
           ? { ...tpl, name: editName.trim(), description: editDesc.trim(), settings }
           : tpl,
       );
-      saveTemplates(updated);
+      if (!saveTemplates(updated)) return;
       editingId = null;
       showToast(t('profiles.templates.toast.updated'));
     } catch (e) {

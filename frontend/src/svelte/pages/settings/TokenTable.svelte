@@ -1,4 +1,11 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+
+  let now = $state(Date.now());
+  onMount(() => {
+    const clock = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(clock);
+  });
   import { type LongLivedCameraToken } from '../../../api/client';
   import TokenRow from './TokenRow.svelte';
   import { t } from '../../i18n';
@@ -32,7 +39,7 @@
       </thead>
       <tbody>
         {#each tokens as tok (tok.id)}
-          <TokenRow
+          <TokenRow {now}
             token={tok}
             {showOwner}
             ownerLabel={userIdToName?.get(tok.user_id) ?? `#${tok.user_id}`}

@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import { dismissOutside } from './dialog';
   import { X, Play, RotateCw } from '@lucide/svelte';
-  import { spoolbuddyApi } from '../../../api/client';
+  import { ApiError, spoolbuddyApi } from '../../../api/client';
   import { t as translations } from '../../i18n';
 
   interface DiagnosticModalProps {
@@ -54,8 +54,8 @@
         try {
           result = await spoolbuddyApi.getDiagnosticResult(deviceId, type);
           break;
-        } catch {
-          // Not ready yet, continue polling
+        } catch (reason) {
+          if (!(reason instanceof ApiError && reason.status === 404)) throw reason;
           retryCount++;
           if (retryCount % 4 === 0) {
             // Update every 2 seconds (after 4 retries of 500ms)
