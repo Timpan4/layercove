@@ -527,6 +527,7 @@ $(function () {
         //todo. Are these needed?
         var gcodeWid = 0;
         var gcodeHei = 0;
+        let pixelRatioForSize = () => 1;
         var gui;
 
         var forceNoSync = false;//used to override sync when user drags slider. Todo. Better way to handle this?
@@ -941,28 +942,40 @@ $(function () {
                 return active;
             };
 
+            function clearPreview() {
+                for (const child of group.children) child.geometry.dispose();
+                while (group.children.length) group.remove(group.children[group.children.length - 1]);
+                if (shadow) {
+                    scene.remove(shadow);
+                    shadow.material.map.dispose();
+                    shadow.material.dispose();
+                    shadow.geometry.dispose();
+                    shadow = null;
+                }
+                normal?.dispose();
+                if (highlight !== normal) highlight?.dispose();
+                normal = highlight = undefined;
+                lastLayer = undefined;
+                currentLayerNumber = 0;
+                $("#myslider-vertical").slider("setMax", 0).slider("setValue", 0);
+                $("#bb-play-btn").prop("disabled", true);
+            }
+
             this.loadGcode = async function (url) {
                 if (request) request.abort();
                 request = new AbortController();
                 const signal = request.signal;
+                clearPreview();
+                $("#bb-load-error").prop("hidden", true);
                 try {
                     const { readToolpath, layerMesh, beadMaterial, previewPixelRatio, contactShadow } = await import('./toolpath.js');
+                    pixelRatioForSize = previewPixelRatio;
                     const response = await fetch(new Request(url), { signal });
                     if (!response.ok) throw new Error('G-code request failed: ' + response.status);
                     const { layers, colors } = await readToolpath(response, signal,
                         window.BambuddyPrettyGCode.getArchiveColors());
                     if (signal.aborted) return;
-                    for (const child of group.children) child.geometry.dispose();
-                    while (group.children.length) group.remove(group.children[group.children.length - 1]);
-                    if (shadow) {
-                        scene.remove(shadow);
-                        shadow.material.map.dispose();
-                        shadow.material.dispose();
-                        shadow.geometry.dispose();
-                        shadow = null;
-                    }
-                    normal?.dispose();
-                    highlight?.dispose();
+                    if (!layers.length) throw new Error('No printable toolpaths found');
                     const thin = !pgSettings.fatLines || !renderer.extensions.get('ANGLE_instanced_arrays');
                     mirrored = pgSettings.showMirror;
                     normal = thin ? new THREE.LineBasicMaterial({ vertexColors: THREE.VertexColors }) : beadMaterial(THREE);
@@ -978,7 +991,7 @@ $(function () {
                         shadow = contactShadow(THREE, layers[0], group.children[0].geometry.boundingBox);
                         if (shadow) scene.add(shadow);
                     }
-                    renderer.setPixelRatio(previewPixelRatio(gcodeWid, gcodeHei));
+                    $("#bb-play-btn").prop("disabled", false);
                     lastLayer = undefined;
                     currentLayerNumber = layers.length;
                     $("#myslider-vertical").slider("setMax", layers.length);
@@ -986,7 +999,10 @@ $(function () {
                     $("#myslider .slider-handle").text(layers.length);
                     resetCamera();
                 } catch (error) {
-                    if (!signal.aborted) console.error('Unable to render G-code', error);
+                    if (signal.aborted) return;
+                    clearPreview();
+                    $("#bb-load-error").prop("hidden", false);
+                    console.error('Unable to render G-code', error);
                 }
             };
         }
@@ -1104,7 +1120,10 @@ $(function () {
             const height = canvas.clientHeight;
 
             // adjust displayBuffer size to match
-            if (width && height && (gcodeWid !== width || gcodeHei !== height)) {
+            if (!width || !height) return false;
+            const ratio = pixelRatioForSize(width, height);
+            if (gcodeWid !== width || gcodeHei !== height || renderer.getPixelRatio() !== ratio) {
+                if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
                 // you must pass false here or three.js sadly fights the browser
                 renderer.setSize(width, height, false);
                 camera.aspect = width / height;
@@ -1119,8 +1138,6 @@ $(function () {
 
         function initThree() {
             renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("mycanvas"), antialias: pgSettings.antialias });
-            //todo. is this right?
-            renderer.setPixelRatio(window.devicePixelRatio);
 
             //renderer2 = new THREE.WebGLRenderer({ canvas: document.getElementById("pipcanvas") });
             //todo. is this right?

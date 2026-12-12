@@ -366,13 +366,12 @@
         var plateSuffix = (typeof plate === 'number' && plate >= 1) ? ('_plate' + plate) : '';
         currentFileId = 'archive_' + archiveId + plateSuffix;
         currentFilename = 'Archive #' + archiveId + (plateSuffix ? (' (plate ' + plate + ')') : '');
-        currentFileDate = Date.now();
+        currentFileDate = Math.max(Date.now(), currentFileDate + 1);
+        const loadDate = currentFileDate;
         gcodeLayerMap = null;
         lastFedLayer = -1;
         stopPlayback(true);
         updateFilenameDisplay(currentFilename);
-        var playBtn = document.getElementById('bb-play-btn');
-        if (playBtn) playBtn.disabled = false;
         if (viewModel && viewModel.fromCurrentData) {
             viewModel.fromCurrentData({
                 job: {
@@ -398,7 +397,7 @@
         apiFetch('/archives/' + archiveId, {})
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (meta) {
-                if (meta && (meta.print_name || meta.filename)) {
+                if (loadDate === currentFileDate && meta && (meta.print_name || meta.filename)) {
                     currentFilename = (meta.print_name || meta.filename) +
                         (plateSuffix ? (' (plate ' + plate + ')') : '');
                     updateFilenameDisplay(currentFilename);
@@ -406,9 +405,13 @@
             })
             .catch(function () { /* best-effort — filename stays "Archive #N" */ });
 
-        archiveColors = apiFetch('/archives/' + archiveId + '/capabilities', {})
+        // Optional metadata must not block an otherwise printable archive.
+        const capabilities = new AbortController();
+        const timeout = setTimeout(() => capabilities.abort(), 2000);
+        archiveColors = apiFetch('/archives/' + archiveId + '/capabilities', { signal: capabilities.signal })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (caps) {
+                if (loadDate !== currentFileDate) return [];
                 if (!caps || !caps.build_volume) return caps?.filament_colors || [];
                 var bv = caps.build_volume;
                 if (bv.x > 0 && bv.y > 0 && bv.z > 0) {
@@ -417,7 +420,8 @@
                 }
                 return caps.filament_colors || [];
             })
-            .catch(function () { return []; });
+            .catch(function () { return []; })
+            .finally(() => clearTimeout(timeout));
     }
 
     // -------------------------------------------------------------------------
@@ -434,13 +438,12 @@
         archiveColors = Promise.resolve([]);
         currentFileId = 'libfile_' + fileId + plateSuffix;
         currentFilename = 'Library file #' + fileId + (plateSuffix ? (' (plate ' + plate + ')') : '');
-        currentFileDate = Date.now();
+        currentFileDate = Math.max(Date.now(), currentFileDate + 1);
+        const loadDate = currentFileDate;
         gcodeLayerMap = null;
         lastFedLayer = -1;
         stopPlayback(true);
         updateFilenameDisplay(currentFilename);
-        var playBtn = document.getElementById('bb-play-btn');
-        if (playBtn) playBtn.disabled = false;
         if (viewModel && viewModel.fromCurrentData) {
             viewModel.fromCurrentData({
                 job: {
@@ -463,7 +466,7 @@
         apiFetch('/library/files/' + fileId, {})
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (meta) {
-                if (meta && (meta.print_name || meta.filename)) {
+                if (loadDate === currentFileDate && meta && (meta.print_name || meta.filename)) {
                     currentFilename = (meta.print_name || meta.filename) +
                         (plateSuffix ? (' (plate ' + plate + ')') : '');
                     updateFilenameDisplay(currentFilename);

@@ -182,3 +182,60 @@ test('stacked layers form a clean wall at a distance', async ({ page }) => {
   });
   await expect.poll(async () => (await contrast()).deviation).toBeGreaterThan(3);
 });
+
+test('archive renders even if optional capabilities never arrive', async ({ page }) => {
+  await installViewer(page);
+  await page.route('**/archives/77/capabilities', () => { /* stalled metadata */ });
+  await page.goto('/gcode-viewer/?archive=77');
+  await expect.poll(() => isToolpathFramed(page.mainFrame())).toBe(true);
+});
+
+test('failed file switch clears the part and its shadow and allows recovery', async ({ page }) => {
+  await installViewer(page);
+  await page.route('**/78/gcode*', route => route.fulfill({ status: 404 }));
+  await page.goto('/gcode-viewer/?library_file=77');
+  await expect.poll(() => isToolpathFramed(page.mainFrame())).toBe(true);
+  await page.evaluate(() => (window as unknown as ViewerWindow).BambuddyPrettyGCode.loadLibraryFile(78));
+  await expect.poll(() => page.evaluate(() => {
+    const { myScene, THREE } = window as unknown as ViewerWindow;
+    const hasShadow = myScene?.children.some(child => child instanceof THREE.Mesh &&
+      child.material instanceof THREE.MeshBasicMaterial && child.material.map instanceof THREE.CanvasTexture);
+    return myScene?.getObjectByName('gcode')?.children.length === 0 && !hasShadow;
+  })).toBe(true);
+  await expect(page.getByRole('alert')).toContainText('Unable to load G-code');
+  await expect(page.locator('#bb-play-btn')).toBeDisabled();
+  await page.evaluate(() => (window as unknown as ViewerWindow).BambuddyPrettyGCode.loadLibraryFile(77));
+  await expect.poll(() => isToolpathFramed(page.mainFrame())).toBe(true);
+  await expect(page.getByRole('alert')).toBeHidden();
+  await expect(page.locator('#bb-play-btn')).toBeEnabled();
+});
+
+test.describe('high density canvas', () => {
+  test.use({ deviceScaleFactor: 2 });
+  test('resize reapplies the supersampling budget', async ({ page }) => {
+    await installViewer(page);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.goto('/gcode-viewer/?library_file=77');
+    await expect.poll(() => isToolpathFramed(page.mainFrame())).toBe(true);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect.poll(() => page.locator('#mycanvas').evaluate((canvas: HTMLCanvasElement) =>
+      canvas.width >= 1920 && canvas.width * canvas.height <= 4_000_000)).toBe(true);
+  });
+});
+
+test('thin mirrored paths reflect the nozzle height across the bed', async ({ page }) => {
+  await installViewer(page);
+  await page.goto('/gcode-viewer/?library_file=77');
+  await expect.poll(() => isToolpathFramed(page.mainFrame())).toBe(true);
+  await page.getByTitle('Toggle settings').click();
+  for (const setting of ['showMirror', 'fatLines']) {
+    const response = page.waitForResponse('**/77/gcode*');
+    await page.locator('#mygui li').filter({ hasText: setting }).locator('input[type=checkbox]').click();
+    await response;
+  }
+  await expect.poll(() => page.evaluate(() => {
+    const { myScene, THREE } = window as unknown as ViewerWindow;
+    const layer = myScene?.getObjectByName('layer#1');
+    return layer instanceof THREE.LineSegments ? layer.geometry.getAttribute('position').getZ(2) : null;
+  })).toBeCloseTo(-0.28);
+});

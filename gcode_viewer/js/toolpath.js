@@ -319,8 +319,10 @@ export function layerMesh(THREE, layer, colors, material, thin = false, mirror =
         if (mirror) {
             for (let j = 0; j < 8; j++) data[base + j] = layer.segments[source * 8 + j];
             if (reflected) {
-                data[base + 2] = -data[base + 2] + data[base + 7];
-                data[base + 5] = -data[base + 5] + data[base + 7];
+                // Only solid beads extend down from their supplied Z.
+                const offset = thin ? 0 : data[base + 7];
+                data[base + 2] = -data[base + 2] + offset;
+                data[base + 5] = -data[base + 5] + offset;
             }
         }
         const color = colors[layer.tools[source]];
