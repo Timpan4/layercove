@@ -342,6 +342,7 @@
     var viewModel = null;
     var currentFileId = null;
     var currentFilename = null;
+    var archiveColors = Promise.resolve([]);
     var currentFileDate = 0; // stable epoch — only changes when a new file is loaded
     var gcodeLayerMap = null;     // parsed layer data: {layerOffsets, layerCmds, totalBytes}
     var lastFedLayer = -1;        // last layer_num whose commands we fed to printHeadSim
@@ -405,17 +406,18 @@
             })
             .catch(function () { /* best-effort — filename stays "Archive #N" */ });
 
-        apiFetch('/archives/' + archiveId + '/capabilities', {})
+        archiveColors = apiFetch('/archives/' + archiveId + '/capabilities', {})
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (caps) {
-                if (!caps || !caps.build_volume) return;
+                if (!caps || !caps.build_volume) return caps?.filament_colors || [];
                 var bv = caps.build_volume;
                 if (bv.x > 0 && bv.y > 0 && bv.z > 0) {
                     currentBed = { width: bv.x, depth: bv.y, height: bv.z };
                     fakePrinterProfiles.currentProfileData(makeFakeProfileData(currentBed));
                 }
+                return caps.filament_colors || [];
             })
-            .catch(function () { /* best-effort — default bed stays */ });
+            .catch(function () { return []; });
     }
 
     // -------------------------------------------------------------------------
@@ -429,6 +431,7 @@
         // need an upstream change. The plate suffix here is preserved in
         // currentFilename for display only.
         var plateSuffix = (typeof plate === 'number' && plate >= 1) ? ('_plate' + plate) : '';
+        archiveColors = Promise.resolve([]);
         currentFileId = 'libfile_' + fileId + plateSuffix;
         currentFilename = 'Library file #' + fileId + (plateSuffix ? (' (plate ' + plate + ')') : '');
         currentFileDate = Date.now();
@@ -644,6 +647,7 @@
     window.BambuddyPrettyGCode = {
         loadArchive: loadArchiveById,
         loadLibraryFile: loadLibraryFileById,
+        getArchiveColors: function () { return archiveColors; },
         getViewModel: function () { return viewModel; },
         play: startPlayback,
         stop: stopPlayback,

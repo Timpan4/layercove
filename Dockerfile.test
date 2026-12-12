@@ -24,6 +24,7 @@ USER node
 COPY frontend/package.json frontend/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY frontend/ ./
+COPY gcode_viewer/js/toolpath.js /app/gcode_viewer/js/
 HEALTHCHECK NONE
 CMD ["sh", "-ec", "bun run build && bun run test:run"]
 

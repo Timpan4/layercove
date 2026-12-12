@@ -4,6 +4,7 @@ WORKDIR /app/frontend
 COPY frontend/package.json frontend/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY frontend/ ./
+COPY gcode_viewer/js/toolpath.js /app/gcode_viewer/js/
 RUN bun run build
 
 FROM docker.io/library/rust:1.100-trixie AS rust-builder

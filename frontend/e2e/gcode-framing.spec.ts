@@ -9,7 +9,7 @@ const secondGcode = ['G90', 'M82', 'G0 X200 Y210 Z0.28', 'G1 X210 Y210 E1', 'G1 
 interface ViewerWindow extends Window {
   THREE: typeof import('three');
   myScene?: Scene;
-  myCameraControls?: { _camera: PerspectiveCamera; getTarget(): Vector3 };
+  myCameraControls?: { _camera: PerspectiveCamera; getTarget(): Vector3; dollyTo(distance: number, transition: boolean): void };
   BambuddyPrettyGCode: { loadLibraryFile(id: number): void };
 }
 
@@ -75,3 +75,110 @@ for (const width of [1280, 390]) {
     await expect.poll(() => isToolpathFramed(frame, { x: [200, 210], y: [210, 220], z: [0.28] })).toBe(true);
   });
 }
+
+for (const mode of ['M82', 'M83']) {
+  test(`${mode} layers retain both filament colors and hide the upper tool when scrubbed`, async ({ page }) => {
+    const lines = ['G90', mode, ';WIDTH:0.45'];
+    if (mode === 'M82') lines.unshift('; filament_colour = #21B3AB;#FD8740');
+    for (let layer = 1; layer <= 60; layer++) {
+      lines.push(layer <= 30 ? 'T0' : 'T1', ';TYPE:External perimeter',
+        `G0 X40 Y50 Z${layer * 0.2}`, ...['X60', 'Y70', 'X40', 'Y50'].map((axis, i) => `G1 ${axis} E${mode === 'M82' ? 4 * layer + i : 0.68}`));
+    }
+    await installViewer(page);
+    await page.route('**/77/gcode*', route => route.fulfill({ contentType: 'text/plain', body: lines.join('\n') }));
+    await page.route('**/archives/77/capabilities', route => route.fulfill({ json: { filament_colors: ['#21B3AB', '#FD8740'] } }));
+    await page.goto(mode === 'M82' ? '/gcode-viewer/?library_file=77' : '/gcode-viewer/?archive=77');
+    await expect(page.locator('.slider-handle')).toHaveText('60');
+    const colors = async () => {
+      const png = await page.locator('#mycanvas').screenshot();
+      return page.evaluate(async data => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + data;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(img, 0, 0);
+        const pixels = ctx.getImageData(0, 0, img.width, img.height).data;
+        let teal = 0, orange = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+          if (g > r + 40 && b > r + 40) teal++;
+          if (r > g + 40 && g > b + 20) orange++;
+        }
+        return { teal: teal > 2000, orange: orange > 2000 };
+      }, png.toString('base64'));
+    };
+    await expect.poll(colors).toEqual({ teal: true, orange: true });
+    const slider = page.locator('#myslider');
+    const box = await slider.boundingBox();
+    await slider.click({ position: { x: box!.width / 2, y: box!.height * 0.7 } });
+    await expect.poll(colors).toEqual({ teal: true, orange: false });
+  });
+}
+
+function surfaceContrast(page: import('@playwright/test').Page) {
+  const canvas = page.locator('#mycanvas');
+  return async () => {
+    const png = await canvas.screenshot();
+    return page.evaluate(async data => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + data;
+      await img.decode();
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.drawImage(img, 36 - img.width / 2, 18 - img.height / 2);
+      const pixels = ctx.getImageData(0, 0, 72, 36).data;
+      // Measure green variation in an interior patch of the teal surface.
+      let sum = 0, squares = 0;
+      for (let i = 1; i < pixels.length; i += 4) {
+        sum += pixels[i];
+        squares += pixels[i] ** 2;
+      }
+      const mean = sum / (pixels.length / 4);
+      return { mean, deviation: Math.sqrt(squares / (pixels.length / 4) - mean ** 2) };
+    }, png.toString('base64'));
+  };
+}
+
+test('dense top fill looks smooth at a distance and shows individual strands up close', async ({ page }) => {
+  const lines = ['G90', 'M83', ';WIDTH:0.45', '; filament_colour = #21B3AB'];
+  for (let i = 0; i < 240; i++) {
+    lines.push(`G0 X40 Y${40 + i * 0.45} Z0.2`, 'G1 X148 E3.6');
+  }
+  await page.setViewportSize({ width: 760, height: 560 });
+  await installViewer(page);
+  await page.route('**/77/gcode*', route => route.fulfill({ contentType: 'text/plain', body: lines.join('\n') }));
+  await page.goto('/gcode-viewer/?library_file=77');
+  await expect(page.locator('.slider-handle')).toHaveText('1');
+  const contrast = surfaceContrast(page);
+  const far = await contrast();
+  expect(far.mean).toBeGreaterThan(100);
+  expect(far.deviation).toBeLessThan(3);
+  await page.evaluate(() => {
+    const controls = (window as unknown as ViewerWindow).myCameraControls!;
+    controls.dollyTo(22, false);
+  });
+  await expect.poll(async () => (await contrast()).deviation).toBeGreaterThan(8);
+});
+
+test('stacked layers form a clean wall at a distance', async ({ page }) => {
+  const lines = ['G90', 'M83', ';WIDTH:0.45', '; filament_colour = #21B3AB'];
+  for (let i = 1; i <= 350; i++) {
+    lines.push(`G0 X40 Y80 Z${i * 0.2}`, 'G1 X148 E3.6');
+  }
+  await page.setViewportSize({ width: 760, height: 560 });
+  await installViewer(page);
+  await page.route('**/77/gcode*', route => route.fulfill({ contentType: 'text/plain', body: lines.join('\n') }));
+  await page.goto('/gcode-viewer/?library_file=77');
+  await expect(page.locator('.slider-handle')).toHaveText('350');
+  const contrast = surfaceContrast(page);
+  const far = await contrast();
+  expect(far.mean).toBeGreaterThan(80);
+  expect(far.deviation).toBeLessThan(1.5);
+  await page.evaluate(() => {
+    const controls = (window as unknown as ViewerWindow).myCameraControls!;
+    controls.dollyTo(12, false);
+  });
+  await expect.poll(async () => (await contrast()).deviation).toBeGreaterThan(3);
+});
