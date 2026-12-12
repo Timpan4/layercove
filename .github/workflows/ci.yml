@@ -101,6 +101,12 @@ jobs:
       - name: Test CI gates and frontend type checking
         run: bun test --timeout=90000 ./scripts/*.test.mjs ./frontend/scripts/test-typecheck.mjs
 
+      - name: Protect existing Bash and PowerShell installations
+        working-directory: .
+        run: |
+          bash install/test-desktop.sh
+          pwsh -NoLogo -NoProfile -NonInteractive -File install/test-existing.ps1
+
       - name: Lint
         working-directory: frontend
         run: bun run lint

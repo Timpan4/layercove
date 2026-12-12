@@ -176,14 +176,16 @@ function Get-LanIp {
 
 function Initialize-InstallDir {
     Info "Creating installation directory: $InstallPath"
-    if (-not (Test-Path $InstallPath)) {
+    if (-not (Test-Path -LiteralPath $InstallPath)) {
         New-Item -ItemType Directory -Path $InstallPath -Force | Out-Null
     }
-    Set-Location $InstallPath
+    Set-Location -LiteralPath $InstallPath
     $script:InstallPath = (Get-Location).Path
-    if ((Test-Path '.env') -or (Test-Path 'docker-compose.yml') -or (Test-Path '.git')) {
-        Fail 'Existing installation found. Use the update instructions to preserve your configuration and keys.'
-        exit 1
+    foreach ($marker in '.env','.git','compose.yaml','compose.yml','docker-compose.yaml','docker-compose.yml') {
+        if (Test-Path -LiteralPath $marker) {
+            Fail 'Existing installation found. Use the update instructions to preserve your configuration and keys.'
+            exit 1
+        }
     }
     Ok "Directory ready: $InstallPath"
 }
@@ -243,11 +245,11 @@ function Update-ComposeForDockerDesktop {
 function Start-LayerCove {
     Info 'Starting LayerCove container...'
     if ($Build) {
-        docker compose up -d --build --wait --wait-timeout 180 layercove
+        docker compose -f docker-compose.yml up -d --build --wait --wait-timeout 180 layercove
     } else {
-        docker compose pull layercove
+        docker compose -f docker-compose.yml pull layercove
         if ($LASTEXITCODE -ne 0) { throw 'Unable to pull LayerCove.' }
-        docker compose up -d --no-build --wait --wait-timeout 180 layercove
+        docker compose -f docker-compose.yml up -d --no-build --wait --wait-timeout 180 layercove
     }
     if ($LASTEXITCODE -ne 0) {
         Fail 'Container start failed. Inspect logs with:'

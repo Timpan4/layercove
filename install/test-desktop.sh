@@ -6,6 +6,20 @@ source install/docker-install.sh
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+for name in compose.yaml compose.yml docker-compose.yaml docker-compose.yml .env .git; do
+    existing="$work/existing-$name"
+    mkdir "$existing"
+    printf 'preserve me\n' > "$existing/$name"
+    if (INSTALL_PATH="$existing"; create_install_dir) > "$work/result" 2>&1; then
+        echo "Installer accepted an existing $name" >&2
+        exit 1
+    fi
+    grep -q 'Existing installation found' "$work/result"
+    grep -Fxq 'preserve me' "$existing/$name"
+done
+INSTALL_PATH="$work/fresh"
+(create_install_dir)
+test -d "$INSTALL_PATH"
 cp docker-compose.yml "$work/"
 cd "$work"
 OS_TYPE=macos

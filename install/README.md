@@ -16,7 +16,9 @@ chmod +x docker-install.sh
 powershell -ExecutionPolicy Bypass -Command "iwr -useb https://raw.githubusercontent.com/Timpan4/layercove/main/install/docker-install.ps1 -OutFile docker-install.ps1; .\docker-install.ps1"
 ```
 
-The installers download the Compose file, pull `ghcr.io/timpan4/layercove:latest` and wait for `/ready`. Choose a fresh directory. The scripts stop if they find an existing configuration or checkout. Use `--build` or `-Build` to clone this repository and build with Cargo and Bun inside Docker. Source builds use the repository root as the build context.
+The installers download the Compose file, pull `ghcr.io/timpan4/layercove:latest` and wait for `/ready`. Choose a fresh directory. Both installers stop if they find `.env`, `.git`, `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml`. Follow the [upgrade guide](../UPDATING.md) for existing deployments.
+
+Use `--build` or `-Build` to clone this repository and build with Cargo and Bun inside Docker. Source builds use the repository root as the build context.
 
 The optional Spoolman profile stays off by default. See [Spoolman operations](../UPDATING.md#optional-bundled-spoolman) to opt in without changing an external Spoolman configuration.
 

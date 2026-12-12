@@ -242,13 +242,16 @@ create_install_dir() {
         # without sudo every time (#1774).
         log_info "$INSTALL_PATH requires sudo to create..."
         sudo mkdir -p "$INSTALL_PATH"
-        sudo chown -R "$USER:$USER" "$INSTALL_PATH"
+        sudo chown "$USER:$USER" "$INSTALL_PATH"
     fi
-    cd "$INSTALL_PATH"
-    if [[ -e .env || -e docker-compose.yml || -e .git ]]; then
-        log_error "Existing installation found. Use the update instructions to preserve your configuration and keys."
-        exit 1
-    fi
+    cd -- "$INSTALL_PATH" || exit 1
+    local marker
+    for marker in .env .git compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+        if [[ -e "$marker" || -L "$marker" ]]; then
+            log_error "Existing installation found. Use the update instructions to preserve your configuration and keys."
+            exit 1
+        fi
+    done
 
     log_success "Directory created: $INSTALL_PATH"
 }
@@ -314,9 +317,9 @@ start_container() {
     if [[ "$BUILD_FROM_SOURCE" == "true" ]]; then
         mode=--build
     else
-        $DOCKER_CMD pull layercove
+        $DOCKER_CMD -f docker-compose.yml pull layercove
     fi
-    if ! $DOCKER_CMD up -d "$mode" --wait --wait-timeout 180 layercove; then
+    if ! $DOCKER_CMD -f docker-compose.yml up -d "$mode" --wait --wait-timeout 180 layercove; then
         log_error "LayerCove did not become ready. Check logs with $DOCKER_CMD logs layercove"
         return 1
     fi
