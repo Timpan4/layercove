@@ -354,6 +354,7 @@ export default {
     autoArchive: 'Archivado automático',
     status: {
       available: 'Disponible',
+      ready: 'Lista',
       idle: 'Inactiva',
       printing: 'Imprimiendo',
       paused: 'En pausa',

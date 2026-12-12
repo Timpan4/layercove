@@ -221,15 +221,20 @@
 
   $effect(() => {
     if (!workbench) workbenchExpanded = false;
+  });
+
+  $effect.pre(() => {
     if (phone.current) {
-      // Moving focus before making the drawer inert also covers desktop resize.
+      // Check before inert is applied. A resize must not steal focus from the page.
       void path;
-      untrack(closeDrawer);
+      untrack(() => {
+        if (drawer || sidebar?.contains(document.activeElement)) closeDrawer();
+      });
     } else drawer = false;
   });
 
   $effect(() => {
-    if (phone.current && drawer && sidebar) return containFocus(sidebar, closeDrawer, opener);
+    if (phone.current && drawer && sidebar) return containFocus(sidebar, closeDrawer, opener, sidebar);
   });
 
   function toggleExpanded() {
@@ -352,6 +357,7 @@
   <aside
     bind:this={sidebar}
     id="sidebar-navigation"
+    tabindex="-1"
     inert={phone.current && !drawer}
     class={[
       'fixed inset-y-0 left-0 bg-bambu-dark-secondary border-r border-bambu-dark-tertiary flex flex-col transition-all duration-300',

@@ -30,7 +30,7 @@
     {#if counts[state] > 0}{#key state}<span class="inline-flex items-center gap-2">
           <span class={`h-2 w-2 rounded-full ${stateMeta[state].dot}`}></span>
           <strong class="font-semibold text-white">{counts[state]}</strong>
-          {$t(`printers.status.${state}`)}
+          {$t(state === 'idle' ? 'printers.status.ready' : `printers.status.${state}`)}
         </span>{/key}{/if}
   {/each}
 </div>

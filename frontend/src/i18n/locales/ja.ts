@@ -353,6 +353,7 @@ export default {
     autoArchive: '自動アーカイブ',
     status: {
       available: '利用可能',
+      ready: '準備完了',
       idle: '待機中',
       printing: '印刷中',
       paused: '一時停止',

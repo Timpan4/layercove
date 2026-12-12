@@ -354,6 +354,7 @@ export default {
     autoArchive: 'Otomatik Arşivle',
     status: {
       available: 'Müsait',
+      ready: 'Hazır',
       idle: 'Boşta',
       printing: 'Baskıda',
       paused: 'Duraklatıldı',

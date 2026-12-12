@@ -343,6 +343,7 @@ export default {
     autoArchive: '자동 아카이브',
     status: {
       available: '사용 가능',
+      ready: '준비됨',
       idle: '대기 중',
       printing: '인쇄 중',
       paused: '일시정지',

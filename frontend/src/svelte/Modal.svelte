@@ -35,7 +35,8 @@
     aria-label={label}
     tabindex="-1"
     class={[
-      'w-full max-w-md bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary card-shadow max-h-full overflow-auto',
+      !classes.split(/\s+/).some(token => token.startsWith('max-w-')) && 'max-w-md',
+      'w-full bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary card-shadow max-h-full overflow-auto',
       classes,
     ]}
   >

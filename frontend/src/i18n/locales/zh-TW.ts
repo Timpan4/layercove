@@ -354,6 +354,7 @@ export default {
     autoArchive: '自動歸檔',
     status: {
       available: '可用',
+      ready: '就緒',
       idle: '空閒',
       printing: '列印中',
       paused: '已暫停',

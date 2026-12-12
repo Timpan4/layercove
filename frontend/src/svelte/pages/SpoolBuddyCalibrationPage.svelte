@@ -14,9 +14,13 @@
     refetchInterval: 10000,
   }));
   const { data: devices = [] } = $derived(devicesQuery.current);
-  const device = $derived(sbState.weightDeviceId && sbState.weightDeviceId === sbState.deviceId
-    ? devices.find((d) => d.device_id === sbState.weightDeviceId)
-    : undefined);
+  const device = $derived.by(() => {
+    if (sbState.weightDeviceId && sbState.weightDeviceId !== sbState.deviceId) return undefined;
+    if (sbState.deviceId) return devices.find(d => d.device_id === sbState.deviceId);
+    // A single saved scale can show its settings before its first live reading.
+    return devices.length === 1 ? devices[0] : undefined;
+  });
+  const ownSample = $derived(device && sbState.weightDeviceId === device.device_id);
 </script>
 
 <div class="h-full flex flex-col p-4">
@@ -41,9 +45,9 @@
         </div>
       </div>{:else}{#key device.device_id}<ScaleCalibration
         {device}
-        weight={sbState.weight}
-        weightStable={sbState.weightStable}
-        rawAdc={sbState.rawAdc}
+        weight={ownSample ? sbState.weight : null}
+        weightStable={!!ownSample && sbState.weightStable}
+        rawAdc={ownSample ? sbState.rawAdc : null}
       />{/key}{/if}
   </div>
 </div>

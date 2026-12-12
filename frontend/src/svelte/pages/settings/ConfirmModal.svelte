@@ -5,6 +5,7 @@
   import Button from '../../Button.svelte';
   import { type Snippet, onMount } from 'svelte';
   import { t } from '../../i18n';
+  import { containFocus } from '../../focus';
 
   interface ConfirmModalProps {
     title: string;
@@ -53,8 +54,6 @@
 
   let dialogRef = $state<HTMLDivElement | null>(null);
 
-  let previousFocusRef: HTMLElement | null = null;
-
   const resolvedConfirmText = $derived(confirmText ?? $t('common.confirm'));
 
   const resolvedCancelText = $derived(cancelText ?? $t('common.cancel'));
@@ -62,38 +61,10 @@
   const resolvedLoadingText = $derived(loadingText ?? $t('common.loading'));
 
   onMount(() => {
-    previousFocusRef = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const dialog = dialogRef;
-    const getFocusable = () =>
-      Array.from(
-        dialog?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ) ?? [],
-      );
-    (getFocusable()[0] ?? dialog)?.focus();
-
-    const trapFocus = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
-      const focusable = getFocusable();
-      if (focusable.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    dialog?.addEventListener('keydown', trapFocus);
-    return () => {
-      dialog?.removeEventListener('keydown', trapFocus);
-      previousFocusRef?.focus();
-    };
+    if (!dialogRef) return;
+    return containFocus(dialogRef, () => {
+      if (!isLoading) onCancel();
+    });
   });
 
   const variantStyles = $derived({

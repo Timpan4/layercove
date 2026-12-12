@@ -81,7 +81,7 @@
   };
 </script>
 
-{#if !showClearConfirm}\n<Modal label={$t('notifications.notificationLog')} close={onClose} class="max-w-3xl flex flex-col">
+<Modal label={$t('notifications.notificationLog')} close={onClose} class="max-w-3xl flex flex-col">
     <!-- Header -->
     <div class="p-4 border-b border-bambu-dark-tertiary flex items-center justify-between">
       <div class="flex items-center gap-3">
@@ -190,7 +190,9 @@
           </div>{/if}{/if}
     </div>
 </Modal>
-{:else}<ConfirmModal
+{#if showClearConfirm}
+    <ConfirmModal
+      overlayZIndex="z-[110]"
       title={$t('settings.clearNotificationLogs')}
       message={$t('settings.clearLogsMessage')}
       confirmText={$t('settings.clearLogs')}

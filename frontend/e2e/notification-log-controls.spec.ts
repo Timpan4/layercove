@@ -196,6 +196,7 @@ for (const width of [1440, 390]) {
     await openCleanup(page);
     await page.keyboard.press('Escape');
     await expect(confirm).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Clear Old', exact: true })).toBeFocused();
     expect((await state(page, notificationFixture)).record_ids).toEqual([1, 2, 3, 4, 5]);
     expect(writes).toEqual([]);
     await panel.getByLabel('Failed only', { exact: true }).check();

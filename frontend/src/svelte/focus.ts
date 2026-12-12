@@ -2,14 +2,13 @@
 // Only the front layer may claim Escape and Tab.
 const panels: HTMLElement[] = [];
 
-export function containFocus(panel: HTMLElement, close: () => void, opener?: HTMLElement) {
+export function containFocus(panel: HTMLElement, close: () => void, opener?: HTMLElement, initial?: HTMLElement) {
   const previous = opener ?? document.activeElement;
   const focusable = () => Array.from(panel.querySelectorAll<HTMLElement>(
     'a[href],button,input:not([type="hidden"]),textarea,select,[tabindex="0"]',
   )).filter((node) => !node.matches(':disabled,[tabindex="-1"]') && !node.closest('[inert],[hidden]'));
-  const focusFirst = () => (focusable()[0] ?? panel).focus();
   panels.push(panel);
-  focusFirst();
+  (initial ?? focusable()[0] ?? panel).focus();
 
   function keydown(event: KeyboardEvent) {
     if (panels.at(-1) !== panel || event.defaultPrevented) return;

@@ -345,6 +345,20 @@ it.each([Settings, CalibrationPage])('does not offer another device for an unmat
   expect(document.body.textContent).toContain('No SpoolBuddy device');
 });
 
+it('shows saved calibration for a sole scale without accepting a reading from another scale', () => {
+  kiosk.sbState = { ...initial, deviceId: null, weightDeviceId: null };
+  queryClient.setQueryData(['spoolbuddy-devices'], [device]);
+  vi.spyOn(spoolbuddyApi, 'getDevices').mockResolvedValue([device]);
+  render(CalibrationPage);
+  expect(document.body.textContent).toContain('1.00');
+  kiosk.sbState = {
+    ...initial, deviceId: device.device_id, weightDeviceId: 'other', weight: 312.99, rawAdc: 55, weightStable: true,
+  };
+  flushSync();
+  expect(document.body.textContent).not.toContain('312.99');
+  expect(document.body.textContent).toContain('No SpoolBuddy device');
+});
+
 function fill(input: HTMLInputElement, value: string) {
   input.value = value;
   input.dispatchEvent(new Event('input', { bubbles: true }));
