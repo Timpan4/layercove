@@ -86,7 +86,55 @@ impl ServerCertVerifier for PrinterCertificate {
         cert: &CertificateDer<'_>,
         sig: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        crypto::verify_tls12_signature(message, cert, sig, &self.algorithms)
+        let verified = crypto::verify_tls12_signature(message, cert, sig, &self.algorithms);
+        if verified.is_ok()
+            || !matches!(
+                sig.scheme,
+                SignatureScheme::RSA_PKCS1_SHA256
+                    | SignatureScheme::RSA_PKCS1_SHA384
+                    | SignatureScheme::RSA_PKCS1_SHA512
+            )
+        {
+            return verified;
+        }
+
+        // P1S firmware can present an X.509 v1 leaf. WebPKI requires v3 to
+        // extract its key. verify_server_cert already checked the chain, dates,
+        // purpose and serial. Verify the signed handshake with the same rustls
+        // provider, taking only the RSA key from the authenticated v1 leaf.
+        let Ok(leaf) = X509::from_der(cert) else {
+            return verified;
+        };
+        if leaf.version() != 0 {
+            return verified;
+        }
+        let Ok(key) = leaf.public_key() else {
+            return verified;
+        };
+        if key.id() != openssl::pkey::Id::RSA {
+            return verified;
+        }
+        let Ok(rsa) = key.rsa().and_then(|rsa| rsa.public_key_to_der_pkcs1()) else {
+            return verified;
+        };
+        let valid = self
+            .algorithms
+            .mapping
+            .iter()
+            .filter(|(scheme, _)| *scheme == sig.scheme)
+            .flat_map(|(_, algorithms)| algorithms.iter())
+            .any(|algorithm| {
+                algorithm
+                    .verify_signature(&rsa, message, sig.signature())
+                    .is_ok()
+            });
+        if valid {
+            Ok(HandshakeSignatureValid::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadSignature,
+            ))
+        }
     }
     fn verify_tls13_signature(
         &self,

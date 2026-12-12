@@ -570,6 +570,13 @@ async fn offline_wake_is_opt_in_nonblocking_and_durable_until_fresh_status() {
     probe.send("OFF").unwrap();
     plugs.request("POST /main/on").await.send("ok").unwrap();
     wait_for(app, "smart_plugs", json!({"name":"main","last_state":"ON"})).await;
+    // The outlet state becomes visible before the wake task commits its
+    // confirmation. Restart only after that task relinquishes this printer.
+    drop(
+        timeout(Duration::from_secs(10), app.printer_interlock(pid))
+            .await
+            .expect("primary wake did not finish"),
+    );
     app.db
         .update(
             "print_queue",

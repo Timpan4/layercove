@@ -892,3 +892,93 @@ async fn unknown_models_preserve_explicit_external_ids() {
         );
     }
 }
+
+#[tokio::test]
+async fn legacy_printer_tls12_checks_issuer_and_serial_before_application_data() {
+    use openssl::{
+        asn1::{Asn1Integer, Asn1Time},
+        bn::BigNum,
+        hash::MessageDigest,
+        pkey::PKey,
+        rsa::Rsa,
+        ssl::{SslAcceptor, SslMethod, SslVersion},
+        x509::{X509, X509NameBuilder},
+    };
+    use std::io::Read;
+    use tokio_rustls::{TlsConnector, rustls::pki_types::ServerName};
+
+    let ca = X509::from_der(test_ca().der()).unwrap();
+    let signer = PKey::private_key_from_der(&test_ca().key().serialize_der()).unwrap();
+    let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+    for (serial, trusted, scheme) in [
+        ("OTHER01", true, "RSA+SHA512"),
+        ("TEST01", false, "RSA+SHA512"),
+        ("TEST01", true, "RSA+SHA256"),
+        ("TEST01", true, "RSA+SHA512"),
+        ("TEST01", true, "RSA+SHA384"),
+    ] {
+        let mut subject = X509NameBuilder::new().unwrap();
+        subject.append_entry_by_text("CN", serial).unwrap();
+        let subject = subject.build();
+        let mut leaf = X509::builder().unwrap();
+        leaf.set_version(0).unwrap();
+        leaf.set_serial_number(&Asn1Integer::from_bn(&BigNum::from_u32(43).unwrap()).unwrap())
+            .unwrap();
+        leaf.set_subject_name(&subject).unwrap();
+        leaf.set_issuer_name(if trusted { ca.subject_name() } else { &subject })
+            .unwrap();
+        leaf.set_pubkey(&key).unwrap();
+        leaf.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        leaf.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        leaf.sign(
+            if trusted { &signer } else { &key },
+            MessageDigest::sha256(),
+        )
+        .unwrap();
+        let mut server = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+        server
+            .set_max_proto_version(Some(SslVersion::TLS1_2))
+            .unwrap();
+        server.set_sigalgs_list(scheme).unwrap();
+        server.set_certificate(&leaf.build()).unwrap();
+        server.set_private_key(&key).unwrap();
+        let server = server.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let received = tokio::task::spawn_blocking(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let Ok(mut tls) = server.accept(socket) else {
+                return false;
+            };
+            let mut first = [0u8; 1];
+            tls.read_exact(&mut first).is_ok() && first == [42]
+        });
+        let config = tls::config("TEST01", false).unwrap();
+        let connection = tokio::time::timeout(Duration::from_secs(5), async {
+            let socket = tokio::net::TcpStream::connect(address).await.unwrap();
+            TlsConnector::from(config)
+                .connect(ServerName::from(address.ip()), socket)
+                .await
+        })
+        .await
+        .unwrap();
+        let expected = trusted && serial == "TEST01";
+        if expected {
+            let mut socket = connection
+                .expect("a verified X.509 v1 printer must complete the signed TLS 1.2 handshake");
+            socket.write_all(&[42]).await.unwrap();
+            socket.flush().await.unwrap();
+        } else {
+            assert!(connection.is_err());
+        }
+        assert_eq!(received.await.unwrap(), expected);
+    }
+}
