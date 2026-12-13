@@ -284,7 +284,8 @@ for (const [flavor, moves, center] of [
   test(`firmware footer selects ${flavor} extrusion rules`, async ({ page }) => {
     await installViewer(page);
     await page.route('**/77/gcode*', route => route.fulfill({
-      contentType: 'text/plain', body: `G0 Z0.2\n${moves}\n; gcode_flavor = ${flavor}\n`,
+      contentType: 'text/plain', body: `G0 Z0.2\n${moves}\n; gcode_flavor = ${flavor}\n`
+        + (flavor === 'klipper' ? ('; ' + 'A'.repeat(78) + '\n').repeat(3500) : ''),
     }));
     await page.goto('/gcode-viewer/?library_file=77');
     await expect.poll(() => page.evaluate(() =>

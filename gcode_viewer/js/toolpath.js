@@ -112,17 +112,32 @@ function matchWalls(lower, upper) {
     }
 }
 
+// Search from the footer first. A thumbnail may push the configuration
+// several chunks back. Only carry the start of a split line for its value.
+async function firmwareFlavor(file, signal) {
+    const pattern = /^[ \t]*;[ \t]*(?:FLAVOR[ \t]*:|gcode_flavor[ \t]*=)[ \t]*(\w+)/im;
+    let carry = '';
+    for (let end = file.size; end > 0;) {
+        signal.throwIfAborted();
+        const start = Math.max(0, end - 256 * 1024);
+        const chunk = await file.slice(start, end).text() + carry;
+        const first = start === 0 ? 0 : chunk.indexOf('\n') + 1;
+        if (first || start === 0) {
+            const match = pattern.exec(chunk.slice(first));
+            if (match) return match[1].toLowerCase();
+        }
+        carry = chunk.slice(0, Math.min(first || chunk.length, 1024));
+        end = start;
+    }
+}
+
 export async function readToolpath(response, signal, filamentColors = []) {
     const layers = [];
     let palette = [];
     let position = { x: 0, y: 0, z: 0, e: 0 };
-    // Slicers can put the firmware setting after the last move. Let the
-    // browser back the download with a Blob and decode only a bounded tail
-    // before streaming the moves, avoiding a file-sized JS string.
+    // Keep the download in a browser-backed Blob, not a file-sized JS string.
     const file = await response.blob();
-    signal.throwIfAborted();
-    const flavorPattern = /^[ \t]*;\s*(?:FLAVOR\s*:|gcode_flavor\s*=)\s*(\w+)/im;
-    let flavor = flavorPattern.exec(await file.slice(-256 * 1024).text())?.[1].toLowerCase();
+    const flavor = await firmwareFlavor(file, signal);
     let relative = false, relativeE, tool = 0, offset = 0;
     let width = 0.45, height = 0.2, explicitHeight;
     let z, lastDepositZ, segments = [], tools = [], offsets = [];
@@ -160,7 +175,6 @@ export async function readToolpath(response, signal, filamentColors = []) {
         offset += raw.length + 1;
         const line = raw.trim();
         if (line.startsWith(';')) {
-            flavor ??= flavorPattern.exec(line)?.[1].toLowerCase();
             const colors = /^;\s*(?:filament|extruder)_colou?r\s*=\s*(.+)/i.exec(line);
             if (colors && (!palette.length || /filament/i.test(colors[0]))) {
                 palette = colors[1].split(/[;,]/).map(rgb);
