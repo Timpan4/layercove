@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LayerCove - Swagger UI</title>
+    <link rel="icon" type="image/png" href="/img/favicon-32x32.png" />
+  </head>
+  <body>
+    <div id="swagger-ui"></div>
+    <script type="module">
+      import SwaggerUIBundle from 'swagger-ui-dist/swagger-ui-es-bundle.js';
+      import 'swagger-ui-dist/swagger-ui.css';
+
+      SwaggerUIBundle({
+        dom_id: '#swagger-ui',
+        url: '/openapi.json',
+        validatorUrl: null,
+        deepLinking: true,
+        filter: true,
+        // The serialized contract starts with the static routes. Lead with
+        // authentication, as the original service did.
+        tagsSorter: (a, b) => Number(b === 'authentication') - Number(a === 'authentication'),
+        showExtensions: true,
+        showCommonExtensions: true,
+      });
+    </script>
+  </body>
+</html>

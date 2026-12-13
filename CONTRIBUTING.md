@@ -12,160 +12,52 @@ Pull requests without an assigned issue will be closed.
 
 ## Development setup
 
-The supported development environment is Linux or macOS. On Windows, use WSL.
-
-Prerequisites:
-
-- Python 3.11 or later and [uv](https://docs.astral.sh/uv/)
-- Bun 1.3.14 (pinned by `packageManager` in `frontend/package.json`)
-- Docker with Compose v2 for image and integration checks
-
-Start the backend and frontend together:
+Use Linux, macOS or WSL. Install rustup, Cargo, a C toolchain, CMake, pkg-config, OpenSSL development headers, Bun and Node.js. The browser and tooling tests use Node, and the package scripts use Bun. The Rust channel is in `rust/rust-toolchain.toml`, and the Bun version is in `frontend/package.json`. Use Docker with Compose v2 for container checks.
 
 ```bash
 bash scripts/dev.sh
 ```
 
-Open `http://localhost:5173`. Vite proxies API and WebSocket traffic to the backend on `http://localhost:8000`. Set `BACKEND_PORT` to use another backend port. `Ctrl+C` stops both servers.
+Open `http://localhost:5173`. Vite proxies API and WebSocket traffic to the backend on port 8000. Set `BACKEND_PORT` to change it. Ctrl+C stops both processes. For frontend-only work against a separate server, set `BACKEND_URL` when running `bun run dev` in `frontend/`.
 
-To run them separately:
-
-```bash
-# Backend. --loop asyncio matches production and avoids a uvloop TLS bug
-# that can truncate virtual-printer FTP uploads.
-DEBUG=true uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt \
-  uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000 --loop asyncio
-
-# Frontend
-cd frontend
-bun install --frozen-lockfile
-bun run dev
-```
-
-Install the optional hooks with `uvx pre-commit install`. The import-shadowing hook needs the backend test dependencies in your active Python environment. The TypeScript hook needs Bun and the frontend dependencies.
+Use an isolated database and data directory for development. The default combined role can process queued work. Use `LAYERCOVE_ROLE=web` when you only need HTTP. For server-side slicing, use the checksum-pinned prebuilt Orca engine and its Rust API.
 
 ## Checks
 
-### Backend
+From the repository root, run the checks relevant to the change.
 
 ```bash
-uv run --with-requirements requirements-dev.txt ruff check backend/
-uv run --with-requirements requirements-dev.txt ruff format --check backend/
-uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt pytest backend/tests/
+./test_backend.sh
+./test_frontend.sh
+(cd frontend && bun run check:api)
+./test_docker.sh
 ```
 
-Tests live in `backend/tests/unit/` and `backend/tests/integration/`. Pass a path to run a subset.
+The backend script runs rustfmt, Clippy and the Rust test suite. For a smaller run, pass a Cargo filter such as `./test_backend.sh --test queue`. See [the Rust guide](rust/README.md) for PostgreSQL, FFmpeg and QR code tests. The frontend script installs the locked dependencies, type-checks Svelte and TypeScript, builds the app and runs lint, Vitest, locale, and brand checks. Install optional repository hooks with `uvx pre-commit install`.
 
-### Frontend
+### Browser tests
+
+Playwright uses an existing server. Use a disposable installation with authentication disabled. The persistence test can complete first-run setup and modify settings. Some specs use local responses, and some launch temporary SQLite-backed Rust servers. None require a real printer.
 
 ```bash
+(cd rust && cargo build --locked --example browser-fixture)
 cd frontend
 bun install --frozen-lockfile
-bun run check
+bunx playwright install chromium
+LAYERCOVE_URL=http://127.0.0.1:8001 bun run test:e2e
 ```
 
-Browser E2E tests in `frontend/e2e/` use Playwright against a running server. Install the browser once, then run them:
+The HTML report is in `frontend/playwright-report/`. Use [the calibration guide](docs/calibration.md#verification-without-printing) for the separate sidecar-backed preview.
 
-```bash
-cd frontend
-bun x playwright install --with-deps chromium
-LAYERCOVE_URL=http://localhost:8001 bun run test:e2e
-```
+For a bug fix, reproduce the failure with an automated check before editing the application. Exercise the behavior at the HTTP or browser boundary and verify the same check passes afterward.
 
-If you change backend API schemas, run `bun run check:api` to confirm `src/api/generated.ts` is current.
+## Code style and translations
 
-### Rust service
-
-See [rust/README.md](rust/README.md).
-
-### Docker
-
-```bash
-docker compose -f docker-compose.test.yml run --rm backend-test
-```
-
-The `frontend-test` service in `docker-compose.test.yml` still runs `npm ci` without an npm lockfile, so use the Bun checks above for the frontend.
-
-### Test policy
-
-[AGENTS.md](AGENTS.md) holds the repository test policy. In short:
-
-- Prefer E2E tests.
-- Every bug fix includes a regression test that fails before the fix and passes after it.
-- Do not add tests that only restate the implementation, such as asserting mock calls or source text.
-
-## CI
-
-`.github/workflows/ci.yml` runs on pull requests to `main` and pushes to `main`:
-
-| Job | Checks |
-|---|---|
-| Backend Lint | `ruff check` and `ruff format --check` |
-| Backend Tests | pytest in four shards |
-| PostgreSQL Camera Token Expiry | camera token expiry against a PostgreSQL clock |
-| Frontend Checks | `bun run check` |
-| Docker Backend Tests | pytest in the test image, four shards |
-| Docker Build | production image, health/API/static smoke tests, Playwright E2E |
-| Rust service | `cargo fmt`, `clippy`, and tests |
-
-CodeQL (`codeql.yml`) and the security audit (`security.yml`) run as separate workflows.
-
-## Code style
-
-- Python: Ruff, configured in `pyproject.toml`.
-- TypeScript/React: Oxlint and `tsc`.
-- Keep printer-specific behavior behind the provider contracts in [ADR 0001](docs/decisions/0001-multi-backend-printer-architecture.md).
-- Do not rename retained Bambuddy identifiers without a tested migration; see [docs/rebranding.md](docs/rebranding.md).
-
-## Internationalization
-
-All user-visible frontend text goes through [react-i18next](https://react.i18next.com/). Do not hardcode strings.
-
-Locale files live in `frontend/src/i18n/locales/`: `en.ts` (primary), `de.ts`, `es.ts`, `fr.ts`, `it.ts`, `ja.ts`, `ko.ts`, `pt-BR.ts`, `tr.ts`, `zh-CN.ts`, and `zh-TW.ts`.
-
-```tsx
-import { useTranslation } from 'react-i18next';
-
-function MyComponent() {
-  const { t } = useTranslation();
-  return <span>{t('section.myNewKey')}</span>;
-}
-```
-
-Add each new key to every locale with the same key path, grouped by feature (`spoolman.`, `nav.`, `common.`). `bun run check:i18n`, which `bun run test:run` includes, fails on missing keys, mismatched plural forms, or untranslated English copies.
+Use rustfmt and Clippy for Rust, and Oxlint, TypeScript and Svelte Check for the UI. See [the Svelte page guide](frontend/src/svelte/README.md) for routing and shared services. Keep user-visible strings in all 11 locale files. Import `t` from the Svelte i18n module and use `$t('common.retry')` in markup. Run `bun run check:i18n` from `frontend/`.
 
 ## Authentication and permissions
 
-Authentication is optional. When it is off, routes that use the optional-auth dependencies below are open. When it is on, they check a JWT or API key against granular permissions. Webhook endpoints always require an API key.
-
-Protect a route with `RequirePermissionIfAuthEnabled`:
-
-```python
-from backend.app.core.auth import RequirePermissionIfAuthEnabled
-from backend.app.core.permissions import Permission
-
-@router.get("/my-resource")
-async def get_my_resource(
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.RESOURCE_READ),
-):
-    ...
-```
-
-Permissions use `resource:action` names such as `filaments:read` and `printers:control`. Standard actions are `read`, `create`, `update`, and `delete`. Some resources have more, for example `printers:files`, `queue:create`, `library:upload`, and `archives:reprint_own`/`archives:reprint_all`. Archive reprint also needs `queue:create`.
-
-To add a permission:
-
-1. Add it to the `Permission` enum in `backend/app/core/permissions.py`.
-2. Add it to a category in `PERMISSION_CATEGORIES`.
-3. Add it to the right entries in `DEFAULT_GROUPS`. Administrators get every permission.
-4. Classify it for API keys in `_APIKEY_SCOPE_BY_PERMISSION` or `_APIKEY_DENIED_PERMISSIONS` in `backend/app/core/auth.py`. CI fails on unclassified permissions.
-5. Add negative-path tests. See the rules in [SECURITY.md](SECURITY.md#security-rules-for-contributors).
-
-| Default group | Access |
-|---|---|
-| Administrators | All permissions |
-| Operators | Printer control, own archive and queue items, read-only settings |
-| Viewers | Read-only access |
+Laravel controllers receive the authenticated `Actor` and application state. Check permissions, resource ownership and printer scope before returning data or performing work. Define permissions and group defaults in [permissions.rs](rust/layercove-rs/src/auth/permissions.rs). Explicitly grant only the actions an API key scope needs. Include rejection tests alongside successful requests. See [security rules for contributors](SECURITY.md#security-rules-for-contributors).
 
 ## Documentation
 

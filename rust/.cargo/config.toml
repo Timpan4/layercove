@@ -1,0 +1,4 @@
+[env]
+# The system AWS-LC includes a second libcrypto under its link directory.
+# Use the versioned symbols from the locked crate alongside OpenSSL instead.
+AWS_LC_SYS_USE_SYSTEM = { value = "0", force = true }

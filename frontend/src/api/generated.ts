@@ -8468,7 +8468,7 @@ export interface paths {
         };
         /**
          * Get Discovered Printers
-         * @description Get list of discovered printers (from both SSDP and subnet scan).
+         * @description List the printers announced during the latest discovery window.
          */
         get: {
             parameters: {
@@ -8520,12 +8520,7 @@ export interface paths {
         put?: never;
         /**
          * Start Subnet Scan
-         * @description Start a subnet scan for Bambu printers.
-         *
-         *     Use this when running in Docker where SSDP multicast doesn't work.
-         *
-         *     Args:
-         *         request: Subnet to scan in CIDR notation (e.g., "192.168.1.0/24")
+         * @description Listen for SSDP announcements on a directly connected subnet. If the worker cannot receive local multicast, add the printer by address.
          */
         post: {
             parameters: {
@@ -8679,10 +8674,7 @@ export interface paths {
         put?: never;
         /**
          * Start Discovery
-         * @description Start SSDP printer discovery.
-         *
-         *     Args:
-         *         duration: Discovery duration in seconds (default 10)
+         * @description Queue an SSDP listener. The duration in seconds starts after the worker opens the socket. The default is 10 seconds.
          */
         post: {
             parameters: {
@@ -20928,18 +20920,25 @@ export interface paths {
          */
         post: {
             parameters: {
-                query: {
-                    ip_address: string;
-                    serial_number: string;
-                    access_code: string;
-                };
+                query?: never;
                 header?: {
                     "X-API-Key"?: string | null;
                 };
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** Ip Address */
+                        ip_address: string;
+                        /** Serial Number */
+                        serial_number: string;
+                        /** Access Code */
+                        access_code: string;
+                    };
+                };
+            };
             responses: {
                 /** @description Successful Response */
                 200: {
@@ -38544,6 +38543,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inventory/shopping-list/{item_id}/receive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive a purchase into stock
+         * @description Create all stock spools and mark the item received atomically. Repeated receipts do not create more spools.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: {
+                    "X-API-Key"?: string | null;
+                };
+                path: {
+                    item_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        label_weight: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ShoppingListItemResponse"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -39640,6 +39697,9 @@ export interface components {
              * @default archive
              */
             virtual_printer_mode: string;
+            ha_token_set?: boolean;
+            mqtt_password_set?: boolean;
+            prometheus_token_set?: boolean;
         };
         /**
          * AppSettingsUpdate
@@ -41094,6 +41154,10 @@ export interface components {
              * @default []
              */
             subnets: string[];
+            /** @description Whether discovery can reach networks beyond the local interfaces. */
+            supports_routed_subnets?: boolean;
+            /** @enum {string} */
+            method?: "ssdp";
         };
         /**
          * DiscoveryStatus
@@ -41102,6 +41166,12 @@ export interface components {
         DiscoveryStatus: {
             /** Running */
             running: boolean;
+            /** @enum {string} */
+            method?: "ssdp";
+            /** @description Waiting for the worker to open the listener. */
+            pending?: boolean;
+            /** @description The reason a discovery window could not complete. */
+            error?: string | null;
         };
         /** DispatchProgressResponse */
         DispatchProgressResponse: {
@@ -42470,7 +42540,7 @@ export interface components {
          */
         HATestConnectionRequest: {
             /** Token */
-            token: string;
+            token?: string;
             /** Url */
             url: string;
         };
@@ -46549,12 +46619,11 @@ export interface components {
          * @description Request to test a REST smart plug connection.
          */
         RESTTestConnectionRequest: {
+            status_url: string;
+            on_url?: string;
+            off_url?: string;
             /** Headers */
             headers?: string | null;
-            /** Method */
-            method?: string;
-            /** Url */
-            url: string;
         };
         /**
          * RESTTestConnectionResponse
@@ -47197,6 +47266,7 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            last_run?: components["schemas"]["PipelineRunResponse"] | null;
         };
         /**
          * SlicerPipelineUpdate
@@ -48410,6 +48480,12 @@ export interface components {
             scanned: number;
             /** Total */
             total: number;
+            /** @enum {string} */
+            method?: "ssdp";
+            /** @description Waiting for the worker to open the listener. */
+            pending?: boolean;
+            /** @description The reason a discovery window could not complete. */
+            error?: string | null;
         };
         /**
          * SyncResult
@@ -49043,6 +49119,7 @@ export interface components {
             role: string;
             /** Username */
             username: string;
+            is_kiosk?: boolean;
         };
         /** UserUpdate */
         UserUpdate: {

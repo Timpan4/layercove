@@ -1,37 +1,30 @@
-# Build frontend
-FROM oven/bun:1.3.14-debian AS frontend-builder
-
+# Build from the repository root.
+FROM docker.io/oven/bun:1.4.5-alpine AS frontend-builder
 WORKDIR /app/frontend
-
 COPY frontend/package.json frontend/bun.lock ./
 RUN bun install --frozen-lockfile
-
 COPY frontend/ ./
 RUN bun run build
 
-# Production image
-FROM python:3.13-slim-trixie
+FROM docker.io/library/rust:1.100-trixie AS rust-builder
+WORKDIR /app/rust
+# Use the image toolchain. The development rust-toolchain.toml would fetch
+# another channel and development components during the build.
+COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/.cargo/config.toml ./.cargo/config.toml
+COPY rust/layercove-rs/Cargo.toml rust/layercove-rs/openapi.json ./layercove-rs/
+COPY rust/layercove-rs/migrations/ ./layercove-rs/migrations/
+COPY rust/layercove-rs/src/ ./layercove-rs/src/
+ARG CARGO_BUILD_JOBS
+RUN cargo build --locked --release --bin layercove-rs
 
+FROM docker.io/library/debian:trixie-slim AS runtime
 WORKDIR /app
-
-# Install system dependencies
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ffmpeg \
-    gnupg \
-    gosu \
-    iproute2 \
-    libcap2-bin \
-    openssh-client \
-    ca-certificates \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl ffmpeg gosu iproute2 libcap2-bin openssh-client openssl tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# Install the Tailscale CLI only (no tailscaled — the daemon runs on the host).
-# LayerCove calls `tailscale status` / `tailscale cert` via the host's socket,
-# which the user mounts in via docker-compose when they want to enable the
-# Tailscale integration for virtual printers. Without the socket mount, the
-# binary is harmless — the code logs a hint and falls back to self-signed.
+# The optional Tailscale integration uses the CLI with the host's daemon.
 RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
         -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
     && curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list \
@@ -39,112 +32,30 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
     && apt-get update && apt-get install -y --no-install-recommends tailscale \
     && rm -rf /var/lib/apt/lists/*
 
-# Allow binding to privileged ports (e.g. 990/FTPS) as non-root user.
-# File capabilities are more reliable than Docker cap_add with user: directive,
-# which depends on ambient capability support in the container runtime.
-RUN setcap cap_net_bind_service=+ep "$(readlink -f /usr/local/bin/python3)"
+# Keep legacy absolute paths in stored file records usable. Populate the
+# volume once so Docker preserves its ownership across container upgrades.
+RUN groupadd --gid 1000 layercove \
+    && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /data --shell /usr/sbin/nologin layercove \
+    && install -d -o 1000 -g 1000 /data \
+    && touch /data/.layercove \
+    && ln -s /data /app/data
 
-# Install Python dependencies with cache mount.
-# pip is upgraded to >=26.1 first to close CVE-2026-6357 — the python:3.13-slim
-# base image ships pip 26.0.1, which runs its self-update check after installing
-# wheels (so a hostile wheel could hijack stdlib imports during install).
-COPY requirements.txt ./
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --root-user-action=ignore --upgrade 'pip>=26.1' \
- && pip install --root-user-action=ignore -r requirements.txt
-
-# Copy backend
-COPY backend/ ./backend/
-
-# Capture the current git branch at build time. `.git/HEAD` is the only
-# .git metadata the build context lets through (see .dockerignore); it
-# contains `ref: refs/heads/<branch>`, which the SpoolBuddy remote-update
-# flow reads at runtime via detect_current_branch() in spoolbuddy_ssh.py.
-# Without this, the production image has no git metadata at all and would
-# always pull `main` on the remote device regardless of which branch
-# LayerCove itself was built from.
-COPY .git/HEAD ./.git/HEAD
-
-# Copy built frontend from builder stage
-COPY --from=frontend-builder /app/static ./static
-
-# Copy embedded GCode viewer static assets (PrettyGCode + LayerCove adapter).
-# Served by the explicit @app.get("/gcode-viewer/{...}") routes in main.py,
-# which resolve files under (static_dir.parent / "gcode_viewer") = /app/gcode_viewer/.
-# Without this COPY the routes return a bare 404 at request time and the 3D
-# Preview iframe shows {"detail":"Not Found"} (see #1218). The directory is
-# vendored third-party JS — the Vite build does NOT stage it into static/,
-# the dev server serves it via a configureServer middleware that's dev-only.
+COPY --from=frontend-builder /app/static/ ./static/
 COPY gcode_viewer/ ./gcode_viewer/
-
-# Create data directories. Ownership is normalised at startup by the
-# entrypoint (chowns to PUID:PGID and drops privileges via gosu before
-# exec'ing the app), so we don't need a chmod 777 hack here — that was
-# the workaround for the previous compose `user: "1000:1000"` model and
-# only worked when the volume's perms happened to survive (named volume
-# first-create case; bind-mount-source case bit users in #1211 / #668).
-#
-# The sentinel file is needed so a freshly-created Docker named volume
-# isn't "empty" from Docker's POV. On empty volumes Docker resyncs the
-# directory metadata (incl. ownership) from the image on every mount,
-# which would mean our entrypoint chown gets reverted on every restart
-# and re-fired on every start (slow on multi-GB archive dirs). With a
-# sentinel inside the volume on first mount, Docker considers the
-# volume populated and stops resyncing, so the chown is genuinely
-# one-shot.
-RUN mkdir -p /app/data /app/logs && \
-    : >/app/data/.layercove && \
-    : >/app/logs/.layercove
-
-# Entrypoint script: handles PUID/PGID + ownership normalisation +
-# privilege drop. See deploy/docker-entrypoint.sh for the full rationale.
+COPY --from=rust-builder /app/rust/target/release/layercove-rs ./layercove-rs
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=755 deploy/layercove-probe.sh /usr/local/bin/layercove-probe
+# Virtual printers can bind 322 and 990 after the entrypoint drops privileges.
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+    && setcap cap_net_bind_service=+ep /app/layercove-rs
 
-# Environment variables
-ENV PYTHONUNBUFFERED=1
-ENV DATA_DIR=/app/data
-ENV LOG_DIR=/app/logs
-ENV PORT=8000
-# Provide a local username + home for tools that call getpass.getuser() /
-# os.path.expanduser() under arbitrary PUIDs. With `user: "1001:1001"` the
-# stock python:3.13-slim image has no /etc/passwd entry for that UID, so
-# pwd.getpwuid() raises and breaks libraries that do host-level user lookups
-# (notably asyncssh, which uses the local username for ~/.ssh/config host
-# matching during the SpoolBuddy remote-update flow). Setting LOGNAME/USER
-# makes getpass.getuser() resolve via env vars instead of the passwd db;
-# HOME=/app gives a writable home that is guaranteed to exist.
-ENV HOME=/app
-ENV USER=layercove
-ENV LOGNAME=layercove
-
-# Matplotlib (imported lazily by the STL thumbnail generator) tries to create
-# its font/style cache at $HOME/.config/matplotlib on first import. /app is
-# root-owned and not writable by the PUID:PGID the entrypoint drops to,
-# which trips an EPERM warning in everyone's logs and forces matplotlib
-# to fall back to a per-restart temp dir (paying the font-scan cost on
-# every container restart). Pinning the cache dir to /tmp/matplotlib
-# silences the warning and keeps the cache alive for the container's
-# lifetime. /tmp is writable by any uid, so this works regardless of PUID.
-ENV MPLCONFIGDIR=/tmp/matplotlib
-
-EXPOSE 322
-EXPOSE 990
-EXPOSE 3000
-EXPOSE 3002
-EXPOSE 6000
-EXPOSE 8000
-EXPOSE 8883
-EXPOSE 50000-50100
-
-# Health check (uses PORT env var via shell)
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request, os; urllib.request.urlopen(f'http://localhost:{os.environ.get(\"PORT\", \"8000\")}/health')" || exit 1
-
-# Run the application
-# Use standard asyncio loop (uvloop has permission issues in some Docker environments)
-# Port is configurable via PORT (default 8000); bind address via HOST (default
-# 0.0.0.0). Set HOST=127.0.0.1 to bind loopback only, e.g. when a reverse proxy
-# on the same host fronts the app.
+ENV DATA_DIR=/data PORT=8000 LAYERCOVE_ROLE=all \
+    STATIC_DIR=/app/static GCODE_VIEWER_DIR=/app/gcode_viewer \
+    HOME=/data USER=layercove LOGNAME=layercove
+USER 1000:1000
+EXPOSE 322 990 3000 3002 6000 8000 8883 50000-50100
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/layercove-probe", "health"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["sh", "-c", "uvicorn backend.app.main:app --host ${HOST:-0.0.0.0} --port ${PORT:-8000} --loop asyncio"]
+CMD ["/app/layercove-rs"]

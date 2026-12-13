@@ -1,3 +1,5 @@
+import { preferences } from './browserStorage';
+
 export const SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY = 'sidebarHiddenSystemItems';
 export const SIDEBAR_ORDER_KEY = 'sidebarOrder';
 export const SIDEBAR_LAYOUT_CHANGED_EVENT = 'sidebar-layout-changed';
@@ -7,7 +9,7 @@ export function isExternalSidebarItemId(id: string): boolean {
 }
 
 export function getSidebarOrder(defaultOrder: string[]): string[] {
-  const stored = localStorage.getItem(SIDEBAR_ORDER_KEY);
+  const stored = preferences.getItem(SIDEBAR_ORDER_KEY);
   if (!stored) return defaultOrder;
 
   try {
@@ -19,12 +21,12 @@ export function getSidebarOrder(defaultOrder: string[]): string[] {
 }
 
 export function saveSidebarOrder(order: string[]) {
-  localStorage.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(order));
+  preferences.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(order));
   window.dispatchEvent(new CustomEvent(SIDEBAR_LAYOUT_CHANGED_EVENT));
 }
 
 export function getHiddenSidebarSystemItemIds(): string[] {
-  const stored = localStorage.getItem(SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY);
+  const stored = preferences.getItem(SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY);
   if (!stored) return [];
 
   try {
@@ -36,6 +38,6 @@ export function getHiddenSidebarSystemItemIds(): string[] {
 }
 
 export function saveHiddenSidebarSystemItemIds(ids: string[]) {
-  localStorage.setItem(SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY, JSON.stringify(Array.from(new Set(ids))));
+  preferences.setItem(SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY, JSON.stringify(Array.from(new Set(ids))));
   window.dispatchEvent(new CustomEvent(SIDEBAR_LAYOUT_CHANGED_EVENT));
 }

@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "이전 설정으로 다시 슬라이스할 준비를 하지 못했습니다.",
+    enqueueError: "다시 슬라이스할 작업을 대기열에 추가하지 못했습니다.",
+    unknown: "이전 슬라이스 설정의 출처를 알 수 없음",
+    legacy: "이전 작업의 정확한 버전이 남아 있지 않아 동일하게 다시 슬라이스할 수 없습니다.",
+    pinned: "고정된 카탈로그 버전",
+    revisions: "프린터 {{printer}} · 프로세스 {{process}} · 필라멘트 {{filaments}}",
+    none: "없음",
+    exact: "이전 설정 그대로 사용",
+    upgrade: "카탈로그 업데이트",
+    safetyTitle: "현재 대상 및 노즐 확인",
+    safety: "현재 대상 또는 노즐 데이터에 확인이 필요합니다. 작업을 대기열에 추가할 때 안전성을 다시 검사합니다. 불일치가 확인되면 무시할 수 없습니다.",
+    tombstoneTitle: "폐기된 이전 버전",
+    tombstone: "고정된 버전 중 일부가 폐기되었습니다. 보관된 버전 사용에 동의하는 경우에만 계속하세요. 슬라이스는 업데이트되지 않습니다.",
+    acknowledge: "동의하고 미리 보기",
+    confirmExact: "이전 설정으로 다시 슬라이스 확인",
+    confirmUpgrade: "카탈로그 업데이트 확인",
+    preview: "대기열에 추가할 버전의 미리 보기입니다. 프린터 {{printer}}, 프로세스 {{process}}, 필라멘트 {{filaments}}.",
+    confirm: "다시 슬라이스 확인",
+    saved: "저장된 슬라이스 결과",
+    progress: "슬라이스 중",
+    failed: "슬라이스 실패",
+    cancelled: "슬라이스 취소됨",
+    back: "원본으로 돌아가기",
+    print: "저장된 결과 인쇄",
+    settingsHint: "이 설정은 이 작업에 속합니다. 결과를 변경하려면 다시 슬라이스하세요.",
+    unverified: "저장된 설정을 확인하지 못했습니다. 원본으로 돌아가 다시 슬라이스하세요.",
+    settings: "저장된 슬라이스 설정",
+    printer: "프린터 프로필",
+    process: "프로세스 프로필",
+    filaments: "필라멘트 프로필",
+    unavailable: "사용 불가",
+    plate: "플레이트",
+    allPlates: "모든 플레이트",
+    bed: "베드 유형",
+    arrange: "배치",
+    on: "켜짐",
+    off: "꺼짐",
+    overrides: "프로세스 재정의",
+    objects: "저장된 개체",
+    position: "위치",
+    rotation: "회전",
+    scale: "배율",
+    hidden: "숨김",
+    flat: "평평하게 놓기",
+    toolpath: "저장된 도구 경로 미리 보기",
+    noToolpath: "저장된 도구 경로를 사용할 수 없습니다.",
+    nonRectangular: "플레이트가 직사각형이 아니므로 미리 보기에서 도구 경로가 플레이트 안에 있는지 확인할 수 없습니다.",
+    estimates: "슬라이스 예상치",
+    time: "예상 시간",
+    material: "예상 필라멘트 사용량",
+    output: "저장된 슬라이스 출력",
+    savedLibrary: "파일 관리자에 저장됨",
+    savedArchive: "인쇄 보관함에 저장됨",
+    openLibrary: "파일 관리자 열기",
+    openArchive: "인쇄 보관함 열기",
+    download: "슬라이스 다운로드",
+    stale: "이전 슬라이스입니다. 변경 내용을 저장하려면 다시 슬라이스하세요.",
+    downloadError: "다운로드하지 못했습니다. 다시 시도하세요.",
+    storageError: "이 브라우저에 템플릿을 저장하지 못했습니다.",
+  },
   slicerCatalog: {
     savedMappings: "저장된 호환성 매핑",
     profileUnavailable: "프로필을 사용할 수 없음",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "오브젝트 {{count}}개",
   },
   printerSlicerBindings: {
+    mixedBatch: '이 묶음에는 다른 프로필이 포함되어 있습니다. 프로필에서 전체 묶음을 검토하세요.',
     title: "슬라이서 프로필",
     subtitle: "이 프린터와 일치하는 슬라이서 프린터 프로필입니다. LayerCove가 이 프린터용으로 슬라이싱하려면 필요합니다.",
     permissionRequired: "바인딩 변경에는 PRINTERS_UPDATE 권한이 필요합니다.",
@@ -155,6 +217,8 @@ export default {
     installAppSuccess: 'LayerCove가 설치되었습니다'
   },
   common: {
+    firstPage: '첫 페이지',
+    lastPage: '마지막 페이지',
     save: '저장',
     saving: '저장 중...',
     cancel: '취소',
@@ -279,6 +343,7 @@ export default {
     autoArchive: '자동 아카이브',
     status: {
       available: '사용 가능',
+      ready: '준비됨',
       idle: '대기 중',
       printing: '인쇄 중',
       paused: '일시정지',
@@ -656,7 +721,7 @@ export default {
       manualEntry: '수동 입력',
       addFromCloud: '클라우드에서 추가',
       subnetToScan: '스캔할 서브넷',
-      dockerNote: 'Docker가 감지되었습니다. CIDR 표기법으로 프린터의 서브넷을 입력하세요. docker-compose.yml에 network_mode: host가 필요합니다.',
+      dockerNote: '컨테이너가 로컬 프린터의 알림을 받아야 검색할 수 있습니다. 그렇지 않으면 주소로 프린터를 추가하세요.',
       scanSubnet: '서브넷에서 프린터 스캔',
       discoverNetwork: '네트워크에서 프린터 검색',
       scanningSubnet: 'Bambu 프린터를 위해 서브넷 스캔 중...',
@@ -666,7 +731,7 @@ export default {
       failedToStart: '검색 시작 실패',
       customSubnetOption: '사용자 지정 서브넷...',
       customSubnetLabel: '사용자 지정 서브넷 (CIDR)',
-      customSubnetNote: '프린터가 이 서버와 다른 네트워크에 있는 경우 사용자 지정 서브넷을 사용하세요. FTP (990) 및 MQTT (8883) 포트가 라우팅 경계를 통해 접근 가능해야 합니다.',
+      customSubnetNote: '로컬 서브넷을 선택하세요. 다른 네트워크에 있는 프린터는 주소를 직접 입력하세요.',
     },
     drying: {
       start: '건조 시작',
@@ -1831,6 +1896,7 @@ export default {
       advanced: '고급'
     },
     email: {
+      testSaved: '저장된 SMTP 설정 테스트',
       smtpSettings: 'SMTP 설정',
       smtpHost: 'SMTP 서버',
       smtpPort: 'SMTP 포트',
@@ -2928,6 +2994,7 @@ export default {
     clearQueue: '대기열을 지우시겠습니까?'
   },
   login: {
+    replaceWithKiosk: '현재 로그인을 이 SpoolBuddy 키오스크 세션으로 바꾸시겠습니까?',
     title: 'LayerCove 로그인',
     subtitle: '계정에 로그인하세요',
     username: '사용자명',
@@ -3043,7 +3110,7 @@ export default {
       setupCompleted: '설정이 완료되었습니다',
       enterBothCredentials: '관리자 사용자명과 비밀번호를 모두 입력하거나, 기존 관리자 사용자를 사용하려면 둘 다 비워두세요',
       passwordsDoNotMatch: '비밀번호가 일치하지 않습니다',
-      passwordTooShort: '비밀번호는 최소 6자여야 합니다'
+      passwordTooShort: '비밀번호는 최소 8자여야 합니다'
     }
   },
   changePassword: {
@@ -3051,11 +3118,11 @@ export default {
     currentPassword: '현재 비밀번호',
     currentPasswordPlaceholder: '현재 비밀번호 입력',
     newPassword: '새 비밀번호',
-    newPasswordPlaceholder: '새 비밀번호 입력 (최소 6자)',
+    newPasswordPlaceholder: '새 비밀번호 입력 (최소 8자)',
     confirmPassword: '새 비밀번호 확인',
     confirmPasswordPlaceholder: '새 비밀번호 확인',
     passwordsDoNotMatch: '비밀번호가 일치하지 않습니다',
-    passwordTooShort: '비밀번호는 최소 6자여야 합니다',
+    passwordTooShort: '비밀번호는 최소 8자여야 합니다',
     changing: '변경 중...',
     success: '비밀번호가 성공적으로 변경되었습니다',
     failed: '비밀번호 변경 실패'
@@ -3541,8 +3608,8 @@ export default {
     manageLogs: '관리',
     collectItem7: '프린터 연결 및 펌웨어 버전',
     collectItem8: '통합 상태 (Spoolman, MQTT, HA)',
-    collectItem9: '네트워크 인터페이스 (서브넷만)',
-    collectItem10: 'Python 패키지 버전',
+    collectItem9: '프린터 진단',
+    collectItem10: '서버 실행 환경',
     collectItem11: '데이터베이스 상태 확인',
     collectItem12: 'Docker 환경 세부 정보',
     bundleGenerating: '번들 생성 중...',
@@ -5176,6 +5243,8 @@ export default {
     lubricateLeftNozzleRail: '왼쪽 노즐 레일 윤활 (H2 시리즈)'
   },
   smartPlugs: {
+    reenterRest: '연결을 테스트하려면 가려진 URL과 헤더를 다시 입력하세요.',
+    reenterPassword: '연결을 테스트하려면 비밀번호를 다시 입력하세요.',
     offline: '오프라인',
     admin: '관리자',
     openPlugAdminPage: '플러그 관리 페이지 열기',
@@ -5331,6 +5400,7 @@ export default {
     delayAfterDryingMinutes: '건조 후 지연 (분)'
   },
   notifications: {
+    reenterCredentials: '수정한 설정을 테스트하려면 인증 정보를 다시 입력하세요.',
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
       ntfy: 'ntfy',
@@ -5598,6 +5668,9 @@ export default {
     }
   },
   keyboardShortcuts: {
+    goTo: '{{name}}(으)로 이동',
+    open: '{{name}} 열기',
+    rightClick: '마우스 오른쪽 클릭',
     title: '키보드 단축키',
     navigation: '탐색',
     archivesSection: '아카이브',
@@ -6111,7 +6184,7 @@ export default {
     uploadOrPaste: '이미지 업로드, 붙여넣기 또는 드래그',
     dataCollectedSummary: '보고서에 포함되는 데이터는?',
     dataIncluded: '포함됨:',
-    dataIncludedList: '앱 버전, OS, 아키텍처, Python 버전, 데이터베이스 통계(개수만), 프린터 모델, 노즐 개수, 펌웨어 버전, 연결 상태, 통합 상태(Spoolman, MQTT, HA), 비민감 설정, 네트워크 인터페이스 수, Docker 세부 정보, 의존성 버전.',
+    dataIncludedList: '앱 및 시스템 정보, 데이터베이스와 라이브러리 항목 수, 프린터 모델, 펌웨어, 연결 및 통합 상태, 민감한 정보를 제외한 설정, 컨테이너 세부 정보.',
     dataNeverIncluded: '절대 포함되지 않음:',
     dataNeverIncludedList: '프린터 이름, 일련 번호, 액세스 코드, 비밀번호, IP 주소, 이메일 주소, API 키, 토큰, Webhook URL, 호스트 이름 또는 사용자 이름.',
     submit: '제출',

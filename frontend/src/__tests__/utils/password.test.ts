@@ -8,8 +8,6 @@ describe('checkPasswordComplexity', () => {
   });
 
   it('flags missing uppercase first (matches backend validator order)', () => {
-    // Matches backend/app/schemas/auth.py:_validate_password_complexity which
-    // returns the uppercase error before checking lowercase/digit/special.
     expect(checkPasswordComplexity('abcdefgh')).toBe('needsUppercase');
     expect(checkPasswordComplexity('abcdefg1')).toBe('needsUppercase');
     expect(checkPasswordComplexity('abcdefg!')).toBe('needsUppercase');

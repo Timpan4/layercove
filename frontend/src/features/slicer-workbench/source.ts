@@ -1,5 +1,6 @@
 import type { SlicerContractIdentity } from '../../api/client';
-import type { WorkbenchSource } from './useSlicerWorkbench';
+
+export type WorkbenchSource = { kind: 'libraryFile' | 'archive'; id: number };
 
 export function supportsSlicerWorkbench(contract: SlicerContractIdentity | undefined): boolean {
   return contract?.capabilities.process_schema === true;

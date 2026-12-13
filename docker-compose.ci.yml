@@ -1,6 +1,8 @@
-# CI-only override: use the image already built and loaded by Buildx.
-# Local docker-compose.test.yml builds remain unchanged.
+# Run the exact production image loaded by CI. Start with --no-build.
 services:
   integration:
-    image: bambuddy:test
+    # Only CI's host-side Playwright run needs a published port.
+    ports:
+      - "127.0.0.1:8001:8000"
+    image: layercove:test
     pull_policy: never

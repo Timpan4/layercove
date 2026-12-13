@@ -272,15 +272,8 @@ export interface CatalogMaterialWarning {
   profile: string;
 }
 
-// Mirrors the backend gate in slicer_catalog_selection.py: a slice passes without acknowledgement only
-// when the source and the selected profile both state a material and they agree. A plain STL states none,
-// so the backend answers 409 unless the user confirms the filament here.
-// Known gap: `_profile_material` in slicer_catalog_selection.py reads the material from the revision
-// content and returns unknown when the content filament_type key yields no single canonical material,
-// while `_compatibility_metadata` in slicer_catalog.py overwrites the synced metadata only when the content
-// yields exactly one raw value. A profile whose synced metadata states a material but whose content does
-// not resolve to one reads as known here and unknown there, so the backend answers 409 with no checkbox
-// for a file that states a material. Closing it needs the API to set that metadata value to ''.
+// Only a known material on both sides with an exact match can skip confirmation.
+// A plain STL supplies no material, so the operator must confirm the selection.
 export function catalogMaterialWarnings(
   slots: Array<{ type: string }>,
   profiles: Array<SlicerCatalogProfile | undefined>,

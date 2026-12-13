@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "Impossible de préparer le nouveau tranchage historique.",
+    enqueueError: "Impossible de mettre le tranchage historique en file d’attente.",
+    unknown: "Origine du tranchage inconnue",
+    legacy: "Les versions exactes de cet ancien travail n’ont pas été conservées. Un tranchage à l’identique est impossible.",
+    pinned: "Versions épinglées du catalogue",
+    revisions: "Imprimante {{printer}} · Processus {{process}} · Filament {{filaments}}",
+    none: "aucune",
+    exact: "Reproduire à l’identique",
+    upgrade: "Mettre à jour le catalogue",
+    safetyTitle: "Confirmer la cible et la buse actuelles",
+    safety: "Les données de la cible ou de la buse exigent une confirmation. La sécurité sera de nouveau vérifiée à la mise en file d’attente. Une incompatibilité confirmée ne peut pas être ignorée.",
+    tombstoneTitle: "Versions historiques retirées",
+    tombstone: "Certaines versions épinglées ont été retirées. Continuez uniquement si vous acceptez ces versions conservées. Le tranchage ne sera pas mis à jour.",
+    acknowledge: "Accepter et prévisualiser",
+    confirmExact: "Confirmer le tranchage à l’identique",
+    confirmUpgrade: "Confirmer la mise à jour du catalogue",
+    preview: "Aperçu des versions qui seront mises en file d’attente. Imprimante {{printer}}, processus {{process}}, filaments {{filaments}}.",
+    confirm: "Confirmer le nouveau tranchage",
+    saved: "Résultat du tranchage enregistré",
+    progress: "Tranchage en cours",
+    failed: "Échec du tranchage",
+    cancelled: "Tranchage annulé",
+    back: "Retour à la source",
+    print: "Imprimer le résultat enregistré",
+    settingsHint: "Ces réglages appartiennent à ce travail. Relancez le tranchage pour modifier le résultat.",
+    unverified: "Impossible de vérifier les réglages enregistrés. Revenez à la source pour relancer le tranchage.",
+    settings: "Réglages de tranchage enregistrés",
+    printer: "Profil d’imprimante",
+    process: "Profil de processus",
+    filaments: "Profils de filament",
+    unavailable: "Indisponible",
+    plate: "Plateau",
+    allPlates: "Tous les plateaux",
+    bed: "Type de plateau",
+    arrange: "Organiser",
+    on: "Activé",
+    off: "Désactivé",
+    overrides: "Réglages de processus modifiés",
+    objects: "Objets enregistrés",
+    position: "Position",
+    rotation: "Rotation",
+    scale: "Échelle",
+    hidden: "Masqué",
+    flat: "Poser à plat",
+    toolpath: "Aperçu de la trajectoire enregistrée",
+    noToolpath: "La trajectoire enregistrée est indisponible.",
+    nonRectangular: "Le plateau n’est pas rectangulaire. L’aperçu ne peut pas vérifier si la trajectoire tient sur le plateau.",
+    estimates: "Estimations du tranchage",
+    time: "Durée estimée",
+    material: "Filament estimé",
+    output: "Fichier de tranchage enregistré",
+    savedLibrary: "Enregistré dans le gestionnaire de fichiers",
+    savedArchive: "Enregistré dans les archives d’impression",
+    openLibrary: "Ouvrir le gestionnaire de fichiers",
+    openArchive: "Ouvrir les archives d’impression",
+    download: "Télécharger le tranchage",
+    stale: "Ceci est le tranchage précédent. Relancez le tranchage pour enregistrer vos modifications.",
+    downloadError: "Téléchargement impossible. Réessayez.",
+    storageError: "Impossible d’enregistrer les modèles dans ce navigateur.",
+  },
   slicerCatalog: {
     savedMappings: "Correspondances de compatibilité enregistrées",
     profileUnavailable: "Profil indisponible",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} objets",
   },
   printerSlicerBindings: {
+    mixedBatch: 'Ce lot contient d’autres profils. Vérifiez le lot complet dans Profils.',
     title: "Profil du slicer",
     subtitle: "Quel profil d'imprimante du slicer correspond à cette imprimante. Nécessaire avant que LayerCove puisse trancher pour elle.",
     permissionRequired: "Les modifications de liaison nécessitent PRINTERS_UPDATE.",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: 'Première page',
+    lastPage: 'Dernière page',
     save: 'Enregistrer',
     saving: 'Enregistrement...',
     cancel: 'Annuler',
@@ -290,6 +354,7 @@ export default {
     autoArchive: 'Auto-archivage',
     status: {
       available: 'Disponible',
+      ready: 'Prête',
       idle: 'Inactif',
       printing: 'Impression en cours',
       paused: 'En pause',
@@ -692,7 +757,7 @@ export default {
       manualEntry: 'Saisie manuelle',
       addFromCloud: 'Ajouter depuis le Cloud',
       subnetToScan: 'Sous-réseau à scanner',
-      dockerNote: 'Docker détecté. Entrez le sous-réseau en notation CIDR. Nécessite network_mode: host.',
+      dockerNote: 'Le conteneur doit recevoir les annonces des imprimantes locales. Sinon, ajoutez l’imprimante par son adresse.',
       scanSubnet: 'Scanner le sous-réseau',
       discoverNetwork: 'Découvrir sur le réseau',
       scanningSubnet: 'Scan du sous-réseau pour imprimantes Bambu...',
@@ -702,7 +767,7 @@ export default {
       failedToStart: 'Échec du démarrage de la découverte',
       customSubnetOption: 'Sous-réseau personnalisé...',
       customSubnetLabel: 'Sous-réseau personnalisé (CIDR)',
-      customSubnetNote: 'Utilisez un sous-réseau personnalisé si votre imprimante se trouve sur un réseau différent de celui de ce serveur. Les ports FTP (990) et MQTT (8883) doivent être accessibles à travers la limite de routage.',
+      customSubnetNote: 'Choisissez un sous-réseau local. Pour une imprimante sur un autre réseau, saisissez son adresse manuellement.',
     },
     // AMS Drying
     drying: {
@@ -1874,6 +1939,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: 'Tester les paramètres SMTP enregistrés',
       smtpSettings: 'Configuration SMTP',
       smtpHost: 'Serveur SMTP',
       smtpPort: 'Port SMTP',
@@ -3075,6 +3141,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: 'Remplacer votre session actuelle par cette session en mode kiosque SpoolBuddy ?',
     title: 'Connexion LayerCove',
     subtitle: 'Connectez-vous à votre compte',
     username: 'Utilisateur',
@@ -3193,7 +3260,7 @@ export default {
       setupCompleted: 'Configuration terminée',
       enterBothCredentials: 'Entrez les deux ou laissez vide pour utiliser les admins existants',
       passwordsDoNotMatch: 'Les mots de passe ne correspondent pas',
-      passwordTooShort: 'Minimum 6 caractères',
+      passwordTooShort: 'Minimum 8 caractères',
     },
   },
 
@@ -3203,11 +3270,11 @@ export default {
     currentPassword: 'Mot de passe actuel',
     currentPasswordPlaceholder: 'Entrez mdp actuel',
     newPassword: 'Nouveau mot de passe',
-    newPasswordPlaceholder: 'Nouveau mdp (min 6 char)',
+    newPasswordPlaceholder: 'Nouveau mdp (min 8 char)',
     confirmPassword: 'Confirmer nouveau mdp',
     confirmPasswordPlaceholder: 'Confirmez nouveau mdp',
     passwordsDoNotMatch: 'Les mots de passe ne correspondent pas',
-    passwordTooShort: 'Minimum 6 caractères',
+    passwordTooShort: 'Minimum 8 caractères',
     changing: 'Changement...',
     success: 'Mot de passe modifié',
     failed: 'Échec modification',
@@ -3716,8 +3783,8 @@ export default {
     manageLogs: 'Gérer',
     collectItem7: 'Connectivité et versions firmware',
     collectItem8: 'Statut intégrations (Spoolman, MQTT, HA)',
-    collectItem9: 'Interfaces réseau (sous-réseaux)',
-    collectItem10: 'Versions packages Python',
+    collectItem9: 'Diagnostic des imprimantes',
+    collectItem10: 'Environnement du serveur',
     collectItem11: 'Santé base de données',
     collectItem12: 'Détails environnement Docker',
     bundleGenerating: 'Génération du paquet...',
@@ -5434,6 +5501,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: 'Pour tester la connexion, saisissez à nouveau les URL et les en-têtes masqués.',
+    reenterPassword: 'Saisissez à nouveau le mot de passe pour tester la connexion.',
     offline: 'Hors ligne',
     admin: 'Administrateur',
     openPlugAdminPage: 'Page admin de la prise',
@@ -5594,6 +5663,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: 'Saisissez à nouveau les identifiants pour tester la configuration modifiée.',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5885,6 +5955,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: 'Aller à {{name}}',
+    open: 'Ouvrir {{name}}',
+    rightClick: 'Clic droit',
     title: 'Raccourcis Clavier',
     navigation: 'Navigation',
     archivesSection: 'Archives',
@@ -6644,7 +6717,7 @@ export default {
     uploadOrPaste: 'Télécharger, coller ou glisser une image',
     dataCollectedSummary: 'Quelles données sont incluses dans le rapport ?',
     dataIncluded: 'Inclus :',
-    dataIncludedList: 'Version de l\'app, OS, architecture, version Python, statistiques de base de données (compteurs uniquement), modèles d\'imprimantes, nombre de buses, versions firmware, état de connexion, état des intégrations (Spoolman, MQTT, HA), paramètres non sensibles, nombre d\'interfaces réseau, détails Docker, versions des dépendances.',
+    dataIncludedList: 'Informations sur l’application et le système, statistiques de la base de données et de la bibliothèque, modèles d’imprimantes, firmware, état des connexions et des intégrations, paramètres non sensibles et détails du conteneur.',
     dataNeverIncluded: 'Jamais inclus :',
     dataNeverIncludedList: 'Noms d\'imprimantes, numéros de série, codes d\'accès, mots de passe, adresses IP, adresses e-mail, clés API, tokens, URLs de webhook, noms d\'hôtes ou noms d\'utilisateurs.',
     submit: 'Envoyer',

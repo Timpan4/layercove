@@ -65,7 +65,8 @@ jobs:
     name: Publish the verified commit image
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Allow for a cold ARM build if the native CI cache was evicted.
+    timeout-minutes: 180
     concurrency:
       group: publish-container-${{ needs.verify.outputs.sha }}
       queue: max
@@ -136,8 +137,9 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: mode=max
-          cache-from: type=gha,scope=production
-          cache-to: type=gha,scope=production,mode=max
+          cache-from: |
+            type=gha,scope=production
+            type=gha,scope=production-arm64
 
       - name: Attest build provenance
         if: steps.existing.outputs.digest == ''

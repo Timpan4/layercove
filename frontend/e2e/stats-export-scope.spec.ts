@@ -1,49 +1,6 @@
-import { test as base, expect } from './test';
-import { spawn, execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { test, expect } from './rust-fixture';
 import JSZip from 'jszip';
 import type { Page } from '@playwright/test';
-
-const test = base.extend<object, { exportFixture: string }>({
-  exportFixture: [async ({ launchOptions: _launchOptions }, provideFixture) => {
-    const root = resolve(import.meta.dirname, '../..');
-    let child;
-    let host = '127.0.0.1';
-    if (process.platform === 'win32') {
-      host = execFileSync('wsl.exe', ['--exec', 'hostname', '-I'], { encoding: 'utf8' }).trim().split(/\s+/)[0];
-      const wslRoot = '/mnt/' + root[0].toLowerCase() + root.slice(2).replaceAll('\\', '/');
-      const command = 'cd ' + "'" + wslRoot.replaceAll("'", "'\\''") + "'" + ' && exec uv run --no-project --with-requirements requirements.txt --with-requirements requirements-dev.txt python -m backend.tests._fixtures.stats_exports';
-      child = spawn('wsl.exe', ['--exec', 'sh', '-lc', command], { stdio: ['pipe', 'pipe', 'pipe'] });
-    } else if (process.env.CI) {
-      host = execFileSync('docker', ['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', 'layercove-integration-test'], { encoding: 'utf8' }).trim();
-      child = spawn('docker', ['exec', '-i', 'layercove-integration-test', 'python', '-m', 'backend.tests._fixtures.stats_exports'], { stdio: ['pipe', 'pipe', 'pipe'] });
-    } else {
-      child = spawn('uv', ['run', '--no-project', '--with-requirements', 'requirements.txt', '--with-requirements', 'requirements-dev.txt', 'python', '-m', 'backend.tests._fixtures.stats_exports'], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
-    }
-    let output = '';
-    const ready = new Promise<number>((resolvePort, reject) => {
-      child.stdout.on('data', (chunk) => {
-        output += chunk.toString();
-        const match = output.match(/STATS_EXPORT_FIXTURE=({[^\n]+})/);
-        if (match) resolvePort(JSON.parse(match[1]).port);
-      });
-      child.stderr.on('data', (chunk) => { output += chunk.toString(); });
-      child.once('error', reject);
-      child.once('exit', (code) => reject(new Error('Statistics fixture exited ' + code + ': ' + output)));
-    });
-    try {
-      const port = await ready;
-      await provideFixture('http://' + host + ':' + port);
-    } finally {
-      const exited = new Promise<void>((done) => {
-        if (child.exitCode !== null) done();
-        else child.once('exit', () => done());
-      });
-      child.stdin.end('shutdown\n');
-      await exited;
-    }
-  }, { scope: 'worker' }],
-});
 
 test.use({ serviceWorkers: 'block' });
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });

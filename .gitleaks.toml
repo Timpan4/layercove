@@ -1,4 +1,4 @@
-title = "Bambuddy gitleaks config"
+title = "LayerCove gitleaks config"
 
 # Extend the built-in ruleset instead of replacing it.
 [extend]
@@ -42,7 +42,6 @@ paths = [
     '''(.*?)(png|jpg|jpeg|gif|svg|ico|webp|pdf)$''',
     '''frontend/dist/.*''',
     '''frontend/node_modules/.*''',
-    '''backend/tests/fixtures/.*''',
     '''static/assets/.*''',   # bundled frontend build output (minified JS/CSS)
     # Historical log file (deleted in working tree, still in git history).
     # Credentials inside have been rotated; allowlisted to keep future scans

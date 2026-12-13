@@ -55,7 +55,7 @@ test('closed phone drawer excludes hidden links from Tab and accessibility navig
   expect(writes).toEqual([]);
 });
 
-test('Escape closes the open phone drawer from a main input and preserves outside focus', async ({ page }) => {
+test('phone drawer prevents outside focus and Escape returns to the opener', async ({ page }) => {
   const writes = await installFixture(page, 390, true);
   const search = page.getByPlaceholder('Search files...', { exact: true });
   await expect(search).toBeVisible();
@@ -63,8 +63,12 @@ test('Escape closes the open phone drawer from a main input and preserves outsid
   await opener.click();
   await expect(opener).toHaveAttribute('aria-expanded', 'true');
   await search.focus();
+  await expect(search).not.toBeFocused();
+  await expect(page.locator('aside')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(opener).toHaveAttribute('aria-expanded', 'false');
+  await expect(opener).toBeFocused();
+  await search.focus();
   await expect(search).toBeFocused();
   await expect.poll(() => accessiblePrintersLink(page)).toBe(false);
   expect(writes).toEqual([]);

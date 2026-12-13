@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
 import path from 'path'
 import fs from 'fs'
 import type { Connect } from 'vite'
@@ -9,6 +9,11 @@ import type { Connect } from 'vite'
 // existing local-backend workflow.
 const backendPort = process.env.BACKEND_PORT || '8000'
 const backendUrl = process.env.BACKEND_URL || `http://localhost:${backendPort}`
+// The local API compares the browser's Origin with the forwarded Host on
+// writes. Preserve both, including the dev server's port. A remote virtual
+// host still needs its own Host header for routing.
+const remote = new URL(backendUrl)
+const changeOrigin = !['localhost', '127.0.0.1', '[::1]'].includes(remote.hostname)
 
 // Absolute path to the gcode_viewer directory at the repo root
 const gcodeViewerDir = path.resolve(__dirname, '../gcode_viewer')
@@ -47,57 +52,72 @@ export function resolveGcodeViewerPath(url: string, dir: string): string | null 
   return absPath.startsWith(dir + path.sep) ? absPath : null
 }
 
-/**
- * Vite dev-server plugin: serves ../gcode_viewer/ at /gcode-viewer/
- * without needing a proxy to uvicorn.  In production uvicorn handles it
- * via the StaticFiles mount in main.py.
- */
+// The bare path belongs to the Svelte route. Its iframe loads the standalone
+// viewer from /gcode-viewer/ so relative scripts resolve under that directory.
 function serveGcodeViewer() {
-  return {
-    name: 'serve-gcode-viewer',
-    configureServer(server: { middlewares: Connect.Server }) {
-      server.middlewares.use((req, res, next) => {
-        const absPath = resolveGcodeViewerPath(req.url ?? '', gcodeViewerDir)
-        if (!absPath) return next()
-
-        try {
-          const stat = fs.statSync(absPath)
-          if (stat.isFile()) {
-            const ext = path.extname(absPath).toLowerCase()
-            res.setHeader('Content-Type', MIME[ext] ?? 'application/octet-stream')
-            res.end(fs.readFileSync(absPath))
-            return
-          }
-        } catch {
-          // file not found — fall through to index.html
-        }
-
-        // SPA fallback: serve index.html for any unmatched /gcode-viewer/* path
-        const index = path.join(gcodeViewerDir, 'index.html')
-        if (fs.existsSync(index)) {
-          res.setHeader('Content-Type', 'text/html; charset=utf-8')
-          res.end(fs.readFileSync(index))
+  function configure(server: { middlewares: Connect.Server }) {
+    server.middlewares.use((req, res, next) => {
+      // Check the browser-facing authority before translating a same-origin
+      // request for a remote virtual host. Never bless a foreign Origin.
+      if (changeOrigin && req.headers.origin && /^\/api(?:\/|\?|$)/.test(req.url ?? '')) {
+        const protocol = 'encrypted' in req.socket && req.socket.encrypted ? 'https' : 'http'
+        if (req.headers.origin !== `${protocol}://${req.headers.host}`) {
+          res.writeHead(403).end()
           return
         }
+        req.headers.origin = remote.origin
+      }
+      if (req.url && /^\/docs\/?(?:\?|$)/.test(req.url)) {
+        req.url = req.url.replace(/^\/docs\/?/, '/docs.html')
+        return next()
+      }
+      if (!req.url?.startsWith('/gcode-viewer/')) return next()
+      const absPath = resolveGcodeViewerPath(req.url, gcodeViewerDir)
+      if (!absPath) return next()
 
-        next()
-      })
-    },
+      let file = path.join(gcodeViewerDir, 'index.html')
+      try {
+        if (!absPath.includes('\0') && fs.statSync(absPath, { throwIfNoEntry: false })?.isFile()) file = absPath
+      } catch {
+        // A malformed or unavailable viewer path falls back to the entry page.
+      }
+      if (!fs.existsSync(file)) return next()
+      res.setHeader('Content-Type', MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream')
+      fs.createReadStream(file).on('error', next).pipe(res)
+    })
+  }
+  return {
+    name: 'serve-standalone-pages',
+    configureServer: configure,
+    configurePreviewServer: configure,
   }
 }
 
 export default defineConfig({
-  // Default base ('/') emits absolute asset URLs (/assets/...). Required so
-  // deep SPA routes (camera popup at /camera/<id>, /projects/<id>, kiosk
-  // /spoolbuddy/ams, refresh on any nested route) resolve their <script>
-  // and <link> tags to /assets/... instead of /<route-prefix>/assets/...,
-  // which the SPA fallback would otherwise return as text/html and the
-  // browser would refuse to execute (#1221). The earlier `base: ''` partial
-  // fix for subpath reverse proxies (#1195, wontfix) is reverted — that
-  // audience uses NPM + Cloudflare Tunnel at a real domain per the
-  // documented workaround, which doesn't depend on this setting.
-  plugins: [react(), serveGcodeViewer()],
+  plugins: [
+    svelte(),
+    serveGcodeViewer(),
+    {
+      name: 'swagger-ui-notices',
+      generateBundle() {
+        const notices = ['NOTICE', 'LICENSE', 'swagger-ui-es-bundle.js.LICENSE.txt']
+          .map(file => fs.readFileSync(path.resolve(__dirname, 'node_modules/swagger-ui-dist', file), 'utf8'))
+        this.emitFile({
+          type: 'asset',
+          fileName: 'assets/swagger-ui-es-bundle.js.LICENSE.txt',
+          source: notices.join('\n\n'),
+        })
+      },
+    },
+  ],
   build: {
+    // Keep the interactive documentation and its dependencies out of the app.
+    rolldownOptions: {
+      input: {
+        index: path.resolve(__dirname, 'index.html'),
+        docs: path.resolve(__dirname, 'docs.html'),
+      },
+    },
     outDir: '../static',
     emptyOutDir: true,
     chunkSizeWarningLimit: 3000,
@@ -105,14 +125,18 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     proxy: {
+      '/openapi.json': {
+        target: backendUrl,
+        changeOrigin,
+      },
       '/api/v1/ws': {
         target: backendUrl,
         ws: true,
-        changeOrigin: true,
+        changeOrigin,
       },
       '/api': {
         target: backendUrl,
-        changeOrigin: true,
+        changeOrigin,
       },
     },
   },

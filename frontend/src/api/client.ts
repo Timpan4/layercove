@@ -1,3 +1,4 @@
+import { preferences, tabStorage } from '../utils/browserStorage';
 import type { components } from './generated';
 import type { ArchivePlatesResponse, LibraryFilePlatesResponse } from '../types/plates';
 
@@ -44,7 +45,7 @@ export function isInvalidTokenError(error: unknown): error is ApiError {
 // 'persistent' also writes to localStorage so the token survives tab close
 // (used by Remember Me and the ?token= kiosk bootstrap).
 let authToken: string | null =
-  sessionStorage.getItem('auth_token') ?? localStorage.getItem('auth_token');
+  tabStorage.getItem('auth_token') ?? preferences.getItem('auth_token');
 let authSessionGeneration = 0;
 const authSessionListeners = new Set<() => void>();
 
@@ -200,10 +201,7 @@ async function request<T>(
     if (typeof detail === 'string') {
       message = detail;
     } else if (Array.isArray(detail)) {
-      // FastAPI 422 shape: each entry has `msg` like "Value error, <real msg>".
-      // Strip the prefix and join. Fall back to raw JSON if every entry has an
-      // empty msg (defensive — shouldn't happen with stock Pydantic, but the
-      // previous fallback masked the real cause as a bare "HTTP 422" toast).
+      // Some providers return a list of validation errors. Keep the specific messages.
       const joined = detail
         .map((e: { msg?: string }) => (e.msg ?? '').replace(/^Value error,\s*/i, ''))
         .filter(Boolean)
@@ -301,7 +299,7 @@ export interface CameraDiagnoseResult {
   protocol: 'rtsp' | 'chamber_image';
   port: number;
   // 'default' = historical X1/H2 tuning. Anything else = this model has
-  // an override entry in backend/app/services/camera_profiles.py.
+  // a model-specific camera profile.
   profile: string;
   overall_status: 'ok' | 'failed';
   stages: CameraDiagnoseStage[];
@@ -1288,6 +1286,9 @@ export interface APIKeyUpdate {
 
 // Settings types
 export interface AppSettings {
+  ha_token_set?: boolean;
+  mqtt_password_set?: boolean;
+  prometheus_token_set?: boolean;
   auto_archive: boolean;
   save_thumbnails: boolean;
   capture_finish_photo: boolean;
@@ -1472,9 +1473,7 @@ export interface CloudLoginResponse {
   tfa_key?: string | null;
 }
 
-// Orca Cloud types — paste-flow PKCE handshake against auth.orcaslicer.com.
-// See backend/app/services/orca_cloud.py for the deep dive on why this
-// flow is paste-based rather than callback-based.
+// Orca Cloud uses a pasted authorization code with PKCE.
 export type OrcaOAuthProvider = 'google' | 'apple' | 'github';
 
 export interface OrcaAuthStartResponse {
@@ -1489,8 +1488,7 @@ export interface OrcaAuthStatusResponse {
 
 // Orca profiles are shaped to match Bambu Cloud's SlicerSetting on the wire
 // so the frontend can use the same visual components for both surfaces (cards,
-// grouped sections, filter bar). Backend handles the source-specific
-// transformation in routes/orca_cloud.py::_orca_to_setting.
+// grouped sections, filter bar).
 export interface OrcaProfileMeta {
   setting_id: string;
   name: string;
@@ -1975,6 +1973,7 @@ export interface SlicerFilamentRule {
 // fanout_strategy round-trip from the backend but the UI doesn't yet expose
 // them (they come alive in PR B / PR C).
 export interface SlicerPipeline {
+  last_run?: PipelineRun | null;
   id: number;
   name: string;
   description: string | null;
@@ -3636,7 +3635,7 @@ export type Permission =
   | 'external_links:read' | 'external_links:create' | 'external_links:update' | 'external_links:delete'
   | 'discovery:scan'
   | 'firmware:read' | 'firmware:update'
-  | 'ams_history:read'
+  | 'ams_history:read' | 'printer_sensor_history:read'
   | 'stats:read' | 'stats:filter_by_user'
   | 'system:read'
   | 'settings:read' | 'settings:update' | 'settings:backup' | 'settings:restore'
@@ -3722,6 +3721,7 @@ export interface LoginResponse {
 }
 
 export interface UserResponse {
+  is_kiosk?: boolean;
   id: number;
   username: string;
   email?: string;
@@ -3745,7 +3745,7 @@ export interface UserCreate {
 export interface UserUpdate {
   username?: string;
   password?: string;
-  email?: string;
+  email?: string | null;
   role?: string;
   is_active?: boolean;
   group_ids?: number[];
@@ -3845,9 +3845,7 @@ export interface OIDCProvider {
   // Login page / admin preview consume this via the proxy URL
   // /api/v1/auth/oidc/providers/{id}/icon (#1333) so the SPA never
   // hotlinks the external icon URL — that would require loosening
-  // the strict img-src CSP.  Required, not optional: the backend always
-  // includes this field in the response (Pydantic default-False is
-  // populated unconditionally in the route handler).
+  // the strict img-src CSP.
   has_icon: boolean;
   // #1589: when true, the LoginPage redirects unauthenticated visitors
   // straight to this provider on mount. At most one provider may carry this.
@@ -5157,8 +5155,7 @@ export const api = {
   getDefaultSidebarOrder: () => request<{ default_sidebar_order: string }>('/settings/default-sidebar-order'),
   // Public subset of settings for UI rendering — no settings:read required.
   // Used by pages whose users may not have SETTINGS_READ (e.g. operators with
-  // only printers:clear_plate). Keep in sync with _UI_PREFERENCE_FIELDS in
-  // backend/app/api/routes/settings.py.
+  // only printers:clear_plate).
   getUiPreferences: () =>
     request<{
       require_plate_clear?: boolean;
@@ -5397,10 +5394,10 @@ export const api = {
     request<DiscoveredTasmotaDevice[]>('/smart-plugs/discover/devices'),
 
   // Home Assistant Integration
-  testHAConnection: (url: string, token: string) =>
+  testHAConnection: (url: string, token?: string) =>
     request<HATestConnectionResult>('/smart-plugs/ha/test-connection', {
       method: 'POST',
-      body: JSON.stringify({ url, token }),
+      body: JSON.stringify({ url, token: token || undefined }),
     }),
   getHAEntities: (search?: string) => {
     const params = search ? `?search=${encodeURIComponent(search)}` : '';
@@ -5410,10 +5407,10 @@ export const api = {
     request<HASensorEntity[]>('/smart-plugs/ha/sensors'),
 
   // REST smart plug
-  testRESTConnection: (url: string, method: string = 'GET', headers?: string | null) =>
+  testRESTConnection: (statusUrl: string, headers?: string | null, onUrl?: string, offUrl?: string) =>
     request<{ success: boolean; error: string | null }>('/smart-plugs/rest/test-connection', {
       method: 'POST',
-      body: JSON.stringify({ url, method, headers }),
+      body: JSON.stringify({ status_url: statusUrl, headers, on_url: onUrl, off_url: offUrl }),
     }),
 
   // Print Queue
@@ -5669,8 +5666,9 @@ export const api = {
       method: 'POST',
     }),
   getTemplateVariables: () => request<EventVariablesResponse[]>('/notification-templates/variables'),
-  previewTemplate: (data: TemplatePreviewRequest) =>
+  previewTemplate: (data: TemplatePreviewRequest, signal?: AbortSignal) =>
     request<TemplatePreviewResponse>('/notification-templates/preview', {
+      signal,
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -5987,6 +5985,11 @@ export const api = {
     request<{ status: string }>(`/inventory/shopping-list/${id}`, { method: 'DELETE' }),
   clearShoppingList: () =>
     request<{ deleted: number }>('/inventory/shopping-list', { method: 'DELETE' }),
+  receiveShoppingListItem: (id: number, labelWeight = 1000) =>
+    request<ShoppingListItem>(`/inventory/shopping-list/${id}/receive`, {
+      method: 'POST',
+      body: JSON.stringify({ label_weight: Math.round(labelWeight) }),
+    }),
   updateShoppingListStatus: (id: number, status: 'pending' | 'purchased' | 'received') =>
     request<ShoppingListItem>(`/inventory/shopping-list/${id}/status`, {
       method: 'PATCH',
@@ -6906,12 +6909,7 @@ export const api = {
     body: JSON.stringify(body),
   }),
 
-  // Unified slicer-preset listing — cloud + local + standard, deduped by name.
-  // Used by the SliceModal; see UnifiedPresetsResponse for the shape and
-  // backend/app/api/routes/slicer_presets.py for the priority rules.
-  // `refresh` bypasses the in-process cloud and bundled-preset caches on the
-  // backend; the SliceModal's Refresh button passes true so a preset deleted
-  // in Bambu Studio or Bambu Handy shows up without the 5-min TTL wait.
+  // Cloud, local and standard presets share a list with one entry per name.
   getSlicerPresets: (options?: { refresh?: boolean }) =>
     request<UnifiedPresetsResponse>(
       options?.refresh ? '/slicer/presets?refresh=true' : '/slicer/presets',
@@ -7306,7 +7304,8 @@ export interface SystemInfo {
     platform_version: string;
     architecture: string;
     hostname: string;
-    python_version: string;
+    runtime: string;
+    python_version?: string | null;
     uptime_seconds: number;
     uptime_formatted: string;
     boot_time: string;
@@ -7645,17 +7644,19 @@ export interface DiscoveredPrinter {
 
 export interface DiscoveryStatus {
   running: boolean;
+  pending?: boolean;
+  error?: string | null;
 }
 
 export interface DiscoveryInfo {
+  supports_routed_subnets?: boolean;
   is_docker: boolean;
   ssdp_running: boolean;
   scan_running: boolean;
   subnets: string[];
 }
 
-export interface SubnetScanStatus {
-  running: boolean;
+export interface SubnetScanStatus extends DiscoveryStatus {
   scanned: number;
   total: number;
 }

@@ -1,11 +1,5 @@
 // Pure-function helpers for the SliceModal's per-slot preset selection.
 //
-// Extracted out of `SliceModal.tsx` so they can be unit-tested directly and
-// so the modal component file only exports React components (the
-// `react-refresh/only-export-components` lint rule requires this for HMR to
-// work correctly — exporting a non-component from a component file breaks
-// fast-refresh).
-//
 // Selection rules:
 // - Tier order is local → orca_cloud → cloud → standard. Local imports
 //   outrank everything else because the user explicitly imported them

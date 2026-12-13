@@ -2,26 +2,9 @@
 #
 # SpoolBuddy Installation Script for Raspberry Pi
 #
-# Supports two scenarios:
-#   1) SpoolBuddy only — NFC/scale companion connecting to a remote Bambuddy instance
-#   2) SpoolBuddy + Bambuddy — both running natively on this Raspberry Pi
-#
-# Usage:
-#   Interactive:  curl -fsSL https://raw.githubusercontent.com/maziggy/bambuddy/main/spoolbuddy/install.sh -o install.sh && chmod +x install.sh && sudo ./install.sh
-#   Unattended:   sudo ./install.sh --mode spoolbuddy --bambuddy-url http://192.168.1.100:8000 --api-key bb_xxx --yes
-#
-# Options:
-#   --mode MODE          Installation mode: "spoolbuddy" (companion only) or "full" (both)
-#   --repo URL           Git repository URL to install from (default: upstream repo)
-#   --ref REF            Git ref to install (branch/tag/commit, default: main)
-#   --bambuddy-url URL   Bambuddy server URL (required for spoolbuddy mode)
-#   --api-key KEY        Bambuddy API key (required for spoolbuddy mode)
-#   --path PATH          Installation directory (default: /opt/spoolbuddy or /opt/bambuddy)
-#   --port PORT          Bambuddy port (full mode only, default: 8000)
-#   --ssh-pubkey KEY     Bambuddy SSH public key for remote updates
-#   --yes, -y            Non-interactive mode, accept defaults
-#   --help, -h           Show this help message
-#
+# Install the Pi hardware daemon and kiosk for a remote LayerCove instance
+# or run the LayerCove arm64 image locally with --mode full.
+# Run ./install.sh --help for options.
 
 set -e
 
@@ -36,9 +19,12 @@ CYAN='\033[0;36m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-GITHUB_REPO="https://github.com/maziggy/bambuddy.git"
+GITHUB_REPO="https://github.com/Timpan4/layercove.git"
 SPOOLBUDDY_SERVICE_USER="spoolbuddy"
 BAMBUDDY_SERVICE_USER="bambuddy"
+SYSTEMD_DIR=/etc/systemd/system
+SERVER_ROOT=/var/lib/layercove-spoolbuddy
+UPDATE_HELPER=/usr/local/bin/spoolbuddy-update-checkout
 
 # Packages needed for SpoolBuddy hardware (NFC reader + scale)
 SYSTEM_PACKAGES="python3 python3-pip python3-venv python3-dev python3-spidev python3-libgpiod gpiod libgpiod-dev i2c-tools git plymouth-themes"
@@ -59,11 +45,12 @@ DETECTED_INSTALLER_REF=""
 BAMBUDDY_URL=""
 API_KEY=""
 BAMBUDDY_PORT="8000"
+LAYERCOVE_IMAGE="${LAYERCOVE_IMAGE:-ghcr.io/timpan4/layercove:latest}"
+ROTATE_KIOSK_KEY=false
 NON_INTERACTIVE="false"
 REBOOT_NEEDED="false"
 KIOSK_USER=""            # auto-detected from $SUDO_USER
-KIOSK_URL=""             # derived from $BAMBUDDY_URL/spoolbuddy?token=$API_KEY
-SSH_PUBKEY=""            # Bambuddy's SSH public key for remote updates
+SSH_PUBKEY=""            # LayerCove's SSH public key for remote updates
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -145,7 +132,7 @@ prompt() {
     local var_name="$3"
 
     if [[ "$NON_INTERACTIVE" == "true" ]]; then
-        eval "$var_name=\"$default_value\""
+        printf -v "$var_name" '%s' "$default_value"
         return
     fi
 
@@ -157,9 +144,9 @@ prompt() {
 
     read -r input
     if [[ -z "$input" ]]; then
-        eval "$var_name=\"$default_value\""
+        printf -v "$var_name" '%s' "$default_value"
     else
-        eval "$var_name=\"$input\""
+        printf -v "$var_name" '%s' "$input"
     fi
 }
 
@@ -193,14 +180,16 @@ show_help() {
     echo "Usage: sudo $0 [OPTIONS]"
     echo ""
     echo "Options:"
-    echo "  --mode MODE          \"spoolbuddy\" (companion only) or \"full\" (Bambuddy + SpoolBuddy)"
+    echo "  --mode MODE          \"spoolbuddy\" (companion only) or \"full\" (LayerCove + SpoolBuddy)"
     echo "  --repo URL           Git repository URL to install from"
     echo "  --ref REF            Git ref to install (branch/tag/commit)"
-    echo "  --bambuddy-url URL   Bambuddy server URL (required for spoolbuddy mode)"
-    echo "  --api-key KEY        Bambuddy API key (required for spoolbuddy mode)"
-    echo "  --path PATH          Installation directory (default: /opt/spoolbuddy or /opt/bambuddy)"
-    echo "  --port PORT          Bambuddy port (full mode only, default: 8000)"
-    echo "  --ssh-pubkey KEY     Bambuddy SSH public key for remote updates"
+    echo "  --bambuddy-url URL   LayerCove server URL (required for spoolbuddy mode)"
+    echo "  --api-key KEY        LayerCove API key (required for spoolbuddy mode)"
+    echo "  --path PATH          Installation directory (default: /opt/bambuddy)"
+    echo "  --port PORT          LayerCove port (full mode only, default: 8000)"
+    echo "  --image IMAGE        Full mode arm64 image (default: ghcr.io/timpan4/layercove:latest)"
+    echo "  --rotate-kiosk-key   Replace the local kiosk key (full mode only)"
+    echo "  --ssh-pubkey KEY     LayerCove SSH public key for remote updates"
     echo "  --yes, -y            Non-interactive mode, accept defaults"
     echo "  --help, -h           Show this help message"
     echo ""
@@ -430,6 +419,9 @@ configure_boot_config() {
 
 install_system_packages() {
     run_with_progress "Updating package lists" apt-get update
+    if [[ "$INSTALL_MODE" == full ]]; then
+        SYSTEM_PACKAGES+=" podman"
+    fi
     run_with_progress "Installing system packages" apt-get install -y $SYSTEM_PACKAGES
 }
 
@@ -513,7 +505,7 @@ create_spoolbuddy_user() {
     done
     success "User added to gpio, spi, i2c, video groups"
 
-    # Allow passwordless restart of daemon + kiosk (needed for SSH-based updates from Bambuddy)
+    # Allow passwordless restart of daemon + kiosk (needed for SSH-based updates from LayerCove)
     cat > /etc/sudoers.d/spoolbuddy << 'SUDOERS'
 spoolbuddy ALL=(root) NOPASSWD: /usr/bin/systemctl restart spoolbuddy.service
 spoolbuddy ALL=(root) NOPASSWD: /usr/bin/systemctl restart getty@tty1.service
@@ -525,17 +517,18 @@ SUDOERS
     success "Sudoers entries created for service, kiosk restart, reboot and shutdown"
 }
 
+chown_checkout() {
+    # The server owns its state. Never hand it to the companion during an update.
+    local owner="$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER"
+    chown "$owner" "$INSTALL_PATH"
+    find "$INSTALL_PATH" -mindepth 1 -maxdepth 1 ! -name data ! -name logs ! -name .env \
+        -exec chown -R "$owner" {} +
+}
+
 download_spoolbuddy() {
     if [[ -d "$INSTALL_PATH/.git" ]]; then
         info "Existing installation found, updating..."
-        # Pre-emptively normalise tree ownership before git touches anything.
-        # Stray root-owned files (e.g. static/assets/* left by an earlier
-        # `sudo` run, or a frontend build that wrote as root) make
-        # `git reset --hard` fail with EACCES on the unlink/replace step,
-        # aborting the update before the post-install chown below ever
-        # runs. The script already runs as root (see check_root), so this
-        # is always safe.
-        chown -R "$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER" "$INSTALL_PATH"
+        chown_checkout
         git config --global --add safe.directory "$INSTALL_PATH" 2>/dev/null || true
         cd "$INSTALL_PATH"
         git remote set-url origin "$INSTALL_REPO" 2>/dev/null || true
@@ -548,7 +541,7 @@ download_spoolbuddy() {
         resolve_install_ref "$INSTALL_REF"
     fi
 
-    chown -R "$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER" "$INSTALL_PATH"
+    chown_checkout
 }
 
 setup_spoolbuddy_venv() {
@@ -566,25 +559,22 @@ create_spoolbuddy_env() {
 
     local env_file="$INSTALL_PATH/spoolbuddy/.env"
 
-    cat > "$env_file" << EOF
-# SpoolBuddy Configuration
-# Generated by install.sh on $(date)
-
-# Bambuddy backend URL
-SPOOLBUDDY_BACKEND_URL=$BAMBUDDY_URL
-
-# API key (create one in Bambuddy Settings -> API Keys)
-SPOOLBUDDY_API_KEY=$API_KEY
-
-# NAU7802 scale bus (RPi GPIO2/GPIO3)
-SPOOLBUDDY_I2C_BUS=1
-EOF
-
-    chown "$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER" "$env_file"
-    # Keep secrets owner-writable while allowing kiosk user (in spoolbuddy group)
-    # to read backend URL/API key for dynamic launcher URL resolution.
-    chgrp "$SPOOLBUDDY_SERVICE_USER" "$env_file"
-    chmod 640 "$env_file"
+    local pending
+    pending=$(mktemp "$env_file.XXXXXX")
+    # Keep device-specific settings. Never publish a placeholder key or put
+    # a real one on the command line of a text-processing utility.
+    {
+        if [[ -f "$env_file" ]]; then
+            awk '!/^SPOOLBUDDY_(BACKEND_URL|API_KEY)=/' "$env_file"
+        else
+            echo '# SpoolBuddy configuration'
+            echo 'SPOOLBUDDY_I2C_BUS=1'
+        fi
+        printf 'SPOOLBUDDY_BACKEND_URL=%s\nSPOOLBUDDY_API_KEY=%s\n' "$BAMBUDDY_URL" "$API_KEY"
+    } > "$pending"
+    chown "$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER" "$pending"
+    chmod 640 "$pending"
+    mv -f "$pending" "$env_file"
     success "Configuration saved to $env_file"
 }
 
@@ -616,7 +606,7 @@ ensure_kiosk_env_access() {
 }
 
 setup_ssh_key() {
-    info "Setting up SSH access for Bambuddy remote updates..."
+    info "Setting up SSH access for LayerCove remote updates..."
 
     local ssh_dir="$INSTALL_PATH/.ssh"
     local auth_keys="$ssh_dir/authorized_keys"
@@ -634,7 +624,7 @@ setup_ssh_key() {
         fi
     else
         # No manual key — the daemon will auto-deploy it on first registration
-        info "SSH key will be deployed automatically when the daemon connects to Bambuddy"
+        info "SSH key will be deployed automatically when the daemon connects to LayerCove"
         touch "$auth_keys"
     fi
 
@@ -645,17 +635,17 @@ setup_ssh_key() {
 create_spoolbuddy_service() {
     info "Creating SpoolBuddy systemd service..."
 
-    local after_line="After=network-online.target"
+    local dependencies="network-online.target"
     if [[ "$INSTALL_MODE" == "full" ]]; then
-        after_line="After=network-online.target bambuddy.service"
+        dependencies+=" bambuddy.service"
     fi
 
-    cat > /etc/systemd/system/spoolbuddy.service << EOF
+    cat > "$SYSTEMD_DIR/spoolbuddy.service" << EOF
 [Unit]
 Description=SpoolBuddy - NFC Spool Management Daemon
-Documentation=https://github.com/maziggy/bambuddy
-$after_line
-Wants=network-online.target
+Documentation=https://github.com/Timpan4/layercove
+After=$dependencies
+Wants=$dependencies
 
 [Service]
 Type=simple
@@ -678,7 +668,7 @@ EOF
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Bambuddy Installation (full mode only)
+# LayerCove Installation (full mode only)
 # ─────────────────────────────────────────────────────────────────────────────
 
 create_bambuddy_user() {
@@ -692,141 +682,141 @@ create_bambuddy_user() {
     success "Service user created"
 }
 
-setup_bambuddy_venv() {
-    cd "$INSTALL_PATH"
-
-    run_with_progress "Creating Bambuddy venv" $PYTHON_CMD -m venv venv
-    run_with_progress "Upgrading pip" "$INSTALL_PATH/venv/bin/pip" install --upgrade pip
-    run_with_progress "Installing Bambuddy dependencies" "$INSTALL_PATH/venv/bin/pip" install -r requirements.txt
-
-    chown -R "$BAMBUDDY_SERVICE_USER:$BAMBUDDY_SERVICE_USER" "$INSTALL_PATH/venv"
+install_update_helper() {
+    # SSH runs this as spoolbuddy. Keep the checkout path local to the station.
+    printf '#!/usr/bin/env bash\nset -eu\ncd -- %q\n' "$INSTALL_PATH" > "$UPDATE_HELPER"
+    cat >> "$UPDATE_HELPER" <<'EOF'
+[[ $# == 2 && $2 =~ ^[A-Za-z0-9_./][A-Za-z0-9_./-]*$ ]] || exit 2
+case "$1" in
+    fetch) git fetch origin "$2" ;;
+    apply) git checkout "$2" && git merge --ff-only FETCH_HEAD ;;
+    *) exit 2 ;;
+esac
+EOF
+    chmod 755 "$UPDATE_HELPER"
 }
 
-install_nodejs() {
-    if command -v node &>/dev/null; then
-        local version
-        version=$(node --version 2>/dev/null | sed 's/^v//')
-        local major
-        major=$(echo "$version" | cut -d'.' -f1)
-        if [[ "$major" -ge 20 ]]; then
-            success "Found Node.js v$version"
+validate_server_storage() {
+    local entry path checkout owner
+    checkout=$(realpath -m -- "$INSTALL_PATH")
+    [[ "$checkout" != / && "$SERVER_ROOT/" != "$checkout/"* && "$checkout/" != "$SERVER_ROOT/"* ]] ||
+        error "Choose a checkout outside the LayerCove server state directory"
+    # Never follow or automatically import anything from the companion's tree.
+    for entry in data logs .env; do
+        path="$INSTALL_PATH/$entry"
+        if [[ -e "$path" || -L "$path" ]]; then
+            error "Server state migration required. Review the SpoolBuddy README before upgrading. Preserve DATABASE_URL and existing data."
+        fi
+    done
+    [[ ! -L "$SERVER_ROOT" ]] || error "Linked server root refused"
+    if [[ -e "$SERVER_ROOT" ]]; then
+        [[ -d "$SERVER_ROOT" && $(stat -c %u "$SERVER_ROOT") == "$EUID" &&
+            $(stat -c %a "$SERVER_ROOT") =~ ^7[015][015]$ ]] ||
+            error "Server root must be a root-owned directory without group or public write access"
+    fi
+    for entry in data logs .env; do
+        path="$SERVER_ROOT/$entry"
+        [[ ! -L "$path" ]] || error "Linked server input refused"
+        [[ -e "$path" ]] || continue
+        if [[ "$entry" == .env ]]; then
+            [[ -f "$path" && $(stat -c %u:%a:%h "$path") == "$EUID:600:1" ]] ||
+                error "Server .env must be a root-owned regular file with mode 0600 and one link"
+        else
+            [[ -d "$path" && $(stat -c %a "$path") =~ ^7[015][015]$ ]] ||
+                error "Server directories must not be writable by the group or public"
+            owner=$(stat -c %u "$path")
+            [[ "$owner" == "$EUID" || "$owner" == "$(id -u "$BAMBUDDY_SERVICE_USER")" ]] ||
+                error "Server directory has unexpected owner"
+        fi
+    done
+}
+
+has_database_url() {
+    grep -qsE '^DATABASE_URL=[^[:space:]]' "$SERVER_ROOT/.env"
+}
+
+bootstrap_spoolbuddy_kiosk_key() {
+    local env_file="$INSTALL_PATH/spoolbuddy/.env"
+    local -a options=()
+    if [[ "$ROTATE_KIOSK_KEY" == true ]]; then
+        options+=(--force)
+    elif [[ -f "$env_file" ]] && grep -Eq '^SPOOLBUDDY_BACKEND_URL=http://(localhost|127\.0\.0\.1):[0-9]+/?$' "$env_file" &&
+        { [[ -f "$SERVER_ROOT/data/layercove.db" ]] || has_database_url; }; then
+        # The server stores only a hash. Reusing the saved key avoids rotating
+        # it when reinstalling, updating the image or changing the HTTP port.
+        API_KEY=$(sed -n 's/^SPOOLBUDDY_API_KEY=//p' "$env_file" | tail -n1)
+        if [[ "$API_KEY" =~ ^bb_[A-Za-z0-9_-]+$ ]]; then
+            info "Reusing the local kiosk key"
             return
         fi
     fi
 
-    apt-get remove -y nodejs npm > /dev/null 2>&1 || true
-    run_with_progress "Setting up Node.js repository" bash -c "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -"
-    run_with_progress "Installing Node.js" apt-get install -y nodejs
-    hash -r 2>/dev/null || true
-    success "Node.js installed: $(node --version)"
+    info "Provisioning the local SpoolBuddy kiosk key..."
+    # Neither the installer's progress log nor Podman's journal may capture stdout.
+    if ! API_KEY=$(podman run --log-driver=none "$@" "$LAYERCOVE_IMAGE" \
+        /app/layercove-rs kiosk-bootstrap "${options[@]}"); then
+        error "Kiosk bootstrap failed. Check the image and database. Use --rotate-kiosk-key only to replace an existing key."
+    fi
+    [[ "$API_KEY" =~ ^bb_[A-Za-z0-9_-]+$ ]] || error "LayerCove returned an invalid kiosk key"
 }
 
-build_frontend() {
-    cd "$INSTALL_PATH/frontend"
+setup_layercove() {
+    run_with_progress "Pulling LayerCove arm64 image" podman pull --arch=arm64 "$LAYERCOVE_IMAGE"
+    create_bambuddy_user
 
-    run_with_progress "Installing frontend dependencies" npm ci
-    run_with_progress "Building frontend" npm run build
-}
+    mkdir -p -m 755 "$SERVER_ROOT"
+    validate_server_storage
+    local data="$SERVER_ROOT/data" logs="$SERVER_ROOT/logs" guest_data="$INSTALL_PATH/data"
+    local puid pgid
+    puid=$(id -u "$BAMBUDDY_SERVICE_USER")
+    pgid=$(id -g "$BAMBUDDY_SERVICE_USER")
+    mkdir -p -m 750 "$data" "$logs"
+    chown "$puid:$pgid" "$data" "$logs"
 
-create_bambuddy_env() {
-    info "Creating Bambuddy configuration..."
+    # Use the same image, settings and storage for the one-shot CLI and the
+    # service. Rust validates absolute archive paths against DATA_DIR.
+    local -a container_args=(--rm --pull=never --network=host --cap-add=NET_BIND_SERVICE)
+    if [[ -f "$SERVER_ROOT/.env" ]]; then
+        container_args+=("--env-file=$SERVER_ROOT/.env")
+    fi
+    container_args+=(
+        "--user=$puid:$pgid"
+        "--env=PUID=$puid" "--env=PGID=$pgid" "--env=PORT=$BAMBUDDY_PORT"
+        --env=LAYERCOVE_ROLE=all "--env=DATA_DIR=$guest_data"
+        "--volume=$data:/data" "--volume=$data:$guest_data"
+        "--volume=$logs:/data/logs" "--volume=$logs:$guest_data/logs"
+    )
 
-    local env_file="$INSTALL_PATH/.env"
+    # Do not let the previous native service write to the same database.
+    if systemctl is-active --quiet bambuddy.service; then
+        systemctl stop bambuddy.service
+    fi
+    bootstrap_spoolbuddy_kiosk_key "${container_args[@]}"
+    create_spoolbuddy_env
 
-    cat > "$env_file" << EOF
-# Bambuddy Configuration
-# Generated by install.sh on $(date)
-
-DEBUG=false
-LOG_LEVEL=INFO
-LOG_TO_FILE=true
-EOF
-
-    chown "$BAMBUDDY_SERVICE_USER:$BAMBUDDY_SERVICE_USER" "$env_file"
-    chmod 600 "$env_file"
-    success "Configuration saved to $env_file"
-}
-
-create_bambuddy_directories() {
-    mkdir -p "$INSTALL_PATH/data" "$INSTALL_PATH/logs"
-    chown -R "$BAMBUDDY_SERVICE_USER:$BAMBUDDY_SERVICE_USER" "$INSTALL_PATH/data" "$INSTALL_PATH/logs"
-    success "Data directories created"
-}
-
-create_bambuddy_service() {
-    info "Creating Bambuddy systemd service..."
-
-    cat > /etc/systemd/system/bambuddy.service << EOF
+    # Keep the existing unit name so an upgrade replaces the old service.
+    cat > "$SYSTEMD_DIR/bambuddy.service" << EOF
 [Unit]
-Description=Bambuddy - Bambu Lab Print Management
-Documentation=https://github.com/maziggy/bambuddy
-After=network.target
+Description=LayerCove (Podman)
+Documentation=https://github.com/Timpan4/layercove
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=$data $logs
 
 [Service]
 Type=simple
-User=$BAMBUDDY_SERVICE_USER
-Group=$BAMBUDDY_SERVICE_USER
-WorkingDirectory=$INSTALL_PATH
-EnvironmentFile=$INSTALL_PATH/.env
-Environment="DATA_DIR=$INSTALL_PATH/data"
-Environment="LOG_DIR=$INSTALL_PATH/logs"
-# --loop asyncio required: uvloop can truncate VP FTP uploads (#1896)
-ExecStart=$INSTALL_PATH/venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port $BAMBUDDY_PORT --loop asyncio
-Restart=on-failure
+ExecStart=/usr/bin/podman run --name=spoolbuddy-layercove --replace --stop-timeout=60 ${container_args[*]} $LAYERCOVE_IMAGE
+ExecStop=/usr/bin/podman stop --ignore --time=60 spoolbuddy-layercove
+TimeoutStopSec=75
+Restart=always
 RestartSec=5
-StandardOutput=journal
-StandardError=journal
-
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=$INSTALL_PATH/data $INSTALL_PATH/logs $INSTALL_PATH
 
 [Install]
 WantedBy=multi-user.target
 EOF
-
     systemctl daemon-reload
     systemctl enable bambuddy.service
-    success "Bambuddy service created and enabled"
-}
-
-bootstrap_spoolbuddy_kiosk_key() {
-    # Provision an API key for the local SpoolBuddy kiosk and write it into
-    # spoolbuddy/.env. Runs against the Bambuddy DB directly (via the CLI),
-    # so the bambuddy service does not need to be running yet.
-    info "Provisioning SpoolBuddy kiosk API key..."
-
-    local env_file="$INSTALL_PATH/spoolbuddy/.env"
-    if [[ ! -f "$env_file" ]]; then
-        warn "SpoolBuddy env file not found at $env_file — skipping kiosk key bootstrap"
-        return
-    fi
-
-    # CWD must be $INSTALL_PATH so `python -m backend.app.cli` finds the backend
-    # package on sys.path (matches the systemd unit's WorkingDirectory).
-    local kiosk_key
-    if ! kiosk_key="$(cd "$INSTALL_PATH" && sudo -u "$BAMBUDDY_SERVICE_USER" \
-            env DATA_DIR="$INSTALL_PATH/data" LOG_DIR="$INSTALL_PATH/logs" \
-            "$INSTALL_PATH/venv/bin/python" -m backend.app.cli kiosk-bootstrap --force)"; then
-        error "Failed to bootstrap SpoolBuddy kiosk API key"
-    fi
-
-    if [[ -z "$kiosk_key" || "$kiosk_key" != bb_* ]]; then
-        error "CLI returned an invalid API key (got: ${kiosk_key:0:8}...)"
-    fi
-
-    if ! grep -q '^SPOOLBUDDY_API_KEY=' "$env_file"; then
-        error "Sentinel 'SPOOLBUDDY_API_KEY=' line missing in $env_file"
-    fi
-
-    # Escape for sed replacement (the key is base64url-safe, no slashes, but be defensive)
-    local escaped_key
-    escaped_key=$(printf '%s\n' "$kiosk_key" | sed -e 's/[\/&]/\\&/g')
-    sed -i "s/^SPOOLBUDDY_API_KEY=.*/SPOOLBUDDY_API_KEY=${escaped_key}/" "$env_file"
-
-    success "SpoolBuddy kiosk API key provisioned"
+    success "LayerCove service created and enabled"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -964,17 +954,62 @@ strip_packages() {
 # Kiosk Setup (labwc + Chromium + Plymouth splash)
 # ─────────────────────────────────────────────────────────────────────────────
 
+write_kiosk_launcher() {
+    local launcher="$1"
+    printf '#!/usr/bin/env bash\nENV_FILE=%q\n' "$INSTALL_PATH/spoolbuddy/.env" > "$launcher"
+    cat >> "$launcher" << 'KIOSK'
+set -euo pipefail
+
+# The daemon can change the server and key after installation. Never fall
+# back to credentials from a previous deployment.
+if [[ ! -r "$ENV_FILE" ]]; then
+    echo "spoolbuddy-kiosk-launch: cannot read $ENV_FILE" >&2
+    exit 1
+fi
+backend_url=$(sed -n 's/^SPOOLBUDDY_BACKEND_URL=//p' "$ENV_FILE" | tail -n1 | tr -d '\r')
+api_key=$(sed -n 's/^SPOOLBUDDY_API_KEY=//p' "$ENV_FILE" | tail -n1 | tr -d '\r')
+backend_url=${backend_url%\"}
+backend_url=${backend_url#\"}
+backend_url=${backend_url%/}
+api_key=${api_key%\"}
+api_key=${api_key#\"}
+if [[ -z "$backend_url" || -z "$api_key" ]]; then
+    echo "spoolbuddy-kiosk-launch: incomplete configuration in $ENV_FILE" >&2
+    exit 1
+fi
+
+# Avoid opening Chromium before LayerCove is ready on a cold boot.
+for _i in $(seq 1 60); do
+    if curl -sf --max-time 2 "$backend_url/ready" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
+
+# Discard stale HTML, service workers and session state on every launch.
+USER_DATA_DIR="/tmp/spoolbuddy-kiosk-userdata"
+rm -rf "$USER_DATA_DIR"
+exec chromium --kiosk --no-first-run --disable-infobars \
+    --disable-session-crashed-bubble --disable-features=TranslateUI \
+    --noerrdialogs --disable-component-update \
+    --overscroll-history-navigation=0 \
+    --ozone-platform=wayland \
+    --disable-crash-reporter --disable-breakpad \
+    --user-data-dir="$USER_DATA_DIR" \
+    "$backend_url/spoolbuddy?token=$api_key"
+KIOSK
+    chmod 755 "$launcher"
+}
+
 setup_kiosk() {
     info "Setting up touchscreen kiosk..."
 
     # Detect kiosk user (the human user who ran sudo)
     KIOSK_USER="${SUDO_USER:-$(logname 2>/dev/null || echo pi)}"
-    KIOSK_URL="${BAMBUDDY_URL}/spoolbuddy?token=${API_KEY}"
     local KIOSK_HOME
     KIOSK_HOME=$(eval echo "~$KIOSK_USER")
 
     info "Kiosk user: $KIOSK_USER (home: $KIOSK_HOME)"
-    info "Kiosk URL:  $KIOSK_URL"
 
     # Allow kiosk user to read SpoolBuddy env so launcher can resolve backend URL
     # and API key dynamically instead of using stale install-time fallback values.
@@ -1177,95 +1212,7 @@ CHROMIUM_EOF
 
         # ── kiosk launcher (dynamic URL from spoolbuddy/.env) ─────────────────
         local kiosk_launcher="/usr/local/bin/spoolbuddy-kiosk-launch"
-        cat > "$kiosk_launcher" << EOF
-#!/usr/bin/env bash
-set -euo pipefail
-
-ENV_FILE="$INSTALL_PATH/spoolbuddy/.env"
-FALLBACK_URL="$KIOSK_URL"
-
-backend_url=""
-api_key=""
-
-if [[ -r "\$ENV_FILE" ]]; then
-    backend_url="\$(sed -n 's/^SPOOLBUDDY_BACKEND_URL=//p' "\$ENV_FILE" | tail -n1 | tr -d '\r')"
-    api_key="\$(sed -n 's/^SPOOLBUDDY_API_KEY=//p' "\$ENV_FILE" | tail -n1 | tr -d '\r')"
-    backend_url="\${backend_url%\"}"
-    backend_url="\${backend_url#\"}"
-    api_key="\${api_key%\"}"
-    api_key="\${api_key#\"}"
-elif [[ -f "\$ENV_FILE" ]]; then
-    echo "spoolbuddy-kiosk-launch: ERROR: \$ENV_FILE exists but is not readable" >&2
-    echo "spoolbuddy-kiosk-launch: Fix permissions (group-readable by kiosk user) and restart kiosk" >&2
-    exit 1
-fi
-
-if [[ -n "\$backend_url" && -n "\$api_key" ]]; then
-    backend_url="\${backend_url%/}"
-    kiosk_url="\${backend_url}/spoolbuddy?token=\${api_key}"
-else
-    kiosk_url="\$FALLBACK_URL"
-fi
-
-# Wait for the Bambuddy backend to be reachable before launching Chromium.
-# Without this the browser opens before uvicorn has bound to the port on a
-# cold boot and the user sees an ERR_CONNECTION_REFUSED splash until they
-# manually reload. Probe /health (no auth, no body) with a short timeout.
-probe_url="\${backend_url:-http://localhost}/health"
-for _i in \$(seq 1 60); do
-    if curl -sf --max-time 2 "\$probe_url" >/dev/null 2>&1; then
-        break
-    fi
-    sleep 1
-done
-
-# Ephemeral user-data-dir under /tmp + wipe on every launch.
-#
-# The kiosk has no per-user state worth persisting (the auth token is in
-# the URL query, not a stored cookie), but the default profile at
-# ~/.config/chromium was accumulating two specific kinds of state across
-# reboots that broke deploys badly:
-#
-#   1. HTTP disk cache holding old index.html across browser restarts.
-#      Chromium's heuristic-cache freshness window kept the old HTML
-#      "fresh" for days, which referenced an old content-hashed bundle,
-#      so newly deployed code never reached the running tab even after
-#      pkill+relaunch. Reproduced in the wild during the #1133 rollout
-#      — the kiosk kept showing the pre-fix picker for hours after every
-#      cache-clear attempt because the persistent profile would re-seed
-#      the cache from disk on next start.
-#   2. A stuck Service Worker registration, which intercepted requests
-#      with its own cache layer (CacheStorage), independent of the HTTP
-#      cache. Even after \`rm -rf Default/Cache/*\` the SW could replay
-#      stale responses from CacheStorage until explicitly unregistered.
-#
-# Wiping the user-data-dir on every launch is the simplest, most
-# bulletproof escape hatch — every kiosk restart is now functionally
-# equivalent to a private-window first-load. Future deploys propagate
-# automatically: the next chromium launch picks up the latest bundle
-# without any extra tooling. Trade-off is a slightly slower first paint
-# (no warm cache) and zero offline support, neither of which matter for
-# a single-purpose kiosk facing a backend on the same LAN.
-USER_DATA_DIR="/tmp/spoolbuddy-kiosk-userdata"
-rm -rf "\$USER_DATA_DIR"
-
-exec chromium --kiosk --no-first-run --disable-infobars \
-    --disable-session-crashed-bubble --disable-features=TranslateUI \
-    --noerrdialogs --disable-component-update \
-    --overscroll-history-navigation=0 \
-    --ozone-platform=wayland \
-    --disable-crash-reporter --disable-breakpad \
-    --user-data-dir="\$USER_DATA_DIR" \
-    "\$kiosk_url"
-EOF
-
-        chmod 755 "$kiosk_launcher"
-
-        # Tiny self-check: ensure sed command substitutions were not expanded
-        # while generating the launcher script.
-        if ! grep -Fq 'backend_url="$(sed -n' "$kiosk_launcher" || ! grep -Fq 'api_key="$(sed -n' "$kiosk_launcher"; then
-            error "Kiosk launcher generation failed: dynamic env parsing commands were expanded unexpectedly"
-        fi
+        write_kiosk_launcher "$kiosk_launcher"
 
         # ── labwc autostart ───────────────────────────────────────────────────
         cat > "$labwc_dir/autostart" << EOF
@@ -1276,7 +1223,7 @@ wlr-randr --output HDMI-A-1 --custom-mode 1024x600@60 &
 # timeout (SpoolBuddy Settings → Display → Screen blank timeout). Reads the
 # current value from the backend on startup; UI changes take effect on the
 # next reboot / kiosk restart.
-$INSTALL_PATH/spoolbuddy/install/spoolbuddy-idle.sh &
+SPOOLBUDDY_ENV_FILE="$INSTALL_PATH/spoolbuddy/.env" "$INSTALL_PATH/spoolbuddy/install/spoolbuddy-idle.sh" &
 
 # Launch Chromium via helper that resolves URL from spoolbuddy/.env
 $kiosk_launcher &
@@ -1338,6 +1285,14 @@ parse_args() {
                 BAMBUDDY_PORT="$2"
                 shift 2
                 ;;
+            --image)
+                LAYERCOVE_IMAGE="$2"
+                shift 2
+                ;;
+            --rotate-kiosk-key)
+                ROTATE_KIOSK_KEY=true
+                shift
+                ;;
             --ssh-pubkey)
                 SSH_PUBKEY="$2"
                 shift 2
@@ -1365,10 +1320,10 @@ ask_install_mode() {
     echo -e "${BOLD}How would you like to set up SpoolBuddy?${NC}"
     echo ""
     echo -e "  ${CYAN}1)${NC} SpoolBuddy only"
-    echo "     NFC reader + scale on this RPi, Bambuddy runs on another device"
+    echo "     NFC reader + scale on this RPi, LayerCove runs on another device"
     echo ""
-    echo -e "  ${CYAN}2)${NC} SpoolBuddy + Bambuddy"
-    echo "     Both running natively on this Raspberry Pi"
+    echo -e "  ${CYAN}2)${NC} SpoolBuddy + LayerCove"
+    echo "     LayerCove runs in an arm64 Podman container on this Raspberry Pi"
     echo ""
 
     while true; do
@@ -1388,15 +1343,9 @@ gather_config() {
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
     echo ""
 
-    # Set default install path based on mode
-    if [[ -z "$INSTALL_PATH" ]]; then
-        if [[ "$INSTALL_MODE" == "full" ]]; then
-            INSTALL_PATH="/opt/bambuddy"
-        else
-            INSTALL_PATH="/opt/bambuddy"
-        fi
-    fi
-    prompt "Installation directory" "$INSTALL_PATH" INSTALL_PATH
+    prompt "Installation directory" "${INSTALL_PATH:-/opt/bambuddy}" INSTALL_PATH
+    INSTALL_PATH="${INSTALL_PATH%/}"
+    [[ -n "$INSTALL_PATH" ]] || error "An installation directory is required"
 
     if [[ -z "$INSTALL_REPO" ]]; then
         INSTALL_REPO="$GITHUB_REPO"
@@ -1440,50 +1389,47 @@ gather_config() {
     fi
 
     if [[ "$INSTALL_MODE" == "spoolbuddy" ]]; then
-        # Need remote Bambuddy URL and API key
-        echo ""
-        info "SpoolBuddy needs to connect to your Bambuddy server."
-        info "You can find/create an API key in Bambuddy under Settings -> API Keys."
-        echo ""
-
+        if [[ "$NON_INTERACTIVE" == true && ( -z "$BAMBUDDY_URL" || -z "$API_KEY" ) ]]; then
+            error "Companion mode requires --bambuddy-url and --api-key for unattended installation"
+        fi
+        info "Connect to your LayerCove server with a key from Settings -> API Keys."
         while [[ -z "$BAMBUDDY_URL" ]]; do
-            prompt "Bambuddy server URL (e.g. http://192.168.1.100:8000)" "" BAMBUDDY_URL
-            if [[ -z "$BAMBUDDY_URL" ]]; then
-                warn "Bambuddy URL is required"
-            fi
+            prompt "LayerCove server URL (e.g. http://192.168.1.100:8000)" "" BAMBUDDY_URL
         done
-
         while [[ -z "$API_KEY" ]]; do
-            prompt "Bambuddy API key" "" API_KEY
-            if [[ -z "$API_KEY" ]]; then
-                warn "API key is required"
-            fi
+            read -rs -p "LayerCove API key: " API_KEY
+            echo
         done
     else
-        # Full mode — Bambuddy runs locally
-        prompt "Bambuddy port" "$BAMBUDDY_PORT" BAMBUDDY_PORT
+        [[ "$(dpkg --print-architecture)" == arm64 ]] || error "Full mode requires 64-bit Raspberry Pi OS (arm64)"
+        prompt "LayerCove port" "$BAMBUDDY_PORT" BAMBUDDY_PORT
+        [[ "$BAMBUDDY_PORT" =~ ^[1-9][0-9]{0,4}$ && "$BAMBUDDY_PORT" -le 65535 ]] || error "Invalid HTTP port"
+        # These values also become individual systemd ExecStart arguments.
+        [[ "$INSTALL_PATH" =~ ^/[A-Za-z0-9_./-]+$ && "$INSTALL_PATH/" != */../* ]] ||
+            error "Full mode requires an absolute install path without spaces, '..' or special characters"
+        [[ "$LAYERCOVE_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || error "Invalid LayerCove image"
+        validate_server_storage
+        if [[ -f "$SERVER_ROOT/data/bambuddy.db" || -f "$SERVER_ROOT/data/bambutrack.db" ]] && ! has_database_url; then
+            error "Legacy database found. Back it up and follow UPDATING.md or set DATABASE_URL for a new database in $SERVER_ROOT/.env."
+        fi
         BAMBUDDY_URL="http://localhost:$BAMBUDDY_PORT"
-
-        echo ""
-        info "After installation, create an API key in Bambuddy (Settings -> API Keys)"
-        info "and update it in: $INSTALL_PATH/spoolbuddy/.env"
-        API_KEY="CHANGE_ME_AFTER_SETUP"
     fi
 
     # Summary
     echo ""
     echo -e "${BOLD}Installation Summary${NC}"
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
-    echo -e "  Mode:           ${GREEN}$([ "$INSTALL_MODE" == "full" ] && echo "Bambuddy + SpoolBuddy" || echo "SpoolBuddy only")${NC}"
+    echo -e "  Mode:           ${GREEN}$([ "$INSTALL_MODE" == "full" ] && echo "LayerCove + SpoolBuddy" || echo "SpoolBuddy only")${NC}"
     echo -e "  Install path:   ${GREEN}$INSTALL_PATH${NC}"
     echo -e "  Git repo:       ${GREEN}$INSTALL_REPO${NC}"
     echo -e "  Git ref:        ${GREEN}$INSTALL_REF${NC}"
     if [[ "$INSTALL_MODE" == "full" ]]; then
-        echo -e "  Bambuddy port:  ${GREEN}$BAMBUDDY_PORT${NC}"
-        echo -e "  Bambuddy URL:   ${GREEN}$BAMBUDDY_URL${NC}"
-    else
-        echo -e "  Bambuddy URL:   ${GREEN}$BAMBUDDY_URL${NC}"
+        echo -e "  Server image:    ${GREEN}$LAYERCOVE_IMAGE${NC}"
+        if [[ "$ROTATE_KIOSK_KEY" == true ]]; then
+            warn "The current local kiosk key will be replaced."
+        fi
     fi
+    echo -e "  LayerCove URL:   ${GREEN}$BAMBUDDY_URL${NC}"
     echo ""
 
     if ! prompt_yes_no "Proceed with installation?" "y"; then
@@ -1510,7 +1456,7 @@ main() {
     echo -e "${CYAN}║  |____/| .__/ \\___/ \\___/|_|____/ \\__,_|\\__,_|\\__,_|\\__, |║${NC}"
     echo -e "${CYAN}║        |_|                                          |___/ ║${NC}"
     echo -e "${CYAN}║                                                          ║${NC}"
-    echo -e "${CYAN}║          NFC Spool Management for Bambuddy               ║${NC}"
+    echo -e "${CYAN}║          NFC Spool Management for LayerCove               ║${NC}"
     echo -e "${CYAN}║                                                          ║${NC}"
     echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
     echo ""
@@ -1531,13 +1477,13 @@ main() {
 
     # Gather user preferences
     ask_install_mode
-    gather_config
 
     # Validate mode
     if [[ "$INSTALL_MODE" != "spoolbuddy" && "$INSTALL_MODE" != "full" ]]; then
         error "Invalid mode: $INSTALL_MODE (must be 'spoolbuddy' or 'full')"
     fi
 
+    gather_config
     echo ""
     echo -e "${BOLD}Starting Installation${NC}"
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
@@ -1565,6 +1511,7 @@ main() {
     # ── Step 3: Download source code ──────────────────────────────────────
     create_spoolbuddy_user
     download_spoolbuddy
+    install_update_helper
     echo ""
 
     # ── Step 3b: Kiosk setup (labwc + Chromium + squeekboard + Plymouth) ──
@@ -1574,7 +1521,11 @@ main() {
     # ── Step 4: SpoolBuddy setup ──────────────────────────────────────────
     info "Setting up SpoolBuddy..."
     setup_spoolbuddy_venv
-    create_spoolbuddy_env
+    if [[ "$INSTALL_MODE" == full ]]; then
+        setup_layercove
+    else
+        create_spoolbuddy_env
+    fi
     # Kiosk env access: only needed if actual kiosk hardware is available
     if [[ -f /boot/firmware/config.txt ]] || [[ -f /boot/config.txt ]]; then
         ensure_kiosk_env_access
@@ -1582,20 +1533,6 @@ main() {
     setup_ssh_key
     create_spoolbuddy_service
     echo ""
-
-    # ── Step 5: Bambuddy setup (full mode only) ───────────────────────────
-    if [[ "$INSTALL_MODE" == "full" ]]; then
-        info "Setting up Bambuddy..."
-        create_bambuddy_user
-        setup_bambuddy_venv
-        install_nodejs
-        build_frontend
-        create_bambuddy_directories
-        create_bambuddy_env
-        create_bambuddy_service
-        bootstrap_spoolbuddy_kiosk_key
-        echo ""
-    fi
 
     # ── Done ──────────────────────────────────────────────────────────────
     echo ""
@@ -1610,11 +1547,10 @@ main() {
     ip_addr=$(hostname -I 2>/dev/null | awk '{print $1}') || ip_addr="<your-ip>"
 
     if [[ "$INSTALL_MODE" == "full" ]]; then
-        echo -e "  ${BOLD}Bambuddy:${NC}         ${CYAN}http://$ip_addr:$BAMBUDDY_PORT${NC}"
+        echo -e "  ${BOLD}LayerCove:${NC}         ${CYAN}http://$ip_addr:$BAMBUDDY_PORT${NC}"
     else
         echo -e "  ${BOLD}SpoolBuddy:${NC}       Connecting to ${CYAN}$BAMBUDDY_URL${NC}"
     fi
-    echo -e "  ${BOLD}Kiosk URL:${NC}        ${CYAN}$KIOSK_URL${NC}"
     echo -e "  ${BOLD}Kiosk user:${NC}       ${CYAN}$KIOSK_USER${NC}"
     echo ""
 
@@ -1622,7 +1558,7 @@ main() {
         echo -e "  ${BOLD}Next steps:${NC}"
         echo -e "    1. Reboot (required for kiosk, Plymouth splash, and hardware changes)"
         echo -e "    2. The touchscreen kiosk will start automatically after reboot"
-        echo -e "    3. On another device, open ${CYAN}http://$ip_addr:$BAMBUDDY_PORT${NC} to complete first-run admin setup"
+        echo -e "    3. On another device, open ${CYAN}http://$ip_addr:$BAMBUDDY_PORT${NC} and configure authentication in Settings"
     fi
 
     echo ""
@@ -1630,14 +1566,14 @@ main() {
     echo -e "    SpoolBuddy status:   ${CYAN}sudo systemctl status spoolbuddy${NC}"
     echo -e "    SpoolBuddy logs:     ${CYAN}sudo journalctl -u spoolbuddy -f${NC}"
     if [[ "$INSTALL_MODE" == "full" ]]; then
-        echo -e "    Bambuddy status:     ${CYAN}sudo systemctl status bambuddy${NC}"
-        echo -e "    Bambuddy logs:       ${CYAN}sudo journalctl -u bambuddy -f${NC}"
+        echo -e "    LayerCove status:     ${CYAN}sudo systemctl status bambuddy${NC}"
+        echo -e "    LayerCove logs:       ${CYAN}sudo journalctl -u bambuddy -f${NC}"
     fi
 
     echo ""
     echo -e "  ${BOLD}Configuration:${NC}    ${CYAN}$INSTALL_PATH/spoolbuddy/.env${NC}"
     echo -e "  ${BOLD}Hardware wiring:${NC}  ${CYAN}$INSTALL_PATH/spoolbuddy/README.md${NC}"
-    echo -e "  ${BOLD}Diagnostics:${NC}      ${CYAN}sudo $INSTALL_PATH/spoolbuddy/venv/bin/python $INSTALL_PATH/spoolbuddy/pn5180_diag.py${NC}"
+    echo -e "  ${BOLD}Diagnostics:${NC}      ${CYAN}sudo $INSTALL_PATH/spoolbuddy/venv/bin/python $INSTALL_PATH/spoolbuddy/scripts/pn5180_diag.py${NC}"
     echo ""
 
     echo -e "  ${YELLOW}A reboot is required to apply all changes (kiosk, Plymouth splash, hardware).${NC}"
@@ -1651,4 +1587,6 @@ main() {
     echo ""
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+    main "$@"
+fi

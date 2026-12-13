@@ -10,58 +10,11 @@
 
 import { describe, it, expect } from 'vitest';
 import type { InventorySpool, SpoolAssignment } from '../../api/client';
-import { aggregateGroupSpool } from '../../utils/inventoryGrouping';
-
-// Replicate the grouping key function from InventoryPage (not exported).
-// Must stay in lockstep with InventoryPage.tsx::spoolGroupKey — extra_colors
-// and effect_type are part of the key (#1154) so multi-colour / effect
-// variants don't get collapsed under "Group similar".
-function spoolGroupKey(s: InventorySpool): string {
-  return `${s.material}|${s.subtype || ''}|${s.brand || ''}|${s.color_name || ''}|${s.rgba || ''}|${s.extra_colors || ''}|${s.effect_type || ''}|${s.label_weight}`;
-}
-
-type DisplayItem =
-  | { type: 'single'; spool: InventorySpool }
-  | { type: 'group'; key: string; spools: InventorySpool[]; representative: InventorySpool };
-
-// Replicate the grouping logic from InventoryPage
-function computeDisplayItems(
-  sortedSpools: InventorySpool[],
-  assignmentMap: Record<number, SpoolAssignment>,
-): DisplayItem[] {
-  const groups = new Map<string, InventorySpool[]>();
-
-  for (const spool of sortedSpools) {
-    if (spool.weight_used > 0 || assignmentMap[spool.id]) {
-      // Will be added as singles in the walk below
-    } else {
-      const key = spoolGroupKey(spool);
-      const arr = groups.get(key);
-      if (arr) arr.push(spool);
-      else groups.set(key, [spool]);
-    }
-  }
-
-  const items: DisplayItem[] = [];
-  const processedKeys = new Set<string>();
-
-  for (const spool of sortedSpools) {
-    if (spool.weight_used > 0 || assignmentMap[spool.id]) {
-      items.push({ type: 'single', spool });
-      continue;
-    }
-    const key = spoolGroupKey(spool);
-    if (processedKeys.has(key)) continue;
-    processedKeys.add(key);
-    const members = groups.get(key)!;
-    if (members.length === 1) {
-      items.push({ type: 'single', spool: members[0] });
-    } else {
-      items.push({ type: 'group', key, spools: members, representative: members[0] });
-    }
-  }
-  return items;
-}
+import {
+  aggregateInventoryGroup,
+  groupInventorySpools,
+  inventoryGroupKey,
+} from '../../svelte/pages/inventory/inventoryData';
 
 function makeSpool(overrides: Partial<InventorySpool> & { id: number }): InventorySpool {
   return {
@@ -97,41 +50,41 @@ function makeSpool(overrides: Partial<InventorySpool> & { id: number }): Invento
   };
 }
 
-describe('spoolGroupKey', () => {
+describe('inventoryGroupKey', () => {
   it('generates same key for identical spools', () => {
     const a = makeSpool({ id: 1 });
     const b = makeSpool({ id: 2 });
-    expect(spoolGroupKey(a)).toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when material differs', () => {
     const a = makeSpool({ id: 1, material: 'PLA' });
     const b = makeSpool({ id: 2, material: 'PETG' });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when subtype differs', () => {
     const a = makeSpool({ id: 1, subtype: 'Basic' });
     const b = makeSpool({ id: 2, subtype: 'Matte' });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when brand differs', () => {
     const a = makeSpool({ id: 1, brand: 'Polymaker' });
     const b = makeSpool({ id: 2, brand: 'Bambu Lab' });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when color_name differs', () => {
     const a = makeSpool({ id: 1, color_name: 'Red' });
     const b = makeSpool({ id: 2, color_name: 'Blue' });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when label_weight differs', () => {
     const a = makeSpool({ id: 1, label_weight: 1000 });
     const b = makeSpool({ id: 2, label_weight: 500 });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when extra_colors differs (#1154)', () => {
@@ -139,13 +92,13 @@ describe('spoolGroupKey', () => {
     // are visually different — they must not collapse under "Group similar".
     const a = makeSpool({ id: 1, extra_colors: 'ff0000,00ff00' });
     const b = makeSpool({ id: 2, extra_colors: 'ff0000,0000ff' });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('generates different key when effect_type differs (#1154)', () => {
     const a = makeSpool({ id: 1, effect_type: 'sparkle' });
     const b = makeSpool({ id: 2, effect_type: 'matte' });
-    expect(spoolGroupKey(a)).not.toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
   it('still groups identical multi-colour spools (#1154)', () => {
@@ -153,24 +106,24 @@ describe('spoolGroupKey', () => {
     // join the key but don't break the existing identical-grouping case.
     const a = makeSpool({ id: 1, extra_colors: 'ff0000,00ff00', effect_type: 'multicolor' });
     const b = makeSpool({ id: 2, extra_colors: 'ff0000,00ff00', effect_type: 'multicolor' });
-    expect(spoolGroupKey(a)).toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).toBe(inventoryGroupKey(b));
   });
 
   it('treats null and empty string subtype the same', () => {
     const a = makeSpool({ id: 1, subtype: null as unknown as string });
     const b = makeSpool({ id: 2, subtype: '' });
-    expect(spoolGroupKey(a)).toBe(spoolGroupKey(b));
+    expect(inventoryGroupKey(a)).toBe(inventoryGroupKey(b));
   });
 });
 
-describe('computeDisplayItems', () => {
+describe('groupInventorySpools', () => {
   it('groups identical unused unassigned spools', () => {
     const spools = [
       makeSpool({ id: 1 }),
       makeSpool({ id: 2 }),
       makeSpool({ id: 3 }),
     ];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     expect(items).toHaveLength(1);
     expect(items[0].type).toBe('group');
     if (items[0].type === 'group') {
@@ -185,7 +138,7 @@ describe('computeDisplayItems', () => {
       makeSpool({ id: 2, material: 'PETG' }),
       makeSpool({ id: 3, material: 'ABS' }),
     ];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     expect(items).toHaveLength(3);
     expect(items.every((i) => i.type === 'single')).toBe(true);
   });
@@ -196,7 +149,7 @@ describe('computeDisplayItems', () => {
       makeSpool({ id: 2, weight_used: 100 }), // used
       makeSpool({ id: 3, weight_used: 0 }),
     ];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     // 1 group (id:1, id:3) + 1 single (id:2)
     expect(items).toHaveLength(2);
     const group = items.find((i) => i.type === 'group');
@@ -230,7 +183,7 @@ describe('computeDisplayItems', () => {
         fingerprint_type: null,
       },
     };
-    const items = computeDisplayItems(spools, assignmentMap);
+    const items = groupInventorySpools(spools, assignmentMap);
     // 1 group (id:1, id:3) + 1 single (id:2)
     expect(items).toHaveLength(2);
     const group = items.find((i) => i.type === 'group');
@@ -242,7 +195,7 @@ describe('computeDisplayItems', () => {
 
   it('does not group a single spool', () => {
     const spools = [makeSpool({ id: 1 })];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     expect(items).toHaveLength(1);
     expect(items[0].type).toBe('single');
   });
@@ -254,7 +207,7 @@ describe('computeDisplayItems', () => {
       makeSpool({ id: 3, material: 'PLA' }),   // group member
       makeSpool({ id: 4, material: 'ABS' }),   // unique
     ];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     expect(items).toHaveLength(3);
     expect(items[0].type).toBe('single'); // PETG
     expect(items[1].type).toBe('group');  // PLA group at position of id:2
@@ -271,7 +224,7 @@ describe('computeDisplayItems', () => {
       makeSpool({ id: 3, material: 'PLA' }),                    // groupable
       makeSpool({ id: 4, material: 'PETG' }),                   // different → single
     ];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     // PLA group (id:1,3) + PLA used single (id:2) + PETG single (id:4)
     expect(items).toHaveLength(3);
   });
@@ -281,20 +234,20 @@ describe('computeDisplayItems', () => {
       makeSpool({ id: 1, material: 'PLA', weight_used: 100 }),
       makeSpool({ id: 2, material: 'PETG', weight_used: 200 }),
     ];
-    const items = computeDisplayItems(spools, {});
+    const items = groupInventorySpools(spools, {});
     expect(items).toHaveLength(2);
     expect(items.every((i) => i.type === 'single')).toBe(true);
   });
 
   it('returns empty array for empty input', () => {
-    const items = computeDisplayItems([], {});
+    const items = groupInventorySpools([], {});
     expect(items).toHaveLength(0);
   });
 });
 
-describe('aggregateGroupSpool (#1368)', () => {
+describe('aggregateInventoryGroup (#1368)', () => {
   it('sums label_weight, weight_used and core_weight across members', () => {
-    const agg = aggregateGroupSpool([
+    const agg = aggregateInventoryGroup([
       makeSpool({ id: 1, label_weight: 1000, weight_used: 200, core_weight: 250 }),
       makeSpool({ id: 2, label_weight: 1000, weight_used: 50, core_weight: 250 }),
       makeSpool({ id: 3, label_weight: 1000, weight_used: 0, core_weight: 250 }),
@@ -309,7 +262,7 @@ describe('aggregateGroupSpool (#1368)', () => {
       makeSpool({ id: 1, label_weight: 1000, weight_used: 200 }), // 800
       makeSpool({ id: 2, label_weight: 1000, weight_used: 600 }), // 400
     ];
-    const agg = aggregateGroupSpool(members);
+    const agg = aggregateInventoryGroup(members);
     const perMember = members.reduce(
       (sum, s) => sum + Math.max(0, s.label_weight - s.weight_used),
       0,
@@ -319,7 +272,7 @@ describe('aggregateGroupSpool (#1368)', () => {
   });
 
   it('carries identity fields from the first member', () => {
-    const agg = aggregateGroupSpool([
+    const agg = aggregateInventoryGroup([
       makeSpool({ id: 7, material: 'PETG', brand: 'Bambu Lab', color_name: 'Blue', rgba: '0000FFFF' }),
       makeSpool({ id: 8, material: 'PETG', brand: 'Bambu Lab', color_name: 'Blue', rgba: '0000FFFF' }),
     ]);
@@ -330,7 +283,7 @@ describe('aggregateGroupSpool (#1368)', () => {
   });
 
   it('returns a member equivalent for a single-element group', () => {
-    const agg = aggregateGroupSpool([
+    const agg = aggregateInventoryGroup([
       makeSpool({ id: 1, label_weight: 750, weight_used: 100, core_weight: 200 }),
     ]);
     expect(agg.label_weight).toBe(750);

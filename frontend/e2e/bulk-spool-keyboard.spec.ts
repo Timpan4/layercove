@@ -96,6 +96,10 @@ for (const width of [390, 1440]) {
       }
       await expect(dialog).toHaveCount(0);
       await expect(trigger).toBeFocused();
+      await trigger.click();
+      await expect(firstField).not.toBeChecked();
+      await expect(dialog.getByRole('button', { name: 'Apply to 2 spools', exact: true })).toBeDisabled();
+      await page.keyboard.press('Escape');
       expect(writes.filter((request) => /\/inventory\/|assignment|label|preference/i.test(request))).toEqual([]);
     });
   }

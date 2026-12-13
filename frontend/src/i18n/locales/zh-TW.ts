@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "無法準備依歷史設定重新切片。",
+    enqueueError: "無法將重新切片工作加入佇列。",
+    unknown: "歷史切片設定來源不明",
+    legacy: "這項舊工作未保留當時的確切版本，無法完全依原設定重新切片。",
+    pinned: "已固定的目錄版本",
+    revisions: "印表機 {{printer}} · 製程 {{process}} · 耗材 {{filaments}}",
+    none: "無",
+    exact: "完全依原設定切片",
+    upgrade: "升級目錄",
+    safetyTitle: "確認目前的目標和噴嘴",
+    safety: "目前目標或噴嘴的遙測資料需要確認。工作加入佇列時將再次檢查安全性。已確認的不相符情況無法略過。",
+    tombstoneTitle: "已停用的歷史版本",
+    tombstone: "部分固定的目錄版本已停用。僅在接受這些保留版本時繼續。切片不會自動升級。",
+    acknowledge: "確認並預覽",
+    confirmExact: "確認依原設定重新切片",
+    confirmUpgrade: "確認升級目錄",
+    preview: "即將加入佇列的版本預覽。印表機 {{printer}}，製程 {{process}}，耗材 {{filaments}}。",
+    confirm: "確認重新切片",
+    saved: "已儲存的切片結果",
+    progress: "切片中",
+    failed: "切片失敗",
+    cancelled: "已取消切片",
+    back: "返回來源檔案",
+    print: "列印已儲存的結果",
+    settingsHint: "這些設定屬於此切片工作。如需變更結果，請重新切片。",
+    unverified: "無法驗證已儲存的設定。請返回來源檔案重新切片。",
+    settings: "已儲存的切片設定",
+    printer: "印表機設定檔",
+    process: "製程設定檔",
+    filaments: "耗材設定檔",
+    unavailable: "無法使用",
+    plate: "列印板",
+    allPlates: "所有列印板",
+    bed: "熱床類型",
+    arrange: "自動排列",
+    on: "開啟",
+    off: "關閉",
+    overrides: "製程覆寫設定",
+    objects: "已儲存的物件",
+    position: "位置",
+    rotation: "旋轉",
+    scale: "縮放",
+    hidden: "已隱藏",
+    flat: "平放",
+    toolpath: "已儲存的工具路徑預覽",
+    noToolpath: "已儲存的工具路徑無法使用。",
+    nonRectangular: "列印板不是矩形，預覽無法驗證工具路徑是否在列印板範圍內。",
+    estimates: "切片估算",
+    time: "預估時間",
+    material: "預估耗材用量",
+    output: "已儲存的切片輸出",
+    savedLibrary: "已儲存到檔案管理員",
+    savedArchive: "已儲存到列印封存庫",
+    openLibrary: "開啟檔案管理員",
+    openArchive: "開啟列印封存庫",
+    download: "下載切片",
+    stale: "這是上一次的切片。請重新切片以儲存變更。",
+    downloadError: "無法下載切片，請重試。",
+    storageError: "無法在此瀏覽器中儲存範本。",
+  },
   slicerCatalog: {
     savedMappings: "已儲存的相容性對應",
     profileUnavailable: "設定檔無法使用",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} 個物件",
   },
   printerSlicerBindings: {
+    mixedBatch: '此批次包含其他設定檔。請在「設定檔」中檢查整個批次。',
     title: "切片設定檔",
     subtitle: "哪個切片軟體印表機設定檔與此印表機相符。LayerCove 需要先設定，才能為此印表機切片。",
     permissionRequired: "變更綁定需要 PRINTERS_UPDATE 權限。",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: '第一頁',
+    lastPage: '最後一頁',
     save: '儲存',
     saving: '儲存中...',
     cancel: '取消',
@@ -290,6 +354,7 @@ export default {
     autoArchive: '自動歸檔',
     status: {
       available: '可用',
+      ready: '就緒',
       idle: '空閒',
       printing: '列印中',
       paused: '已暫停',
@@ -692,7 +757,7 @@ export default {
       manualEntry: '手動輸入',
       addFromCloud: '從雲端新增',
       subnetToScan: '要掃描的子網',
-      dockerNote: '偵測到 Docker 環境。請以 CIDR 格式輸入印表機所在子網。需要在 docker-compose.yml 中設定 network_mode: host。',
+      dockerNote: '容器必須能接收本機印表機的公告才能探索印表機。否則請透過位址新增印表機。',
       scanSubnet: '掃描子網查詢印表機',
       discoverNetwork: '在網路上發現印表機',
       scanningSubnet: '正在掃描子網查詢拓竹印表機...',
@@ -702,7 +767,7 @@ export default {
       failedToStart: '啟動發現失敗',
       customSubnetOption: '自訂子網路...',
       customSubnetLabel: '自訂子網路 (CIDR)',
-      customSubnetNote: '如果您的印表機與此伺服器位於不同的網路中，請使用自訂子網路。FTP (990) 和 MQTT (8883) 連接埠必須能夠跨越路由邊界存取。',
+      customSubnetNote: '請選擇本機子網路。若印表機位於其他網路，請手動輸入位址。',
     },
     // AMS Drying
     drying: {
@@ -1919,6 +1984,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: '測試已儲存的 SMTP 設定',
       smtpSettings: 'SMTP 設定',
       smtpHost: 'SMTP 伺服器',
       smtpPort: 'SMTP 連接埠',
@@ -3074,6 +3140,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: '要將目前登入切換為此 SpoolBuddy 自助終端工作階段嗎？',
     title: 'LayerCove 登入',
     subtitle: '登入您的帳戶',
     username: '使用者名稱',
@@ -3192,7 +3259,7 @@ export default {
       setupCompleted: '設定完成',
       enterBothCredentials: '請輸入管理員使用者名稱和密碼，或將兩者留空以使用現有管理員使用者',
       passwordsDoNotMatch: '密碼不符',
-      passwordTooShort: '密碼至少需要 6 個字元',
+      passwordTooShort: '密碼至少需要 8 個字元',
     },
   },
 
@@ -3202,11 +3269,11 @@ export default {
     currentPassword: '目前密碼',
     currentPasswordPlaceholder: '輸入目前密碼',
     newPassword: '新密碼',
-    newPasswordPlaceholder: '輸入新密碼（至少 6 個字元）',
+    newPasswordPlaceholder: '輸入新密碼（至少 8 個字元）',
     confirmPassword: '確認新密碼',
     confirmPasswordPlaceholder: '確認新密碼',
     passwordsDoNotMatch: '密碼不符',
-    passwordTooShort: '密碼至少需要 6 個字元',
+    passwordTooShort: '密碼至少需要 8 個字元',
     changing: '修改中...',
     success: '密碼修改成功',
     failed: '密碼修改失敗',
@@ -3715,8 +3782,8 @@ export default {
     manageLogs: '管理',
     collectItem7: '印表機連線和韌體版本',
     collectItem8: '整合狀態（Spoolman、MQTT、HA）',
-    collectItem9: '網路介面（僅子網）',
-    collectItem10: 'Python 套件版本',
+    collectItem9: '印表機診斷',
+    collectItem10: '伺服器執行環境',
     collectItem11: '資料庫健康檢查',
     collectItem12: 'Docker 環境詳情',
     bundleGenerating: '正在產生套件...',
@@ -5433,6 +5500,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: '請重新輸入隱藏的網址和標頭以測試連線。',
+    reenterPassword: '請重新輸入密碼以測試連線。',
     offline: '離線',
     admin: '管理',
     openPlugAdminPage: '開啟插座管理頁面',
@@ -5593,6 +5662,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: '請重新輸入認證資訊以測試修改後的設定。',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5883,6 +5953,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: '前往{{name}}',
+    open: '開啟{{name}}',
+    rightClick: '按右鍵',
     title: '鍵盤快捷鍵',
     navigation: '導航',
     archivesSection: '歸檔',
@@ -6642,7 +6715,7 @@ export default {
     uploadOrPaste: '上傳、貼上或拖曳圖片',
     dataCollectedSummary: '報告中包含哪些資料？',
     dataIncluded: '包含：',
-    dataIncludedList: '應用程式版本、作業系統、架構、Python版本、資料庫統計（僅計數）、印表機型號、噴嘴數量、韌體版本、連線狀態、整合狀態（Spoolman、MQTT、HA）、非敏感設定、網路介面數量、Docker詳情、依賴版本。',
+    dataIncludedList: '應用程式和系統資訊、資料庫和檔案庫中的記錄數量、印表機型號、韌體、連線與整合狀態、非敏感設定及容器資訊。',
     dataNeverIncluded: '絕不包含：',
     dataNeverIncludedList: '印表機名稱、序列號、存取碼、密碼、IP 位址、信箱地址、API金鑰、權杖、Webhook URL、主機名稱或使用者名稱。',
     submit: '提交',

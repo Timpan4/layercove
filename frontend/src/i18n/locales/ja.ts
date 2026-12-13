@@ -1,4 +1,65 @@
 export default {
+  slicerReview: {
+    prepareError: "過去の設定での再スライスを準備できませんでした。",
+    enqueueError: "再スライスをキューに追加できませんでした。",
+    unknown: "過去のスライス設定の出所が不明です",
+    legacy: "この古いジョブには当時のリビジョンが残っていないため、同じ設定で再スライスできません。",
+    pinned: "固定されたカタログのリビジョン",
+    revisions: "プリンター {{printer}} · プロセス {{process}} · フィラメント {{filaments}}",
+    none: "なし",
+    exact: "当時の設定を再現",
+    upgrade: "カタログを更新",
+    safetyTitle: "現在の出力先とノズルを確認",
+    safety: "現在の出力先またはノズルの情報に確認が必要です。キューに追加するときに安全性を再確認します。不一致が確認された場合は続行できません。",
+    tombstoneTitle: "廃止された過去のリビジョン",
+    tombstone: "固定されたリビジョンの一部は廃止されています。保存されたリビジョンの使用に同意する場合のみ続行してください。スライスは更新されません。",
+    acknowledge: "同意してプレビュー",
+    confirmExact: "当時の設定での再スライスを確認",
+    confirmUpgrade: "カタログの更新を確認",
+    preview: "キューに追加するリビジョンのプレビューです。プリンター {{printer}}、プロセス {{process}}、フィラメント {{filaments}}。",
+    confirm: "再スライスを確定",
+    saved: "保存済みのスライス結果",
+    progress: "スライス中",
+    failed: "スライス失敗",
+    cancelled: "スライスをキャンセルしました",
+    back: "元の画面に戻る",
+    print: "保存した結果を印刷",
+    settingsHint: "この設定はこのジョブのものです。結果を変更するには再スライスしてください。",
+    unverified: "保存済みの設定を確認できませんでした。元の画面に戻って再スライスしてください。",
+    settings: "保存済みのスライス設定",
+    printer: "プリンタープロファイル",
+    process: "プロセスプロファイル",
+    filaments: "フィラメントプロファイル",
+    unavailable: "利用不可",
+    plate: "プレート",
+    allPlates: "すべてのプレート",
+    bed: "ベッドの種類",
+    arrange: "配置",
+    on: "オン",
+    off: "オフ",
+    overrides: "プロセス設定の上書き",
+    objects: "保存済みのオブジェクト",
+    position: "位置",
+    rotation: "回転",
+    scale: "倍率",
+    hidden: "非表示",
+    flat: "平らに置く",
+    toolpath: "保存済みのツールパスのプレビュー",
+    noToolpath: "保存済みのツールパスを利用できません。",
+    nonRectangular: "プレートが長方形ではないため、プレビューではツールパスが収まるか確認できません。",
+    estimates: "スライスの見積もり",
+    time: "推定時間",
+    material: "推定フィラメント使用量",
+    output: "保存済みのスライス出力",
+    savedLibrary: "ファイルマネージャーに保存しました",
+    savedArchive: "印刷アーカイブに保存しました",
+    openLibrary: "ファイルマネージャーを開く",
+    openArchive: "印刷アーカイブを開く",
+    download: "スライスをダウンロード",
+    stale: "前回のスライスです。変更を保存するには再スライスしてください。",
+    downloadError: "ダウンロードできませんでした。再試行してください。",
+    storageError: "このブラウザーにテンプレートを保存できませんでした。",
+  },
   slicerCatalog: {
     savedMappings: "保存済みの互換性マッピング",
     profileUnavailable: "プロファイルを利用できません",
@@ -60,6 +121,7 @@ export default {
     objectCount_other: "{{count}} 個のオブジェクト",
   },
   printerSlicerBindings: {
+    mixedBatch: 'このバッチには他のプロファイルが含まれています。「プロファイル」でバッチ全体を確認してください。',
     title: "スライサープロファイル",
     subtitle: "このプリンターに対応するスライサーのプリンタープロファイルです。LayerCoveでスライスするために必要です。",
     permissionRequired: "バインディングの変更には PRINTERS_UPDATE が必要です。",
@@ -158,6 +220,8 @@ export default {
 
   // Common
   common: {
+    firstPage: '最初のページ',
+    lastPage: '最後のページ',
     save: '保存',
     saving: '保存中...',
     cancel: 'キャンセル',
@@ -289,6 +353,7 @@ export default {
     autoArchive: '自動アーカイブ',
     status: {
       available: '利用可能',
+      ready: '準備完了',
       idle: '待機中',
       printing: '印刷中',
       paused: '一時停止',
@@ -691,7 +756,7 @@ export default {
       manualEntry: '手動入力',
       addFromCloud: 'クラウドから追加',
       subnetToScan: 'スキャンするサブネット',
-      dockerNote: 'Dockerを検出しました。プリンターのサブネットをCIDR表記で入力してください。docker-compose.ymlでnetwork_mode: hostが必要です。',
+      dockerNote: '検出には、コンテナでローカルプリンターの通知を受信できる必要があります。受信できない場合はアドレスで追加してください。',
       scanSubnet: 'サブネットをスキャンしてプリンターを検出',
       discoverNetwork: 'ネットワーク上のプリンターを検出',
       scanningSubnet: 'サブネットでBambuプリンターをスキャン中...',
@@ -701,7 +766,7 @@ export default {
       failedToStart: '印刷の開始に失敗しました',
       customSubnetOption: 'カスタムサブネット...',
       customSubnetLabel: 'カスタムサブネット (CIDR)',
-      customSubnetNote: 'プリンターがこのサーバーと別のネットワークにある場合は、カスタムサブネットを使用してください。FTP (990) と MQTT (8883) のポートが、ルーティング境界を越えて到達可能である必要があります。',
+      customSubnetNote: 'ローカルサブネットを選択してください。別のネットワーク上のプリンターはアドレスを手動で入力してください。',
     },
     // AMS Drying
     drying: {
@@ -1917,6 +1982,7 @@ export default {
     },
     // Email settings
     email: {
+      testSaved: '保存済みの SMTP 設定をテスト',
       smtpSettings: 'SMTP設定',
       smtpHost: 'SMTPサーバー',
       smtpPort: 'SMTPポート',
@@ -3086,6 +3152,7 @@ export default {
 
   // Login page
   login: {
+    replaceWithKiosk: '現在のログインをこの SpoolBuddy キオスクセッションに切り替えますか？',
     title: 'LayerCove ログイン',
     subtitle: 'アカウントにサインイン',
     username: 'ユーザー名',
@@ -3204,7 +3271,7 @@ export default {
       setupCompleted: 'セットアップが完了しました',
       enterBothCredentials: '管理者のユーザー名とパスワードの両方を入力するか、既存の管理者を使用する場合は両方を空にしてください',
       passwordsDoNotMatch: 'パスワードが一致しません',
-      passwordTooShort: 'パスワードは6文字以上必要です',
+      passwordTooShort: 'パスワードは8文字以上必要です',
     },
   },
 
@@ -3214,11 +3281,11 @@ export default {
     currentPassword: '現在のパスワード',
     currentPasswordPlaceholder: '現在のパスワードを入力',
     newPassword: '新しいパスワード',
-    newPasswordPlaceholder: '新しいパスワードを入力（6文字以上）',
+    newPasswordPlaceholder: '新しいパスワードを入力（8文字以上）',
     confirmPassword: '新しいパスワード確認',
     confirmPasswordPlaceholder: 'パスワードを確認',
     passwordsDoNotMatch: 'パスワードが一致しません',
-    passwordTooShort: 'パスワードは6文字以上必要です',
+    passwordTooShort: 'パスワードは8文字以上必要です',
     changing: '変更中...',
     success: 'パスワードを変更しました',
     failed: 'パスワードの変更に失敗しました',
@@ -3727,8 +3794,8 @@ export default {
     manageLogs: '管理',
     collectItem7: 'プリンター接続状態とファームウェアバージョン',
     collectItem8: '連携状態（Spoolman、MQTT、HA）',
-    collectItem9: 'ネットワークインターフェース（サブネットのみ）',
-    collectItem10: 'Pythonパッケージバージョン',
+    collectItem9: 'プリンターの診断',
+    collectItem10: 'サーバーの実行環境',
     collectItem11: 'データベース健全性チェック',
     collectItem12: 'Docker環境の詳細',
     bundleGenerating: 'バンドルを生成中...',
@@ -5445,6 +5512,8 @@ export default {
 
   // Smart Plugs
   smartPlugs: {
+    reenterRest: '接続をテストするには、非表示の URL とヘッダーを再入力してください。',
+    reenterPassword: '接続をテストするにはパスワードを再入力してください。',
     offline: 'オフライン',
     admin: '管理',
     openPlugAdminPage: 'プラグ管理ページを開く',
@@ -5605,6 +5674,7 @@ export default {
 
   // Notifications
   notifications: {
+    reenterCredentials: '変更した設定をテストするには認証情報を再入力してください。',
     // Provider types
     providerTypes: {
       callmebot: 'CallMeBot/WhatsApp',
@@ -5896,6 +5966,9 @@ export default {
 
   // Keyboard Shortcuts Modal
   keyboardShortcuts: {
+    goTo: '{{name}} に移動',
+    open: '{{name}} を開く',
+    rightClick: '右クリック',
     title: 'キーボードショートカット',
     navigation: 'ナビゲーション',
     archivesSection: 'アーカイブ',
@@ -6655,7 +6728,7 @@ export default {
     uploadOrPaste: '画像をアップロード、貼り付け、またはドラッグ',
     dataCollectedSummary: 'レポートに含まれるデータは？',
     dataIncluded: '含まれるもの:',
-    dataIncludedList: 'アプリバージョン、OS、アーキテクチャ、Pythonバージョン、データベース統計（件数のみ）、プリンターモデル、ノズル数、ファームウェアバージョン、接続状態、統合状態（Spoolman、MQTT、HA）、非機密設定、ネットワークインターフェース数、Docker詳細、依存関係バージョン。',
+    dataIncludedList: 'アプリとシステムの情報、データベースとライブラリの件数、プリンターモデル、ファームウェア、接続と連携の状態、機密情報を除く設定、コンテナ情報。',
     dataNeverIncluded: '含まれないもの:',
     dataNeverIncludedList: 'プリンター名、シリアル番号、アクセスコード、パスワード、IPアドレス、メールアドレス、APIキー、トークン、Webhook URL、ホスト名、ユーザー名。',
     submit: '送信',

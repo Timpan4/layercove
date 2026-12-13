@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { SlicerContractIdentity } from '../../api/client';
+import type { SliceRequest, SlicerContractIdentity } from '../../api/client';
 import {
   canonicalRequest,
   normalizeWorkbenchRequest,
   shouldRefreshSlicerSchema,
-} from '../../features/slicer-workbench/useSlicerWorkbench';
+} from '../../svelte/pages/slicer/workbench.svelte';
 import {
   parsePositiveInteger,
   resolveSettingsScope,
@@ -63,14 +63,16 @@ describe('slicer workbench capability gate', () => {
         lay_flat_object_ids: [],
         arrange: false,
       },
-    } as never;
+    } satisfies SliceRequest;
+    expect(normalizeWorkbenchRequest(request, true)).toHaveProperty('model_state');
     expect(normalizeWorkbenchRequest(request, false)).not.toHaveProperty('model_state');
   });
 
   it('refreshes only failed schema-mismatch jobs', () => {
     expect(shouldRefreshSlicerSchema({ status: 'failed', error_code: 'slicer_schema_mismatch' })).toBe(true);
     expect(shouldRefreshSlicerSchema({ status: 'failed', error_code: 'slice_failed' })).toBe(false);
-    expect(shouldRefreshSlicerSchema({ status: 'running', error_code: null })).toBe(false);
+    expect(shouldRefreshSlicerSchema({ status: 'running', error_code: 'slicer_schema_mismatch' })).toBe(false);
+    expect(shouldRefreshSlicerSchema({ status: 'running' })).toBe(false);
   });
 });
 

@@ -53,50 +53,53 @@ test('automatic SSO keeps a saved Remember Me choice', async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBe('new-session');
 });
 
-test('an unverified kiosk link preserves a remembered credential during an outage', async ({ page }) => {
-  let available = false;
-  await page.addInitScript(() => localStorage.setItem('auth_token', 'saved-session'));
-  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/auth/status')) return available
-      ? route.fulfill({ json: { auth_enabled: true, requires_setup: false } })
-      : route.fulfill({ status: 503, json: { detail: 'Temporarily unavailable' } });
-    if (path.endsWith('/auth/me')) {
-      expect(route.request().headers().authorization).toBe('Bearer unverified-kiosk-token');
-      return route.fulfill({ json: { id: 1, username: 'kiosk', permissions: ['library:read'], groups: [] } });
+for (const scenario of ['normal page', 'rejected', 'ordinary', 'cancelled', 'accepted', 'fresh'] as const) {
+  test(`kiosk sign-in with ${scenario} credentials`, async ({ page }) => {
+    const seen: string[] = [];
+    let prompted = 0;
+    let available = scenario !== 'accepted';
+    if (scenario !== 'fresh') await page.addInitScript(() => localStorage.setItem('auth_token', 'saved-session'));
+    page.on('dialog', async dialog => {
+      prompted++;
+      if (scenario === 'accepted') await dialog.accept();
+      else await dialog.dismiss();
+    });
+    await page.routeWebSocket((url) => url.pathname.startsWith('/api/'), socket => socket.close());
+    await page.route((url) => url.pathname.startsWith('/api/'), async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/auth/status')) return available
+        ? route.fulfill({ json: { auth_enabled: true, requires_setup: false } })
+        : route.fulfill({ status: 503, json: { detail: 'Temporarily unavailable' } });
+      if (path.endsWith('/auth/me')) {
+        const candidate = route.request().headers().authorization === 'Bearer bb_test-kiosk';
+        seen.push(candidate ? 'link' : 'saved');
+        if (candidate && scenario === 'rejected') return route.fulfill({ status: 401, json: { detail: 'Invalid API key' } });
+        return route.fulfill({ json: {
+          id: candidate ? 0 : 1, username: 'operator', permissions: ['library:read','inventory:read'], groups: [],
+          is_kiosk: candidate && scenario !== 'ordinary',
+        } });
+      }
+      return route.fulfill({ json: [] });
+    });
+    const target = scenario === 'normal page' ? '/files' : '/spoolbuddy';
+    await page.goto(target + '?token=bb_test-kiosk');
+    if (!available) {
+      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+      expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBe('saved-session');
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+      available = true;
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
     }
-    await route.fulfill({ json: [] });
+    await expect.poll(() => seen.length).toBeGreaterThan(0);
+    await expect(page.getByRole('main')).toBeVisible();
+    await expect(page).toHaveURL(new URL(target, page.url()).href);
+    expect(prompted).toBe(scenario === 'accepted' || scenario === 'cancelled' ? 1 : 0);
+    const replaced = scenario === 'accepted' || scenario === 'fresh';
+    expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBe(replaced ? 'bb_test-kiosk' : 'saved-session');
+    if (!replaced) expect(seen.at(-1)).toBe('saved');
+    if (scenario === 'normal page') expect(seen).not.toContain('link');
   });
-  await page.goto('/files?token=unverified-kiosk-token');
-  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBe('saved-session');
-  await page.reload();
-  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
-  available = true;
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'File Manager', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBe('unverified-kiosk-token');
-});
-
-for (const accepted of [false, true]) {
-test(`a ${accepted ? 'valid' : 'rejected'} kiosk token ${accepted ? 'replaces' : 'preserves'} a remembered credential`, async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('auth_token', 'saved-session'));
-  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/auth/status')) return route.fulfill({ json: { auth_enabled: true, requires_setup: false } });
-    if (path.endsWith('/auth/me')) {
-      expect(route.request().headers().authorization).toBe('Bearer kiosk-token');
-      return accepted
-        ? route.fulfill({ json: { id: 1, username: 'kiosk', permissions: ['library:read'], groups: [] } })
-        : route.fulfill({ status: 401, json: { detail: 'Invalid API key' } });
-    }
-    await route.fulfill({ json: [] });
-  });
-  await page.goto('/files?token=kiosk-token');
-  if (accepted) await expect(page.getByRole('heading', { name: 'File Manager', exact: true })).toBeVisible();
-  else await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('auth_token'))).toBe(accepted ? 'kiosk-token' : 'saved-session');
-});
 }
 
 test('successful SSO clears an earlier authentication outage', async ({ page }) => {

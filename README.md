@@ -23,9 +23,11 @@
 
 ## Project status
 
-LayerCove keeps the inherited Bambu workflows and adds a Moonraker MVP: safe onboarding, live status and reconnect, standard `.gcode` upload/start, pause/resume/cancel, camera, queue/history integration, provider-aware slicing, and Spoolman accounting. Automated fake-Moonraker coverage is included. Physical Bambu and Klipper validation remain open and must pass before the multi-provider work is declared complete.
+The [Laravel for Rust service](rust/README.md) serves the Svelte 5 interface, API and WebSocket connections from one image. A single installation can use SQLite. For rolling upgrades, run [multiple replicas](deploy/kubernetes/README.md) with PostgreSQL, shared files and common keys. One elected worker owns printer jobs and scheduled work.
 
-The primary workflow:
+The first upgrade from the Python release requires a [coordinated cutover](UPDATING.md#first-upgrade-to-the-rust-service). Physical Bambu and Klipper validation is still pending. Test on a copy of your data before switching over.
+
+The main workflow is the same.
 
 1. Upload an STL, STEP, or 3MF from a browser or the installed PWA.
 2. Select OrcaSlicer printer, process, and filament profiles, then slice on the server.
@@ -38,14 +40,14 @@ Run LayerCove on a trusted private network or behind an authenticated access lay
 
 ## Quick start
 
-Requirements:
+For a single host, use the following prerequisites.
 
 - Docker Engine with Compose v2, or Docker Desktop
 - A Bambu Lab printer in Developer Mode, a Klipper printer with Moonraker, or both
 - Network access from LayerCove to each printer
 - OrcaSlicer profiles for server-side slicing
 
-Pull the published image:
+To use a published release, pull the image for that release.
 
 ```bash
 mkdir layercove && cd layercove
@@ -54,7 +56,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Or build from source:
+To try the migration from this checkout, run `docker compose up -d --build` from the repository root. For a fresh clone of the default branch, run the commands below.
 
 ```bash
 git clone https://github.com/Timpan4/layercove.git
@@ -62,7 +64,7 @@ cd layercove
 docker compose up -d --build
 ```
 
-Open **http://localhost:8000**. The Compose file uses Linux host networking so printer discovery works. On Docker Desktop for macOS and Windows, comment out `network_mode: host`, enable the `ports:` block, and add printers by address; discovery is not available there. The [install scripts](install/README.md) do this for you.
+Open **http://localhost:8000**. Set `APP_URL` or `LAYERCOVE_TRUSTED_HOSTS` when you serve the API through another hostname. The Compose file uses Linux host networking so printer discovery works. On Docker Desktop for macOS and Windows, comment out `network_mode: host`, enable the `ports:` block, and add printers by address; discovery is not available there. The [install scripts](install/README.md) do this for you.
 
 The Compose file creates the `layercove` container and the `layercove_data` and `layercove_logs` volumes. The default SQLite database is `layercove.db`. LayerCove does not attach Bambuddy volumes or databases. Read [UPDATING.md](UPDATING.md) before replacing an existing Compose file.
 
@@ -83,7 +85,7 @@ Slicing runs in the [Orca Slicer API](https://github.com/Timpan4/orca-slicer-api
 ### Printers and monitoring
 
 - Real-time status over WebSocket for Bambu (MQTT) and Moonraker (HTTP/WebSocket) printers
-- Live camera with one shared upstream stream per printer, snapshots, a Cam Wall grid, and an OBS overlay at `/overlay/:printerId`
+- Live camera with a shared upstream stream per printer on each web replica, snapshots, a Cam Wall grid, and an OBS overlay at `/overlay/:printerId`
 - External cameras (MJPEG, RTSP, HTTP snapshot, USB/V4L2) with layer-based timelapse
 - Printer controls: pause, resume, stop, light, speed, fans, temperatures, jog, and airduct mode where the printer supports them
 - AMS slot configuration, load/unload, RFID re-read, remote drying, and AMS Filament Backup status
@@ -130,7 +132,7 @@ Slicing runs in the [Orca Slicer API](https://github.com/Timpan4/orca-slicer-api
 ### Virtual printer
 
 - Emulates a Bambu printer so Bambu Studio and OrcaSlicer can send prints to LayerCove
-- Archive, Review, Queue, and Proxy modes; Proxy mode relays to a real printer over TLS for remote printing
+- Archive, Review and Queue modes for uploads. Proxy mode connects the slicer to a registered, connected Bambu printer on a private IPv4 LAN. TLS stays end to end, so the slicer must accept the printer's own certificate. Printer addresses inside MQTT messages are unchanged.
 - SSDP discovery on the same LAN, or manual IP entry over VPN
 - The slicer must trust the virtual printer CA once: download it from **Settings → Virtual Printer** and import it into Bambu Studio or OrcaSlicer. This is required over Tailscale too, because the slicers trust only their bundled CA and accept printers by IP address.
 
@@ -287,18 +289,20 @@ These screenshots predate the LayerCove rebrand and the current printer card lay
 
 | Component | Technology |
 |---|---|
-| Backend | Python, FastAPI, SQLAlchemy |
-| Frontend | React, TypeScript, Vite, Tailwind CSS, Bun |
+| Backend | Laravel for Rust, Tokio and SQLx |
+| Frontend | Svelte 5, TypeScript, Vite, Tailwind CSS and Bun |
 | Database | SQLite (default) or PostgreSQL |
 | Printer transports | Bambu MQTT/FTPS; Moonraker HTTP/WebSocket |
 | Slicing | Orca Slicer API sidecar |
-| Rust service | `layercove-rs` (see [rust/README.md](rust/README.md)) |
+| Deployment | One image for web, worker, migration and combined roles |
 
 ## Documentation
 
 | Topic | Document |
 |---|---|
 | Updating, rollback, bundled Spoolman | [UPDATING.md](UPDATING.md) |
+| Service configuration and tests | [rust/README.md](rust/README.md) |
+| Rolling upgrades | [Kubernetes example](deploy/kubernetes/README.md) |
 | Install scripts | [install/README.md](install/README.md) |
 | Security policy and deployment boundary | [SECURITY.md](SECURITY.md) |
 | Moonraker printers | [docs/moonraker-configuration.md](docs/moonraker-configuration.md) |

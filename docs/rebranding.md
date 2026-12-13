@@ -4,7 +4,7 @@ LayerCove is an independent modified fork of [Bambuddy](https://github.com/mazig
 
 ## Product identity
 
-User-facing application, API, browser/PWA, repository, support, and documentation text uses **LayerCove**. Source and image references use `Timpan4/layercove` and `ghcr.io/timpan4/layercove`. Replacing the original logo and icons is tracked separately because it needs visual approval, so some inherited asset filenames remain while their accessible name is LayerCove.
+User-facing application, API, browser/PWA, repository, support, and documentation text uses **LayerCove**. Source and image references use `Timpan4/layercove` and `ghcr.io/timpan4/layercove`.
 
 ## Deployment names
 
@@ -25,19 +25,18 @@ For renamed project-specific settings, LayerCove reads `LAYERCOVE_<SUFFIX>` firs
 |---|---|
 | `LAYERCOVE_LOCAL_LOGIN` | `BAMBUDDY_LOCAL_LOGIN` |
 | `LAYERCOVE_EXTERNAL_ROOTS` | `BAMBUDDY_EXTERNAL_ROOTS` |
-| `LAYERCOVE_VP_DUMP_WIRE` | `BAMBUDDY_VP_DUMP_WIRE` |
 
 The fallback names are supported interfaces, not deprecated typos.
 
-The secret encryption key works differently: `LAYERCOVE_SECRET_ENCRYPTION_KEY` is preferred and `MFA_ENCRYPTION_KEY` is its legacy alias. If both are set, they must be valid and identical. Otherwise LayerCove logs an error and runs without an encryption key rather than using the key file.
+The secret encryption key works differently: `LAYERCOVE_SECRET_ENCRYPTION_KEY` is preferred and `MFA_ENCRYPTION_KEY` is its legacy alias. If both are set, they must be valid and identical. If the keys conflict, startup fails.
 
-Generic variables such as `DATABASE_URL`, `DATA_DIR`, `LOG_DIR`, and `PORT` are unchanged.
+Generic variables such as `DATABASE_URL`, `DATA_DIR`, and `PORT` are unchanged.
 
 ## Retained Bambuddy identifiers
 
 These names stay because changing them would break stored data, integrations, or protocol compatibility:
 
-- Python package and import paths, database table names, and source identifiers.
+- Database table names and stored record identifiers.
 - Frontend storage keys, custom DOM event names, API paths, and MQTT topic defaults.
 - Bambu MQTT client IDs, virtual-printer certificates, discovery names, and other on-wire identifiers, unless protocol tests prove a change safe.
 - Option names in inherited tools, such as the SpoolBuddy installer's `--bambuddy-url`.

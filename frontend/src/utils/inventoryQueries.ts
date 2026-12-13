@@ -1,6 +1,6 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/query-core';
 
-/** React Query key for GET /inventory/locations (catalog + spool counts). */
+/** Query key for GET /inventory/locations (catalog + spool counts). */
 export const inventoryLocationsQueryKey = ['inventory-locations'] as const;
 
 export function invalidateInventoryLocations(queryClient: QueryClient) {
