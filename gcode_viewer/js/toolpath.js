@@ -116,7 +116,14 @@ export async function readToolpath(response, signal, filamentColors = []) {
     const layers = [];
     let palette = [];
     let position = { x: 0, y: 0, z: 0, e: 0 };
-    let relative = false, relativeE, marlin = false, tool = 0, offset = 0;
+    // Slicers can put the firmware setting after the last move. Let the
+    // browser back the download with a Blob and decode only a bounded tail
+    // before streaming the moves, avoiding a file-sized JS string.
+    const file = await response.blob();
+    signal.throwIfAborted();
+    const flavorPattern = /^[ \t]*;\s*(?:FLAVOR\s*:|gcode_flavor\s*=)\s*(\w+)/im;
+    let flavor = flavorPattern.exec(await file.slice(-256 * 1024).text())?.[1].toLowerCase();
+    let relative = false, relativeE, tool = 0, offset = 0;
     let width = 0.45, height = 0.2, explicitHeight;
     let z, lastDepositZ, segments = [], tools = [], offsets = [];
 
@@ -153,7 +160,7 @@ export async function readToolpath(response, signal, filamentColors = []) {
         offset += raw.length + 1;
         const line = raw.trim();
         if (line.startsWith(';')) {
-            if (/^;\s*(?:FLAVOR\s*:|gcode_flavor\s*=)\s*marlin/i.test(line)) marlin = true;
+            flavor ??= flavorPattern.exec(line)?.[1].toLowerCase();
             const colors = /^;\s*(?:filament|extruder)_colou?r\s*=\s*(.+)/i.exec(line);
             if (colors && (!palette.length || /filament/i.test(colors[0]))) {
                 palette = colors[1].split(/[;,]/).map(rgb);
@@ -181,7 +188,7 @@ export async function readToolpath(response, signal, filamentColors = []) {
         }
         if (code === 'G90' || code === 'G91') {
             relative = code === 'G91';
-            if (marlin) relativeE = undefined;
+            if (flavor?.startsWith('marlin')) relativeE = undefined;
             return;
         }
         if (!['G0', 'G1', 'G2', 'G3', 'G92'].includes(code)) return;
@@ -196,11 +203,12 @@ export async function readToolpath(response, signal, filamentColors = []) {
             Object.assign(position, args);
             return;
         }
+        const extrudeRelative = flavor === 'klipper' ? relative || relativeE : relativeE ?? relative;
         const next = {
             x: args.x === undefined ? position.x : args.x + (relative ? position.x : 0),
             y: args.y === undefined ? position.y : args.y + (relative ? position.y : 0),
             z: args.z === undefined ? position.z : args.z + (relative ? position.z : 0),
-            e: args.e === undefined ? position.e : args.e + ((relativeE ?? relative) ? position.e : 0),
+            e: args.e === undefined ? position.e : args.e + (extrudeRelative ? position.e : 0),
         };
         if (next.e > position.e) {
             if (code === 'G2' || code === 'G3') arcPoints(position, next, args, code === 'G2', deposit);
@@ -209,8 +217,8 @@ export async function readToolpath(response, signal, filamentColors = []) {
         position = next;
     }
 
-    const reader = response.body?.getReader();
-    if (reader) {
+    const reader = file.stream().getReader();
+    try {
         const decoder = new TextDecoder();
         let pending = '', lastYield = performance.now();
         while (true) {
@@ -226,8 +234,8 @@ export async function readToolpath(response, signal, filamentColors = []) {
             }
         }
         if (pending) parse(pending);
-    } else {
-        for (const line of (await response.text()).split('\n')) parse(line);
+    } finally {
+        reader.releaseLock();
     }
     flush();
     const supplied = await filamentColors;

@@ -276,3 +276,18 @@ test('rounded spiral moves stay together until a full rise or a discrete layer c
   await page.goto('/gcode-viewer/?library_file=77');
   await expect(page.locator('.slider-handle')).toHaveText('3');
 });
+
+for (const [flavor, moves, center] of [
+  ['marlin', 'M83\nG1 X10 E1\nG90\nG1 X20 E1', 5],
+  ['klipper', 'M82\nG1 X10 E1\nG91\nG1 X10 E1', 10],
+] as const) {
+  test(`firmware footer selects ${flavor} extrusion rules`, async ({ page }) => {
+    await installViewer(page);
+    await page.route('**/77/gcode*', route => route.fulfill({
+      contentType: 'text/plain', body: `G0 Z0.2\n${moves}\n; gcode_flavor = ${flavor}\n`,
+    }));
+    await page.goto('/gcode-viewer/?library_file=77');
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as ViewerWindow).myCameraControls?.getTarget().x)).toBe(center);
+  });
+}
