@@ -388,9 +388,8 @@
       plateRef.position.y = -1.6 * side / 180;
       gridRef.scale.setScalar(side / Math.max(buildVolume.x, buildVolume.y));
     }
-    fitModel();
-
     if (studio) {
+      let framedPlate: number | null | undefined;
       const parts = group.children.map(part => ({ part, center: part.position.clone() }));
       // Apply edits to the existing meshes, keeping the camera and GPU buffers.
       $effect(() => {
@@ -412,7 +411,13 @@
           part.rotation.set(-sign * radians(rotation[0]), -sign * radians(rotation[2]), -radians(rotation[1]), 'YZX');
           part.scale.set(scale[0], scale[2], scale[1]);
         }
+        if (framedPlate !== selectedPlateId) {
+          framedPlate = selectedPlateId;
+          fitModel();
+        }
       });
+    } else {
+      fitModel();
     }
     loading = false;
   });

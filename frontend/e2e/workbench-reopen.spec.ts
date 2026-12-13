@@ -41,7 +41,7 @@ async function installFixture(page: import('@playwright/test').Page, options: { 
     image_identity: { digest: `sha256:${'b'.repeat(64)}` }, schema_hash: 'a'.repeat(64),
     capabilities: { process_schema: true, model_state: true, progress: true, cancel: false }, supported_scopes: ['global', 'object'],
     pages: options.processSettings ? [{ name: 'Quality', groups: [{ name: 'Layer height', options: ['layer_height'] }] }] : [],
-    options: options.processSettings ? [{ key: 'layer_height', label: 'Layer height', type: 'float', default: 0.2, mode: 'simple', min: 0.01, max: 1 }] : [],
+    options: options.processSettings ? [{ key: 'layer_height', label: 'Layer height', units: 'mm', type: 'float', default: 0.2, mode: 'simple', min: 0.01, max: 1 }] : [],
     scopes: options.processSettings ? { layer_height: ['global', 'object'] } : {}, samples: options.processSettings ? { layer_height: 0.18 } : {},
   };
   const job = {
@@ -576,4 +576,93 @@ test('hiding a part changes the prepared 3MF without reloading the model', async
   await page.getByRole('button', { name: 'Show Left' }).click();
   await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(true);
   expect(downloads).toBe(1);
+});
+
+test('Modified keeps the active number through the inherited value until blur', async ({ page }) => {
+  await installFixture(page, { fresh: true, processSettings: true });
+  await page.goto('/slicer/workbench?library_file=42');
+  const height = page.getByRole('spinbutton', { name: 'Layer height', exact: true });
+  await height.fill('0.28');
+  await page.getByRole('button', { name: 'All settings' }).click();
+  await page.getByRole('button', { name: 'Modified', exact: true }).click();
+  await height.selectText();
+  await height.pressSequentially('0.185');
+  await expect(height).toHaveValue('0.185');
+  await height.fill('0.18');
+  await height.press('Tab');
+  await expect(height).toHaveCount(0);
+});
+
+test('measurement units are announced separately from the setting name', async ({ page }) => {
+  await installFixture(page, { fresh: true, processSettings: true });
+  await page.goto('/slicer/workbench?library_file=42');
+  await expect(page.getByRole('spinbutton', { name: 'Layer height', exact: true })).toHaveAccessibleDescription(/mm/);
+});
+
+test('desktop reports a failed printer catalog before selection', async ({ page }) => {
+  await installFixture(page, { fresh: true });
+  await page.route(/\/printers\/?$/, route => route.fulfill({ status: 500, json: { detail: 'Unavailable' } }));
+  await page.goto('/slicer/workbench?library_file=42');
+  await page.getByRole('button', { name: 'Review catalog error' }).click({ timeout: 5000 });
+  await expect(page.getByRole('group', { name: 'Installed printer slicer selection' }).getByRole('alert')).toBeVisible();
+});
+
+test('mobile settings return focus and exclude covered plates from keyboard navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFixture(page, { fresh: true, processSettings: true });
+  await page.goto('/slicer/workbench?library_file=42');
+  for (const name of ['All settings', 'Print setup']) {
+    const trigger = page.getByRole('button', { name, exact: true });
+    const plate = page.getByRole('button', { name: /Plate 2/ });
+    await expect(plate).toBeVisible();
+    await trigger.press('Enter');
+    const done = page.getByRole('button', { name: 'Done', exact: true });
+    await expect(done).toBeFocused();
+    // Inert elements can still be located in the DOM but must reject focus.
+    await plate.evaluate(button => button.focus());
+    await expect(done).toBeFocused();
+    await done.press('Enter');
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test('short landscape screens can reach the last transform axis', async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 375 });
+  await installFixture(page, { fresh: true });
+  await page.goto('/slicer/workbench?library_file=42');
+  await page.getByRole('button', { name: /Plate 2/ }).click();
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  const z = page.getByRole('spinbutton', { name: 'z', exact: true });
+  // A locator click auto-scrolls even overflow:hidden. Exercise user scrolling first.
+  await page.getByRole('heading', { name: 'Move' }).hover();
+  await page.mouse.wheel(0, 300);
+  await expect(z).toBeInViewport({ ratio: 1, timeout: 2000 });
+  await z.click();
+});
+
+test('returning to a translated plate frames its restored geometry', async ({ page }) => {
+  await installFixture(page, { fresh: true });
+  await page.route('**/files/42', route => route.fulfill({ json: { id: 42, filename: 'cube.stl' } }));
+  await page.route('**/files/42/download*', route => route.fulfill({ path: '../rust/layercove-rs/tests/fixtures/cube.stl' }));
+  await page.goto('/slicer/workbench?library_file=42');
+  const canvas = page.getByRole('region', { name: 'Slicer canvas' }).locator('canvas');
+  const plate = page.getByRole('button', { name: /Plate 2/ });
+  await plate.click();
+  await expect(page.getByRole('button', { name: 'Reset view' })).toBeVisible();
+  // Compare just the center of the bed view, excluding overlays and edge antialiasing.
+  const centerPixel = async () => {
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('Missing model canvas');
+    return page.screenshot({ clip: {
+      x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2), width: 1, height: 1,
+    } });
+  };
+  const centered = await centerPixel();
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  await page.getByRole('spinbutton', { name: 'x', exact: true }).fill('80');
+  await page.getByRole('button', { name: 'Close transform' }).click();
+  await expect.poll(centerPixel).not.toEqual(centered);
+  await page.getByRole('button', { name: /Plate 1/ }).click();
+  await plate.click();
+  await expect.poll(centerPixel).toEqual(centered);
 });

@@ -6,6 +6,8 @@
   let props: SlicerSettingsSidebarProps = $props();
   const page = $derived(props.pages.find((item) => item.id === props.pageId) ?? props.pages[0]);
   let search = $state('');
+  const id = $props.id();
+  let editingKey = $state<string | null>(null);
   let modifiedOnly = $state(false);
   const quickKeys = ['layer_height', 'sparse_infill_density', 'enable_support'];
   const query = $derived(search.trim().toLowerCase());
@@ -16,7 +18,7 @@
       if (setting.scope !== props.scope) return false;
       if (filtered)
         return (
-          (!modifiedOnly || setting.modified) &&
+          (!modifiedOnly || setting.modified || editingKey === setting.key) &&
           (setting.label + ' ' + setting.key).toLowerCase().includes(query)
         );
       return modes.indexOf(setting.mode) <= modes.indexOf(props.mode);
@@ -183,17 +185,21 @@
                 {group.label}
               </h3>{/if}
             {#each fields as field (field.key)}
+              {@const unitId = field.unit ? `${id}-unit-${field.key}` : undefined}
               <div class="flex items-center gap-1">
                 <label
+                  onfocusin={() => editingKey = field.key}
+                  onfocusout={() => editingKey = null}
                   title={field.description}
                   class="flex min-h-12 min-w-0 flex-1 items-center justify-between gap-3 border-b border-white/8 py-2 text-xs text-bambu-gray-light"
                 >
                   <span class="min-w-0 flex-1 break-words">
-                    {field.label}{#if field.unit}<small aria-hidden="true"> ({field.unit})</small>{/if}
+                    {field.label}{#if field.unit}<small id={unitId} aria-hidden="true"> ({field.unit})</small>{/if}
                   </span>
                   {#if field.kind === 'boolean'}
                     <input
                       type="checkbox"
+                      aria-describedby={unitId}
                       checked={field.value === 'true' || field.value === '1'}
                       onchange={(event) =>
                         props.onSettingChange(field.key, String(event.currentTarget.checked))}
@@ -201,6 +207,7 @@
                     />
                   {:else}
                     {#if field.kind === 'select'}<select
+                        aria-describedby={unitId}
                         value={field.value}
                         onchange={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
                         class="min-h-9 max-w-40 rounded-sm border border-white/10 bg-[#35363b] px-2 text-xs text-white outline-none focus:border-bambu-green"
@@ -213,6 +220,7 @@
                       {#if field.kind === 'number'}{#key props.scope === 'object' ? props.selectedObjectId : 'global'}
                           <NumberSettingInput
                             {field}
+                            {unitId}
                             onChange={(value) => props.onSettingChange(field.key, value)}
                             className="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"
                           />
@@ -220,6 +228,7 @@
                       {:else}
                         <input
                           type="text"
+                          aria-describedby={unitId}
                           value={field.value}
                           oninput={(event) => props.onSettingChange(field.key, event.currentTarget.value)}
                           class="min-h-9 w-24 rounded-sm border border-white/10 bg-[#35363b] px-2 text-right text-xs text-white outline-none focus:border-bambu-green"

@@ -8,7 +8,7 @@
   );
 </script>
 
-<section aria-label="Slicer canvas" class="workspace">
+<section inert={props.inert} aria-label="Slicer canvas" class="workspace">
   {#if props.mode === 'prepare' && props.supportsObjectState !== false && props.selectedObject}
     <div class="rail">
       <div class="flex flex-col">
@@ -53,7 +53,7 @@
     {/if}
     {#if props.mode === 'prepare' && editable && expanded}
       <section
-        class="absolute left-16 top-16 z-20 w-[min(16rem,calc(100%-5rem))] rounded-md border border-white/15 bg-[#292a2e]/95 p-3 shadow-xl shadow-black/30"
+        class="transform-panel absolute left-16 z-20 w-[min(16rem,calc(100%-5rem))] rounded-md border border-white/15 bg-[#292a2e]/95 p-3 shadow-xl shadow-black/30"
       >
         <button
           type="button"
@@ -125,7 +125,17 @@
   .rail button {
     min-width: 40px;
   }
+  .transform-panel {
+    top: min(4rem, 12%);
+    max-height: 86%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
   @media (max-height: 540px) {
+    .transform-panel {
+      inset: 3px 6px auto auto;
+      max-height: calc(100% - 6px);
+    }
     .rail {
       flex-direction: row;
       top: auto;

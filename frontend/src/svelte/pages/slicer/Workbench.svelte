@@ -34,10 +34,21 @@
   let previewMode = $state<'prepare' | 'preview'>('prepare');
   type Panel = 'closed' | 'setup' | 'process';
   let panel = $state<Panel>('closed');
+  let studioWidth = $state(0);
+  const mobile = $derived(studioWidth <= 700);
+  let setupTrigger = $state<HTMLButtonElement>();
+  let settingsTrigger = $state<HTMLButtonElement>();
+  let done = $state<HTMLButtonElement>();
+  let returnTo: 'setup' | 'process' = 'setup';
   let scroll = $state<HTMLDivElement>();
   function openPanel(next: Panel, section?: 'filament' | 'process') {
+    if (panel === 'closed' && next !== 'closed') returnTo = next;
     panel = next;
     void tick().then(() => {
+      if (mobile) {
+        const trigger = returnTo === 'setup' ? setupTrigger : settingsTrigger;
+        (next === 'closed' ? trigger : done)?.focus({ preventScroll: true });
+      }
       const field = section && scroll?.querySelector<HTMLElement>(`[data-profile="${section}"]`);
       if (field) {
         field.scrollIntoView({ block: 'start' });
@@ -237,7 +248,7 @@
 {:else if !/\.(stl|3mf|step|stp)$/i.test(filename)}
   <ErrorState message="This source is not an STL, 3MF, or STEP model." {onBack} />
 {:else}
-  <div class="studio">
+  <div class="studio" bind:clientWidth={studioWidth}>
     <SlicerTopBar
       backLabel="Return to source"
       {onBack}
@@ -258,7 +269,7 @@
           {#if panel !== 'closed'}
             <div class="between sticky top-0 z-10 bg-[#181c21]">
               <strong>{panel === 'setup' ? 'Print setup' : 'Process settings'}</strong>
-              <button type="button" class="link" onclick={() => openPanel('closed')}>Done</button>
+              <button bind:this={done} type="button" class="link" onclick={() => openPanel('closed')}>Done</button>
             </div>
           {/if}
           {#if result}
@@ -336,7 +347,7 @@
                     size={16}
                   />
                 </button>
-                {#if !model.request && catalog.printerId !== null}
+                {#if catalog.error || (!model.request && catalog.printerId !== null)}
                   <button type="button" class="link" onclick={() => openPanel('setup')}>{setupHint}</button>
                 {/if}
               {/if}
@@ -395,6 +406,7 @@
             {#if result && previewMode === 'preview'}<div class="phone"><SliceEstimates {result} /></div>{/if}
             <button
               type="button"
+              bind:this={setupTrigger}
               class="card phone"
               aria-label="Print setup"
               onclick={() => openPanel('setup')}
@@ -424,6 +436,7 @@
             {#if panel === 'closed'}
               <button
                 type="button"
+                bind:this={settingsTrigger}
                 class="phone settings"
                 aria-label="All settings"
                 onclick={() => openPanel('process')}
@@ -457,6 +470,7 @@
         <SlicerResizeHandle width={sidebarWidth} onChange={(next) => (sidebarWidth = next)} />
       </div>
       <SlicerCanvasWorkspace
+        inert={mobile && panel !== 'closed'}
         mode={previewMode}
         {tool}
         supportsObjectState={supportsModelState}

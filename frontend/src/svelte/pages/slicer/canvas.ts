@@ -10,6 +10,7 @@ export type SlicerCanvasObject = { id: string; name: string; hidden: boolean; lo
 export type SlicerPlate = { index: number; name: string; objectCount: number };
 
 export interface SlicerCanvasWorkspaceProps {
+  inert?: boolean;
   mode: 'prepare' | 'preview';
   tool: SlicerTool;
   supportsObjectState?: boolean;
