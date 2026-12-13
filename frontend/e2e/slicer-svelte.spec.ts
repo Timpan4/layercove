@@ -132,6 +132,7 @@ test('plate selection scopes transforms and locks, with keyboard sidebar resizin
   await sidebar.press('ArrowRight');
   await expect(sidebar).toHaveAttribute('aria-valuenow', '416');
   const axis = page.getByRole('spinbutton', { name: 'x', exact: true });
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
   await axis.fill('12.5');
   const arrange = page.getByRole('checkbox', { name: 'Arrange on selected printer bed' });
   await expect(arrange).not.toBeChecked();
@@ -139,13 +140,21 @@ test('plate selection scopes transforms and locks, with keyboard sidebar resizin
   await axis.fill('90');
   await page.getByRole('button', { name: 'Move', exact: true }).click();
   await expect(axis).toHaveValue('12.5');
+  await page.getByRole('button', { name: 'All settings', exact: true }).click();
   await page.getByRole('button', { name: 'object', exact: true }).click();
   await page.getByRole('button', { name: 'Lock Base' }).click();
   await expect(axis).toHaveCount(0);
   await page.getByRole('button', { name: /Lid plate/ }).click();
   await expect(page.getByRole('button', { name: 'Lock Lid' })).toBeVisible();
   await expect(axis).toHaveValue('0');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(arrange).toBeChecked();
+  await page.getByRole('button', { name: 'All settings', exact: true }).click();
+  await page.getByRole('button', { name: /Base plate/ }).click();
+  await page.getByRole('button', { name: 'Unlock Base' }).click();
+  await expect(axis).toHaveValue('12.5');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(arrange).not.toBeChecked();
 });
 
 test('a missing saved job does not silently reopen an editable workbench', async ({ page }) => {

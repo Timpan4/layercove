@@ -5,6 +5,7 @@
   import * as THREE from 'three';
   import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+  import type { SlicerModelTransform } from '../../../api/client';
   import { getAuthToken } from '../../../api/client';
   import { type Parsed3MFData, parse3MF, disposeGroup, buildModelGroup } from './modelGeometry';
   interface BuildVolume {
@@ -18,6 +19,8 @@
   const DEFAULT_BUILD_VOLUME: BuildVolume = { x: 256, y: 256, z: 256 };
 
   type ModelViewerProps = ({ url: string; file?: never } | { file: File; url?: never }) & {
+    studio?: boolean;
+    edits?: Array<{ id: string; visible: boolean; transform: SlicerModelTransform }>;
     compact?: boolean;
     fallback?: import('svelte').Snippet;
     fileType?: string;
@@ -29,6 +32,8 @@
     className?: string;
   };
   let {
+    studio = false,
+    edits,
     compact = false,
     fallback,
     url,
@@ -66,7 +71,7 @@
     if (sphere.radius <= 0) return;
     const verticalHalfFov = THREE.MathUtils.degToRad(camera.fov / 2);
     const horizontalHalfFov = Math.atan(Math.tan(verticalHalfFov) * camera.aspect);
-    const fitDistance = sphere.radius / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov)) * (compact ? 0.89 : 1);
+    const fitDistance = sphere.radius / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov)) * (compact ? 0.89 : studio ? 1.37 : 1);
     const distance = resetDirection
       ? fitDistance
       : Math.max(fitDistance, camera.position.distanceTo(controls.target));
@@ -88,7 +93,7 @@
 
     // Scene
     const scene = new THREE.Scene();
-    scene.background = compact ? null : new THREE.Color(0x1a1a1a);
+    scene.background = compact || studio ? null : new THREE.Color(0x1a1a1a);
     sceneRef = scene;
 
     // Camera
@@ -100,14 +105,14 @@
     // Renderer
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: compact });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: compact || studio });
     } catch (err) {
       error = err instanceof Error ? err.message : $t('modelViewer.errors.failedToLoad');
       loading = false;
       return;
     }
     renderer.setSize(width, height);
-    renderer.setPixelRatio(compact ? Math.min(window.devicePixelRatio, 2) : window.devicePixelRatio);
+    renderer.setPixelRatio(compact || studio ? Math.min(window.devicePixelRatio, 2) : window.devicePixelRatio);
     container.appendChild(renderer.domElement);
 
     // Controls
@@ -120,53 +125,62 @@
     controlsRef = controls;
 
     // Lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, compact ? 0.85 : 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, compact || studio ? 0.85 : 0.6);
     scene.add(ambientLight);
 
-    const directionalLight = new THREE.DirectionalLight(0xffffff, compact ? 2.4 : 0.8);
-    directionalLight.position.set(compact ? -60 : 100, 100, 100);
+    const directionalLight = new THREE.DirectionalLight(0xffffff, compact || studio ? 2.4 : 0.8);
+    directionalLight.position.set(compact || studio ? -60 : 100, 100, 100);
     scene.add(directionalLight);
 
-    const directionalLight2 = new THREE.DirectionalLight(0xffffff, compact ? 1.6 : 0.4);
+    const directionalLight2 = new THREE.DirectionalLight(0xffffff, compact || studio ? 1.6 : 0.4);
     directionalLight2.position.set(compact ? 100 : -100, 50, -100);
     scene.add(directionalLight2);
 
-    // Grid - use the larger dimension for the grid size
-    const gridSize = Math.max(buildVolume.x, buildVolume.y);
-    const gridDivisions = Math.ceil(gridSize / 16);
-    const gridHelper = new THREE.GridHelper(gridSize, gridDivisions, compact ? 0x758697 : 0x444444, compact ? 0x657484 : 0x333333);
-    gridHelper.visible = showBuildPlate;
-    scene.add(gridHelper);
-    gridRef = gridHelper;
+    // Changing the selected printer only replaces the bed, never the renderer or the model download.
+    $effect(() => {
+      // Grid - use the larger dimension for the grid size
+      const gridSize = Math.max(buildVolume.x, buildVolume.y);
+      const gridDivisions = Math.ceil(gridSize / (studio ? 10 : 16));
+      const gridHelper = new THREE.GridHelper(gridSize, gridDivisions, compact || studio ? 0x758697 : 0x444444, compact || studio ? 0x657484 : 0x333333);
+      gridHelper.visible = showBuildPlate;
+      scene.add(gridHelper);
+      gridRef = gridHelper;
 
-    // Build plate indicator
-    const plateGeometry = compact
-      ? new THREE.BoxGeometry(buildVolume.x, buildVolume.y, 3)
-      : buildVolume.outline
-      ? new THREE.ShapeGeometry(
-          new THREE.Shape(
-            buildVolume.outline.map(
-              ([x, y]) =>
-                new THREE.Vector2(
-                  x - (buildVolume.origin?.[0] ?? 0) - buildVolume.x / 2,
-                  -(y - (buildVolume.origin?.[1] ?? 0) - buildVolume.y / 2),
-                ),
+      // Build plate indicator
+      const plateGeometry = compact
+        ? new THREE.BoxGeometry(buildVolume.x, buildVolume.y, 3)
+        : buildVolume.outline
+        ? new THREE.ShapeGeometry(
+            new THREE.Shape(
+              buildVolume.outline.map(
+                ([x, y]) =>
+                  new THREE.Vector2(
+                    x - (buildVolume.origin?.[0] ?? 0) - buildVolume.x / 2,
+                    -(y - (buildVolume.origin?.[1] ?? 0) - buildVolume.y / 2),
+                  ),
+              ),
             ),
-          ),
-        )
-      : new THREE.PlaneGeometry(buildVolume.x, buildVolume.y);
-    const plateMaterial = compact ? new THREE.MeshPhongMaterial({ color: 0x637185, shininess: 12 }) : new THREE.MeshBasicMaterial({
-      color: 0x00ae42,
-      transparent: true,
-      opacity: 0.15,
-      side: THREE.DoubleSide,
+          )
+        : new THREE.PlaneGeometry(buildVolume.x, buildVolume.y);
+      const plateMaterial = compact ? new THREE.MeshPhongMaterial({ color: 0x637185, shininess: 12 }) : new THREE.MeshBasicMaterial({
+        color: studio ? 0x3b454e : 0x00ae42,
+        transparent: true,
+        opacity: studio ? 0.95 : 0.15,
+        side: THREE.DoubleSide,
+      });
+      const plate = new THREE.Mesh(plateGeometry, plateMaterial);
+      plate.visible = showBuildPlate;
+      plate.rotation.x = -Math.PI / 2;
+      plate.position.y = -0.5; // Slightly below Y=0 so models sit on top
+      scene.add(plate);
+      plateRef = plate;
+      return () => {
+        scene.remove(gridHelper, plate);
+        gridHelper.dispose();
+        plateGeometry.dispose();
+        plateMaterial.dispose();
+      };
     });
-    const plate = new THREE.Mesh(plateGeometry, plateMaterial);
-    plate.visible = showBuildPlate;
-    plate.rotation.x = -Math.PI / 2;
-    plate.position.y = -0.5; // Slightly below Y=0 so models sit on top
-    scene.add(plate);
-    plateRef = plate;
 
     // Inline cards only draw when the scene or orbit changes.
     let animationId = 0;
@@ -250,9 +264,6 @@
       draw = undefined;
       controls.dispose();
       if (modelGroupRef) disposeGroup(modelGroupRef);
-      gridHelper.dispose();
-      plateGeometry.dispose();
-      plateMaterial.dispose();
       sceneRef = null;
       cameraRef = null;
       controlsRef = null;
@@ -276,17 +287,24 @@
     const isStlModel = !!stlGeometry;
     const group = isStlModel
       ? (() => {
-          const materialColor = filamentColors?.[0] || '#00ae42';
+          const materialColor = filamentColors?.[0] || (studio ? '#fa793d' : '#00ae42');
           const material = new THREE.MeshPhongMaterial({
             color: new THREE.Color(materialColor),
             shininess: 30,
           });
           const mesh = new THREE.Mesh(stlGeometry!, material);
           const stlGroup = new THREE.Group();
-          stlGroup.add(mesh);
+          if (studio) {
+            const pivot = new THREE.Group();
+            const center = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3());
+            mesh.position.sub(center);
+            pivot.position.copy(center);
+            pivot.add(mesh);
+            stlGroup.add(pivot);
+          } else stlGroup.add(mesh);
           return stlGroup;
         })()
-      : buildModelGroup(parsedData!, selectedPlateId ?? null, filamentColors);
+      : buildModelGroup(parsedData!, selectedPlateId ?? null, filamentColors, studio);
     modelGroupRef = group;
     sceneRef.add(group);
 
@@ -370,8 +388,37 @@
       plateRef.position.y = -1.6 * side / 180;
       gridRef.scale.setScalar(side / Math.max(buildVolume.x, buildVolume.y));
     }
-    fitModel();
-
+    if (studio) {
+      let framedPlate: number | null | undefined;
+      const parts = group.children.map(part => ({ part, center: part.position.clone() }));
+      // Apply edits to the existing meshes, keeping the camera and GPU buffers.
+      $effect(() => {
+        const byId = new Map(edits?.map(edit => [edit.id, edit]));
+        for (const { part, center } of parts) {
+          const edit = isStlModel ? edits?.[0] : byId.get(part.name);
+          part.visible = edit?.visible ?? true;
+          part.position.copy(center);
+          part.rotation.set(0, 0, 0);
+          part.scale.setScalar(1);
+          if (!edit) continue;
+          const { position, rotation, scale } = edit.transform;
+          // STLLoader's X rotation maps Y to -Z. The project parser swaps Y and Z.
+          const sign = isStlModel ? -1 : 1;
+          part.position.x += position[0];
+          part.position.y += position[2];
+          part.position.z += sign * position[1];
+          const radians = THREE.MathUtils.degToRad;
+          part.rotation.set(-sign * radians(rotation[0]), -sign * radians(rotation[2]), -radians(rotation[1]), 'YZX');
+          part.scale.set(scale[0], scale[2], scale[1]);
+        }
+        if (framedPlate !== selectedPlateId) {
+          framedPlate = selectedPlateId;
+          fitModel();
+        }
+      });
+    } else {
+      fitModel();
+    }
     loading = false;
   });
 

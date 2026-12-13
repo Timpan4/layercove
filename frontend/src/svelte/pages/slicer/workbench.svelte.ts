@@ -117,6 +117,14 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
   let selectedObjectId = $state<string | null>(null);
   const { trackJob, jobStates, activeJobs, isCurrentSession } = getSliceTracker();
   let jobId = $state<number | null>(initialJobId);
+  const plateJobs = new Map<number | null, number>();
+  function displayJob(id: number | null) {
+    jobId = id;
+    const url = new URL(location.href);
+    if (id === null) url.searchParams.delete('job');
+    else url.searchParams.set('job', String(id));
+    history.replaceState(history.state, '', url);
+  }
   let requestedJob = $state<number | null>(null);
   let submitting = $state(false);
   let requestFingerprint = $state<string | null>(null);
@@ -186,7 +194,30 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
       })),
     }),
   );
+  // A plate owns its edits. Keep the matching object list in the key so a
+  // refreshed file cannot inherit transforms for a different set of parts.
+  const drafts = new Map<string, {
+    objects: WorkbenchObject[];
+    selectedObjectId: string | null;
+    layFlatObjectIds: string[];
+    arrange: boolean;
+    history: typeof processHistory;
+  }>();
+  let activeIdentity: string | undefined;
   $effect(() => {
+    const identity = objectIdentity;
+    if (activeIdentity) {
+      drafts.set(activeIdentity, untrack(() => ({
+        objects, selectedObjectId, layFlatObjectIds, arrange, history: processHistory,
+      })));
+    }
+    activeIdentity = identity;
+    const saved = drafts.get(identity);
+    processHistory = saved?.history ?? { past: [], present: {}, future: [], editingKey: null };
+    if (saved) {
+      ({ objects, selectedObjectId, layFlatObjectIds, arrange } = saved);
+      return;
+    }
     const initial = JSON.parse(objectIdentity) as { objects: Array<{ id: string; name: string }> };
     objects = initial.objects.map(({ id, name }) => ({
       id,
@@ -229,7 +260,9 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
       name = sourceName;
     if (id !== null && name) {
       // Only the route's identity should start polling. Changes inside the shared tracker must not re-enqueue a terminal job.
-      untrack(() => trackJob(id, source.kind, name));
+      untrack(() => {
+        if (!jobStates[id]) trackJob(id, source.kind, name);
+      });
       requestedJob = id;
     }
   });
@@ -290,11 +323,11 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
       cancelled = true;
     };
   });
-  const updateProcessOverride = (key: string, value: SettingValue) => {
+  const updateProcessOverride = (key: string, value: SettingValue | undefined) => {
     const baseValue = processProfileQuery.data?.values[key] ?? schemaQuery.data?.samples[key];
     const { past, present, editingKey } = processHistory;
     const next = { ...present };
-    if (JSON.stringify(value) === JSON.stringify(baseValue)) delete next[key];
+    if (value === undefined || JSON.stringify(value) === JSON.stringify(baseValue)) delete next[key];
     else next[key] = value;
     if (JSON.stringify(next) === JSON.stringify(present)) return;
     const previous = editingKey === key ? past : [...past, present];
@@ -335,16 +368,16 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
     objects = objects.map((object) => (object.id === id ? { ...object, ...update } : object));
   };
   const enqueue = async (sliceRequest: SliceRequest, sourceOverride = source) => {
+    // The user can change plates while the enqueue request is in flight.
+    const submittedPlate = selectedPlate;
     const response =
       sourceOverride.kind === 'libraryFile'
         ? await api.sliceLibraryFile(sourceOverride.id, sliceRequest)
         : await api.sliceArchive(sourceOverride.id, sliceRequest);
     if (!isCurrentSession()) return;
-    jobId = response.job_id;
+    plateJobs.set(submittedPlate, response.job_id);
     trackJob(response.job_id, sourceOverride.kind, sourceName);
-    const next = new URL(location.href);
-    next.searchParams.set('job', String(response.job_id));
-    history.replaceState(history.state, '', next);
+    if (submittedPlate === selectedPlate) displayJob(response.job_id);
   };
   const slice = async () => {
     if (!request || !sourceName || submitting) return;
@@ -431,7 +464,9 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
       return selectedPlate;
     },
     setSelectedPlate(next: typeof selectedPlate) {
+      if (next === selectedPlate) return;
       selectedPlate = next;
+      displayJob(plateJobs.get(next) ?? null);
     },
     get selectedPlateMetadata() {
       return selectedPlateMetadata;

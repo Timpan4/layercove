@@ -5,11 +5,11 @@
 </script>
 
 <footer
-  class="flex h-8 shrink-0 items-center gap-4 rounded-md border border-white/10 bg-[#292a2e] px-3 text-[10px] text-bambu-gray-light"
+  class="flex h-8 shrink-0 items-center justify-between gap-4 border-t border-white/10 px-4 text-xs text-bambu-gray-light"
 >
   {#if status}
     <span class="text-bambu-green">{status}</span>
-  {/if} <span>{plateName}</span>
+  {/if} <span class="min-w-0 truncate">{plateName}</span>
   {#if objectCount !== null}
     <span>{$t('slicerFooter.objectCount', { count: objectCount })}</span>
   {/if}

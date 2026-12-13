@@ -1,4 +1,5 @@
 <script lang="ts">
+  let { inHeader = false }: { inHeader?: boolean } = $props();
   import {
     Bug,
     X,
@@ -240,7 +241,9 @@
 <button
   bind:this={triggerRef}
   onclick={handleOpen}
-  class="fixed bottom-4 right-4 z-40 w-12 h-12 rounded-full bg-red-500 hover:bg-red-600 text-white shadow-lg hover:shadow-xl transition-all duration-200 hover:scale-110 flex items-center justify-center"
+  class={inHeader
+    ? 'fixed top-1 right-3 z-40 flex h-12 w-12 items-center justify-center rounded-full text-bambu-gray-light hover:bg-white/10'
+    : 'fixed bottom-4 right-4 z-40 w-12 h-12 rounded-full bg-red-500 hover:bg-red-600 text-white shadow-lg hover:shadow-xl transition-all duration-200 hover:scale-110 flex items-center justify-center'}
   title={$t('bugReport.title')}
 >
   <Bug class="w-5 h-5" />

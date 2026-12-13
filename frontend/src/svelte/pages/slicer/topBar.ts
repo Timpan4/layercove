@@ -10,9 +10,4 @@ export interface SlicerTopBarProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
-  sliceState: 'idle' | 'queued' | 'running' | 'complete' | 'failed';
-  onSlice: () => void;
-  canSlice: boolean;
-  onPrint?: () => void;
-  canPrint: boolean;
 }

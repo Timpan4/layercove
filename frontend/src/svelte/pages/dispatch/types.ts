@@ -28,6 +28,7 @@ export interface PrintModalProps {
   /** Existing queue item (only for edit-queue-item mode) */
   queueItem?: PrintQueueItem;
   /** Pre-select specific printers when opening the modal */
+  suggestedPrinterId?: number;
   initialSelectedPrinterIds?: number[];
   /** Initial scheduling choice for new queue items. */
   initialScheduleType?: ScheduleType;

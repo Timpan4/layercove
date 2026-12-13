@@ -2,9 +2,10 @@
   import { type SlicerSetting } from './sidebar';
   let {
     field,
+    unitId,
     onChange,
     className,
-  }: { field: SlicerSetting; onChange: (value: string) => void; className: string } = $props();
+  }: { field: SlicerSetting; unitId?: string; onChange: (value: string) => void; className: string } = $props();
   let inputRef = $state<HTMLInputElement>();
   $effect(() => {
     const input = inputRef;
@@ -16,6 +17,8 @@
 <input
   bind:this={inputRef}
   type="number"
+  aria-describedby={unitId}
+  step="any"
   min={field.min}
   max={field.max}
   oninput={(event) => {

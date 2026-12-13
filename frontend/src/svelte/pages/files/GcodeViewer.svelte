@@ -3,6 +3,7 @@
   import { createToolpathPreview, type BuildVolume } from '../../../components/toolpathPreview';
   import { getAuthToken } from '../../../api/client';
   interface GcodeViewerProps {
+    studio?: boolean;
     gcodeUrl: string;
     buildVolume?: BuildVolume;
     showBuildPlate?: boolean;
@@ -10,6 +11,7 @@
     className?: string;
   }
   let {
+    studio = false,
     gcodeUrl,
     buildVolume = { x: 256, y: 256, z: 256 },
     showBuildPlate = true,
@@ -141,7 +143,16 @@
       </div>{/if}
   </div>
 
-  {#if !loading && !error && !notSliced && totalLayers > 0}<div class="mt-4 px-2">
+  {#if !loading && !error && !notSliced && totalLayers > 0}
+    {#if studio}
+      <div class="layers">
+        <span>{currentLayer} / {totalLayers}</span>
+        <input aria-label="Layer" type="range" min="1" max={totalLayers} value={currentLayer}
+          oninput={event => handleLayerChange(event.currentTarget.valueAsNumber)} />
+        <button type="button" onclick={() => handleLayerChange(1)}>First layer</button>
+        <button type="button" onclick={() => handleLayerChange(totalLayers)}>All</button>
+      </div>
+    {:else}<div class="mt-4 px-2">
       <div class="flex items-center gap-3">
         <Layers class="w-4 h-4 text-bambu-gray flex-shrink-0" />
 
@@ -175,4 +186,12 @@
         </span>
       </div>
     </div>{/if}
+  {/if}
 </div>
+<style>
+  .layers { position:absolute; right:10px; top:50%; transform:translateY(-50%); display:flex;
+    flex-direction:column; align-items:center; padding:10px 6px 0; background:#181e24ed; border-radius:12px;
+    font-size:11px; gap:5px; max-height:80%; overflow:auto }
+  .layers input { writing-mode:vertical-lr; direction:rtl; height:170px; min-height:50px; width:32px; accent-color:var(--mint) }
+  .layers button { min-height:36px; color:var(--mint) }
+</style>

@@ -5,8 +5,10 @@
 
   let {
     result,
+    printerId,
     onClose,
   }: {
+    printerId?: number;
     result: NonNullable<SliceJobState['result']>;
     onClose: () => void;
   } = $props();
@@ -27,6 +29,7 @@
     {@const PrintModal = component.default}
     <PrintModal
       mode="create"
+      suggestedPrinterId={printerId}
       archiveId={'archive_id' in result ? result.archive_id : undefined}
       libraryFileId={'library_file_id' in result ? result.library_file_id : undefined}
       archiveName={result.name}
