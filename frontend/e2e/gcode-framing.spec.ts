@@ -283,9 +283,13 @@ for (const [flavor, moves, center] of [
 ] as const) {
   test(`firmware footer selects ${flavor} extrusion rules`, async ({ page }) => {
     await installViewer(page);
+    // Split the padded Marlin declaration at the chunk boundary. For Klipper
+    // put an entire thumbnail after the firmware setting.
+    const footer = flavor === 'marlin'
+      ? ';FLAVOR:' + (' '.repeat(1024) + 'Marlin\n;').padEnd(256 * 1024, 'A')
+      : '; gcode_flavor = klipper\n' + ('; ' + 'A'.repeat(78) + '\n').repeat(3500);
     await page.route('**/77/gcode*', route => route.fulfill({
-      contentType: 'text/plain', body: `G0 Z0.2\n${moves}\n; gcode_flavor = ${flavor}\n`
-        + (flavor === 'klipper' ? ('; ' + 'A'.repeat(78) + '\n').repeat(3500) : ''),
+      contentType: 'text/plain', body: `G0 Z0.2\n${moves}\n${footer}`,
     }));
     await page.goto('/gcode-viewer/?library_file=77');
     await expect.poll(() => page.evaluate(() =>

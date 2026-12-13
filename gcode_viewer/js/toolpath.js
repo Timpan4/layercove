@@ -126,7 +126,7 @@ async function firmwareFlavor(file, signal) {
             const match = pattern.exec(chunk.slice(first));
             if (match) return match[1].toLowerCase();
         }
-        carry = chunk.slice(0, Math.min(first || chunk.length, 1024));
+        carry = chunk.slice(0, first || chunk.length).replace(/[ \t]+/g, ' ').slice(0, 1024);
         end = start;
     }
 }
