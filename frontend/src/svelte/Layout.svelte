@@ -34,7 +34,7 @@
   import { createQueries, createQuery } from './pages/fleet/queries.svelte';
   import { applyDefaults, defaultOrder, navPermissions } from './sidebar';
   import { auth, hasPermission, hasAnyPermission, logout } from './auth.svelte';
-  import { theme, toggleMode } from './theme.svelte';
+  import { theme, toggleMode, setTheme } from './theme.svelte';
   import { showToast } from './toast.svelte';
   import { checkSponsorPrompt } from './sponsor';
   import { t } from './i18n';
@@ -342,6 +342,11 @@
         <Menu class="w-6 h-6 text-white" />
       </button>
       <img src={theme.wordmark} alt="LayerCove" class="h-8 ml-3" />
+      {#if path === '/' && !drawer}
+        <button onclick={toggleMode} class="ml-auto p-3 rounded-lg hover:bg-bambu-dark-tertiary" title={themeTitle}>
+          <ThemeIcon class="w-5 h-5" />
+        </button>
+      {/if}
     </header>
     {#if drawer}
       <button
@@ -505,9 +510,11 @@
           <button onclick={() => (shortcuts = true)} class={button} title={$t('nav.keyboardShortcuts')}>
             <Keyboard class="w-5 h-5" />
           </button>
-          <button onclick={toggleMode} class={button} title={themeTitle}>
-            <ThemeIcon class="w-5 h-5" />
-          </button>
+          {#if path !== '/' || !expanded}
+            <button onclick={toggleMode} class={button} title={themeTitle}>
+              <ThemeIcon class="w-5 h-5" />
+            </button>
+          {/if}
           {#if auth.authEnabled && auth.user}
             <button onclick={() => (changePassword = true)} class={button} title={$t('changePassword.title')}>
               <Key class="w-5 h-5" />
@@ -518,6 +525,19 @@
           {/if}
         </div>
         {#if expanded}
+          {#if path === '/'}
+            <div class="flex rounded-xl bg-bambu-dark-tertiary p-1">
+              {#each (['light', 'dark', 'system'] as const) as value}
+                {@const Icon = { light: Sun, dark: Moon, system: Monitor }[value]}
+                <button aria-pressed={theme.mode === value} onclick={() => setTheme(value)}
+                  title={$t({ light: 'nav.switchToLight', dark: 'nav.switchToDark', system: 'nav.switchToSystem' }[value])}
+                  class={`flex-1 rounded-lg grid place-items-center py-2.5 ${theme.mode === value
+                    ? 'bg-bambu-dark-secondary text-white shadow-sm' : 'text-bambu-gray-light hover:text-white'}`}>
+                  <Icon class="w-5 h-5" />
+                </button>
+              {/each}
+            </div>
+          {/if}
           <div class="flex items-center justify-center gap-2">
             <span class="text-sm text-bambu-gray">v{version.current.data?.version || '...'}</span>
             {#if updateCheck?.update_available}

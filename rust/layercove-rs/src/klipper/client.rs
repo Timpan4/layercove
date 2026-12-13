@@ -18,7 +18,6 @@ pub(super) struct Client {
     origin: Url,
     websocket: Url,
     headers: HeaderMap,
-    verify_tls: bool,
 }
 
 fn invalid_config() -> ApiError {
@@ -126,12 +125,11 @@ impl Client {
             origin,
             websocket,
             headers,
-            verify_tls: config["tls_verify"] != false,
         })
     }
 
     async fn pinned(&self, method: Method, url: Url) -> ApiResult<RequestBuilder> {
-        let client = tokio::time::timeout(TIMEOUT, super::http_client(&url, self.verify_tls))
+        let client = tokio::time::timeout(TIMEOUT, crate::network::client(&url))
             .await
             .map_err(|_| timed_out())??;
         Ok(client

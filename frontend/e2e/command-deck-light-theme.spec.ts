@@ -102,6 +102,7 @@ async function openCommandDeck(page: Page, width: number) {
     let body: unknown = [];
     if (path === '/api/v1/auth/status') body = { auth_enabled: false, requires_setup: false };
     if (path === '/api/v1/settings') body = { language: 'en', check_updates: false };
+    if (path === '/api/v1/inventory/colors/map') body = { colors: {} };
     if (path === '/api/v1/printers') body = printers;
     const statusMatch = path.match(/^\/api\/v1\/printers\/(\d+)\/status$/);
     if (statusMatch) body = statuses[Number(statusMatch[1])] ?? {};
@@ -110,15 +111,21 @@ async function openCommandDeck(page: Page, width: number) {
 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Printers', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Search printers' }).click();
+  await page.getByRole('button', { name: 'Filter and sort' }).click();
   await page.getByRole('button', { name: 'Inspect Fixture Voron', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Inspect Fixture Voron', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByRole('dialog', { name: 'Fixture Voron' })).toBeVisible();
+  await page.keyboard.press('Escape');
   return blockedWrites;
 }
 
 async function switchMode(page: Page, name: string) {
   const menu = page.getByRole('button', { name: 'Open menu', exact: true });
-  if (await menu.isVisible() && await menu.getAttribute('aria-expanded') !== 'true') await menu.click();
-  await page.getByRole('button', { name, exact: true }).click();
+  if (await menu.isVisible()) await menu.click();
+  const choice = page.locator('#sidebar-navigation').getByRole('button', { name, exact: true });
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  if (await menu.isVisible()) await page.keyboard.press('Escape');
 }
 
 // Read actual computed paints. The installed light palette defines the page,
@@ -179,37 +186,33 @@ async function captureDarkAppearance(page: Page) {
       if (!element) throw new Error(`Missing theme surface: ${selector}`);
       return colors(element);
     };
-    const contentText = [];
-    for (const surface of document.querySelectorAll('article[aria-label="Inspect Fixture Bambu"], section.lc-glass')) {
-      const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        if (node.textContent?.trim() && node.parentElement) {
-          contentText.push({ text: node.textContent, ...colors(node.parentElement) });
-        }
-      }
-    }
+    const card = 'article[aria-label="Fixture Bambu"]';
     return {
-      filter: read('main div.lc-glass:has(input[type="search"])'),
-      card: read('article[aria-label="Inspect Fixture Bambu"]'),
-      detail: read('section.lc-glass'),
-      search: read('main div.lc-glass:has(input[type="search"]) input[type="search"]'),
-      cardName: read('article[aria-label="Inspect Fixture Bambu"] h2'),
-      detailName: read('section.lc-glass h1'),
-      readyChip: read('article[aria-label="Inspect Fixture Bambu"] h2 + span'),
-      primaryAction: read('section.lc-glass header button'),
-      filterControls: Array.from(document.querySelectorAll('main div.lc-glass:has(input[type="search"]) select, main div.lc-glass:has(input[type="search"]) button'), colors),
-      contentText,
+      card: read(card),
+      detail: read('dialog'),
+      search: read('main input[type="search"]'),
+      cardName: read(card + ' h2'),
+      detailName: read('dialog h2'),
+      readyChip: read(card + ' .po-state'),
+      primaryAction: read('dialog .po-controls'),
+      filterControls: Array.from(document.querySelectorAll('.po-filters select, .po-filters button'), colors),
+      // Screen-reader labels inherit transient pointer hover colors from the opener.
+      contentText: Array.from(document.querySelectorAll(card + ' :is(strong,b,span,small):not(.sr-only)'), el => ({
+        text: el.textContent, ...colors(el),
+      })),
     };
   });
 }
 
 for (const width of [390, 1440]) {
-  test(`production Command Deck follows light and dark theme at ${width}px`, async ({ page }) => {
+  test(`production printer overview follows light and dark theme at ${width}px`, async ({ page }) => {
     const blockedWrites = await openCommandDeck(page, width);
-    await page.getByRole('button', { name: 'Inspect Fixture Bambu', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Inspect Fixture Bambu', exact: true })).toHaveAttribute('aria-current', 'true');
+    const inspect = page.getByRole('button', { name: 'Inspect Fixture Bambu', exact: true });
+    const detail = page.getByRole('dialog', { name: 'Fixture Bambu' });
+    await inspect.click();
+    await expect(detail).toBeVisible();
     const darkAppearance = await captureDarkAppearance(page);
+    await page.keyboard.press('Escape');
     await switchMode(page, 'Switch to light mode');
     await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(245, 245, 245)');
@@ -226,80 +229,47 @@ for (const width of [390, 1440]) {
     expect(lightTokens.mutedText).toBe('#6b6b6b');
     expect(lightTokens.accent).toBe('#00ae42');
 
-    // The input, state text and primary inspect action expose the affected text
-    // families. Text and action colors are checked against existing tokens.
-    const search = page.locator('main div.lc-glass:has(input[type="search"]) input[type="search"]');
-    await expect(search).toBeVisible();
-    expect.soft(await search.evaluate((element) => getComputedStyle(element).color)).toBe(rgbFromHex(lightTokens.primaryText));
-    await expectLightSurface(page.locator('main div.lc-glass:has(input[type="search"])'));
-    await expectLightSurface(page.locator('article[aria-label="Inspect Fixture Bambu"]'));
-    await expectLightSurface(page.locator('section.lc-glass'));
+    const primary = rgbFromHex(lightTokens.primaryText);
+    const muted = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim());
+    const expectText = async (target: Locator, color: string) => {
+      await expect(target).toBeVisible();
+      await expect.soft(target).toHaveCSS('color', color);
+    };
+    const card = page.getByRole('article', { name: 'Fixture Bambu' });
+    const search = page.getByRole('searchbox');
+    await expectLightSurface(card);
     await expectLightSurface(search);
+    await expectText(search, primary);
     const filterControls = ['Status', 'Location', 'Sort'].map((name) => page.getByRole('combobox', { name, exact: true }));
     filterControls.push(page.getByRole('button', { name: 'Hide offline', exact: true }));
     for (const control of filterControls) {
-      await expect(control).toBeVisible();
-      expect.soft(await control.evaluate((element) => getComputedStyle(element).color)).toBe(rgbFromHex(lightTokens.primaryText));
+      await expectText(control, primary);
       await expectLightSurface(control);
     }
+    await expectText(inspect, primary);
+    for (const text of ['Nozzle', 'Bed', 'Chamber']) {
+      await expectText(card.getByText(text, { exact: true }), rgbFromHex(muted));
+    }
+    for (const text of ['Ready to print', '28°', '23°', 'Filament']) {
+      await expectText(card.getByText(text, { exact: true }), primary);
+    }
+    await expectText(card.getByText('Ready', { exact: true }), rgbFromHex(muted));
+    await expect(card.getByRole('progressbar')).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Camera' })).toBeDisabled();
 
-    const card = page.getByRole('button', { name: 'Inspect Fixture Bambu', exact: true });
-    for (const text of ['Nozzle', 'Bed', 'Filament']) {
-      const caption = card.getByText(text, { exact: true });
-      await expect(caption).toBeVisible();
-      expect.soft(await caption.evaluate((element) => getComputedStyle(element).color))
-        .toBe(rgbFromHex(lightTokens.mutedText));
+    await inspect.click();
+    await expectLightSurface(detail);
+    await expectText(detail.getByRole('heading', { name: 'Fixture Bambu' }), primary);
+    await expectText(detail.getByText('Ready', { exact: true }), rgbFromHex(muted));
+    for (const text of ['Ready to print', '28°', '23°']) {
+      await expectText(detail.getByText(text, { exact: true }), primary);
     }
-    // These job and telemetry values come from the fictional idle printer.
-    for (const text of ['No active job', '28°C', '23°C', 'External']) {
-      const content = card.getByText(text, { exact: true });
-      await expect(content).toBeVisible();
-      expect.soft(await content.evaluate((element) => getComputedStyle(element).color))
-        .toBe(rgbFromHex(lightTokens.primaryText));
-    }
-    expect.soft(await card.getByRole('heading', { name: 'Fixture Bambu', exact: true }).evaluate((element) => getComputedStyle(element).color))
-      .toBe(rgbFromHex(lightTokens.primaryText));
-    await expect(card.getByText('Ready for next job', { exact: true })).toBeVisible();
-    expect.soft(await card.getByText('Ready for next job', { exact: true }).evaluate((element) => getComputedStyle(element).color))
-      .toBe(rgbFromHex(lightTokens.mutedText));
-    const readyChip = card.locator('h2').locator('..').getByText('Ready', { exact: true });
-    await expect(readyChip).toBeVisible();
-    // The state label follows the existing light text palette; its separate
-    // colored status dot can retain the printer-state color.
-    expect.soft([rgbFromHex(lightTokens.primaryText), rgbFromHex(lightTokens.mutedText)])
-      .toContain(await readyChip.evaluate((element) => getComputedStyle(element).color));
-    expect.soft(await card.getByText('Inspect', { exact: true }).evaluate((element) => getComputedStyle(element).color))
-      .toBe(rgbFromHex(lightTokens.accent));
-
-    const detail = page.locator('section.lc-glass');
-    const detailState = detail.locator('header').getByText('Ready', { exact: true });
-    await expect(detailState).toBeVisible();
-    expect.soft([rgbFromHex(lightTokens.primaryText), rgbFromHex(lightTokens.mutedText)])
-      .toContain(await detailState.evaluate((element) => getComputedStyle(element).color));
-    const detailProgress = detail.getByText('0%', { exact: true });
-    await expect(detailProgress).toBeVisible();
-    expect.soft(await detailProgress.evaluate((element) => getComputedStyle(element).color))
-      .toBe(rgbFromHex(lightTokens.primaryText));
-    for (const text of ['No active job', '28°', '23°', 'Online', 'Choose a file to print']) {
-      const content = detail.getByText(text, { exact: true });
-      await expect(content).toBeVisible();
-      expect.soft(await content.evaluate((element) => getComputedStyle(element).color))
-        .toBe(rgbFromHex(lightTokens.primaryText));
-    }
-    // With nothing needing attention, the machine state row is hidden entirely.
-    await expect(detail.getByText('Machine state', { exact: true })).toHaveCount(0);
-    expect.soft(await detail.getByText('Next best action', { exact: true }).evaluate((element) => getComputedStyle(element).color))
-      .toBe(rgbFromHex(lightTokens.mutedText));
-    await expect(detail.getByRole('heading', { name: 'Fixture Bambu', exact: true })).toBeVisible();
-    await expect(detail.getByRole('button', { name: 'Open controls', exact: true })).toBeVisible();
-    expect.soft(await detail.getByRole('heading', { name: 'Fixture Bambu', exact: true }).evaluate((element) => getComputedStyle(element).color))
-      .toBe(rgbFromHex(lightTokens.primaryText));
-    const primaryActionColors = await detail.getByRole('button', { name: 'Open controls', exact: true }).evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { foreground: style.color, background: style.backgroundColor };
-    });
-    expect.soft(primaryActionColors.foreground).toBe(rgbFromHex(lightTokens.primaryText));
-    expect.soft(primaryActionColors.background).toBe(rgbFromHex(lightTokens.accent));
+    await expect(detail.getByRole('progressbar')).toHaveCount(0);
+    await expect(detail.locator('.po-problem')).toHaveCount(0);
+    const action = detail.getByRole('button', { name: 'Open controls', exact: true });
+    await expectText(action, 'rgb(255, 255, 255)');
+    await expect(action).toHaveCSS('background-color', await page.locator('.po-actions .po-primary').evaluate(el => getComputedStyle(el).backgroundColor));
+    await page.keyboard.press('Escape');
 
     await switchMode(page, 'Switch to system mode');
     await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
@@ -307,7 +277,8 @@ for (const width of [390, 1440]) {
     await switchMode(page, 'Switch to dark mode');
     await expect(page.locator('html')).toHaveClass(/\bdark\b/);
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).backgroundColor)).not.toBe(lightTokens.page);
-    await expect(page.getByRole('button', { name: 'Inspect Fixture Bambu', exact: true })).toHaveAttribute('aria-current', 'true');
+    await inspect.click();
+    await expect(detail).toBeVisible();
     await expect.poll(() => captureDarkAppearance(page)).toEqual(darkAppearance);
     expect(blockedWrites).toEqual([]);
   });

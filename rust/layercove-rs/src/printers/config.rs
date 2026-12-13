@@ -44,7 +44,6 @@ const PUBLIC: &[&str] = &[
 const CONFIG_PUBLIC: &[&str] = &[
     "base_url",
     "websocket_url_override",
-    "tls_verify",
     "spoolman_accounting_owner",
     "spoolman_spool_id",
 ];
@@ -52,9 +51,12 @@ const CONFIG_PUBLIC: &[&str] = &[
 fn capabilities(p: &Value) -> Value {
     let b = p["provider"] == "bambu";
     let camera = p["external_camera_enabled"] == true
-        && ["external_camera_type", "external_camera_url"]
+        && p["external_camera_type"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        && ["external_camera_url", "external_camera_snapshot_url"]
             .iter()
-            .all(|k| p[k].as_str().is_some_and(|s| !s.is_empty()));
+            .any(|k| p[k].as_str().is_some_and(|s| !s.is_empty()));
     json!({"upload_3mf":b,"upload_gcode":!b,"start_print":true,"pause":true,"resume":true,"cancel":true,
        "emergency_stop":!b,"camera":b||camera,"bed_temperature":b,"extruder_temperature":b,"chamber_temperature":b,
        "ams":b,"plate_selection":b,"speed_control":b,"firmware_information":b,"object_cancellation":b})
@@ -76,6 +78,8 @@ fn serialize(
     if p["provider"] == "moonraker" {
         if let Some(c) = config {
             let mut view = fields(c, CONFIG_PUBLIC);
+            // Report the effective policy even for rows saved by older releases.
+            view["tls_verify"] = json!(true);
             view["api_key_configured"] = json!(!c["api_key_ciphertext"].is_null());
             view["authorization_configured"] = json!(!c["authorization_ciphertext"].is_null());
             result["moonraker_config"] = view;
@@ -337,14 +341,13 @@ fn moon_config(
                     "base_url",
                     "api_key_ciphertext",
                     "authorization_ciphertext",
-                    "tls_verify",
                     "websocket_url_override",
                     "spoolman_accounting_owner",
                     "spoolman_spool_id",
                 ],
             )
         })
-        .unwrap_or_else(|| json!({"tls_verify":true,"spoolman_accounting_owner":"moonraker"}));
+        .unwrap_or_else(|| json!({"spoolman_accounting_owner":"moonraker"}));
     let url = normalized(base.clone(), generated)?;
     if old.is_some() && result["base_url"] != url {
         for field in [
@@ -372,12 +375,12 @@ fn moon_config(
             normalized(socket, generated)?
         };
     }
-    if let Some(tls) = input.get("tls_verify") {
-        if !tls.is_boolean() {
-            return Err(ApiError::invalid("Invalid tls_verify"));
-        }
-        result["tls_verify"] = tls.clone();
+    if input.get("tls_verify").is_some_and(|tls| tls != true) {
+        return Err(ApiError::invalid(
+            "Moonraker requires TLS certificate verification. Trust the printer CA on the LayerCove host.",
+        ));
     }
+    result["tls_verify"] = json!(true);
     if !input["api_key"].is_null() && !input["authorization"].is_null() {
         return Err(ApiError::invalid(
             "Select a single Moonraker authentication method",

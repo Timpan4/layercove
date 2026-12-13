@@ -17,8 +17,9 @@
 
   const DEFAULT_BUILD_VOLUME: BuildVolume = { x: 256, y: 256, z: 256 };
 
-  interface ModelViewerProps {
-    url: string;
+  type ModelViewerProps = ({ url: string; file?: never } | { file: File; url?: never }) & {
+    compact?: boolean;
+    fallback?: import('svelte').Snippet;
     fileType?: string;
     buildVolume?: BuildVolume;
     showBuildPlate?: boolean;
@@ -26,9 +27,12 @@
     selectedPlateId?: number | null;
     centerOnBed?: boolean;
     className?: string;
-  }
+  };
   let {
+    compact = false,
+    fallback,
     url,
+    file,
     fileType,
     buildVolume = DEFAULT_BUILD_VOLUME,
     showBuildPlate = true,
@@ -42,6 +46,7 @@
   let cameraRef: THREE.PerspectiveCamera | null = null;
   let controlsRef: OrbitControls | null = null;
   let modelGroupRef: THREE.Group | null = null;
+  let draw: (() => void) | undefined;
   let plateRef: THREE.Mesh | null = null;
   let gridRef: THREE.GridHelper | null = null;
   let loading = $state(true);
@@ -56,23 +61,26 @@
     if (!camera || !controls || !group) return;
     const bounds = new THREE.Box3().setFromObject(group);
     if (bounds.isEmpty()) return;
+    if (compact && plateRef?.visible) bounds.expandByObject(plateRef);
     const sphere = bounds.getBoundingSphere(new THREE.Sphere());
     if (sphere.radius <= 0) return;
     const verticalHalfFov = THREE.MathUtils.degToRad(camera.fov / 2);
     const horizontalHalfFov = Math.atan(Math.tan(verticalHalfFov) * camera.aspect);
-    const fitDistance = sphere.radius / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov));
+    const fitDistance = sphere.radius / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov)) * (compact ? 0.89 : 1);
     const distance = resetDirection
       ? fitDistance
       : Math.max(fitDistance, camera.position.distanceTo(controls.target));
     const direction = resetDirection
-      ? new THREE.Vector3(0.7, 0.5, 0.7).normalize()
+      ? (compact ? new THREE.Vector3(0.55, 0.69, 1) : new THREE.Vector3(0.7, 0.5, 0.7)).normalize()
       : camera.position.clone().sub(controls.target).normalize();
     camera.position.copy(sphere.center).addScaledVector(direction, distance);
     controls.target.copy(sphere.center);
     controls.update();
+    draw?.();
   }
   $effect(() => {
-    if (!containerRef) return;
+    const target = file ?? url;
+    if (!containerRef || target == null) return;
 
     const container = containerRef;
     const width = container.clientWidth;
@@ -80,55 +88,61 @@
 
     // Scene
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x1a1a1a);
+    scene.background = compact ? null : new THREE.Color(0x1a1a1a);
     sceneRef = scene;
 
     // Camera
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 10000);
+    const camera = new THREE.PerspectiveCamera(compact ? 20 : 45, width / height, 0.1, 10000);
+    if (compact) camera.setViewOffset(width, height, 0, height * 0.06, width, height);
     camera.position.set(150, 150, 150);
     cameraRef = camera;
 
     // Renderer
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: compact });
     } catch (err) {
       error = err instanceof Error ? err.message : $t('modelViewer.errors.failedToLoad');
       loading = false;
       return;
     }
     renderer.setSize(width, height);
-    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setPixelRatio(compact ? Math.min(window.devicePixelRatio, 2) : window.devicePixelRatio);
     container.appendChild(renderer.domElement);
 
     // Controls
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !compact;
+    controls.enableZoom = !compact;
+    controls.enablePan = !compact;
+    if (compact) renderer.domElement.style.touchAction = 'pan-y';
     controls.dampingFactor = 0.05;
     controlsRef = controls;
 
     // Lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, compact ? 0.85 : 0.6);
     scene.add(ambientLight);
 
-    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-    directionalLight.position.set(100, 100, 100);
+    const directionalLight = new THREE.DirectionalLight(0xffffff, compact ? 2.4 : 0.8);
+    directionalLight.position.set(compact ? -60 : 100, 100, 100);
     scene.add(directionalLight);
 
-    const directionalLight2 = new THREE.DirectionalLight(0xffffff, 0.4);
-    directionalLight2.position.set(-100, 50, -100);
+    const directionalLight2 = new THREE.DirectionalLight(0xffffff, compact ? 1.6 : 0.4);
+    directionalLight2.position.set(compact ? 100 : -100, 50, -100);
     scene.add(directionalLight2);
 
     // Grid - use the larger dimension for the grid size
     const gridSize = Math.max(buildVolume.x, buildVolume.y);
     const gridDivisions = Math.ceil(gridSize / 16);
-    const gridHelper = new THREE.GridHelper(gridSize, gridDivisions, 0x444444, 0x333333);
+    const gridHelper = new THREE.GridHelper(gridSize, gridDivisions, compact ? 0x758697 : 0x444444, compact ? 0x657484 : 0x333333);
     gridHelper.visible = showBuildPlate;
     scene.add(gridHelper);
     gridRef = gridHelper;
 
     // Build plate indicator
-    const plateGeometry = buildVolume.outline
+    const plateGeometry = compact
+      ? new THREE.BoxGeometry(buildVolume.x, buildVolume.y, 3)
+      : buildVolume.outline
       ? new THREE.ShapeGeometry(
           new THREE.Shape(
             buildVolume.outline.map(
@@ -141,7 +155,7 @@
           ),
         )
       : new THREE.PlaneGeometry(buildVolume.x, buildVolume.y);
-    const plateMaterial = new THREE.MeshBasicMaterial({
+    const plateMaterial = compact ? new THREE.MeshPhongMaterial({ color: 0x637185, shininess: 12 }) : new THREE.MeshBasicMaterial({
       color: 0x00ae42,
       transparent: true,
       opacity: 0.15,
@@ -154,14 +168,17 @@
     scene.add(plate);
     plateRef = plate;
 
-    // Animation loop - keep it simple for reliability
-    let animationId: number;
+    // Inline cards only draw when the scene or orbit changes.
+    let animationId = 0;
     const animate = () => {
       animationId = requestAnimationFrame(animate);
       controls.update();
       renderer.render(scene, camera);
     };
-    animate();
+    if (compact) {
+      draw = () => renderer.render(scene, camera);
+      controls.addEventListener('change', draw);
+    } else animate();
 
     loading = true;
     error = null;
@@ -169,19 +186,23 @@
     stlGeometry = null;
     const controller = new AbortController();
     const { signal } = controller;
-    const normalizedType = (fileType || url.split('?')[0].split('.').pop() || '').toLowerCase();
-    const target = url;
-    async function loadModel() {
+    const name = typeof target === 'string' ? target.split('?')[0] : target.name;
+    const normalizedType = (fileType || name.split('.').pop() || '').toLowerCase();
+    async function readModel(source: File | string) {
+      if (typeof source !== 'string') return source.arrayBuffer();
+      const token = getAuthToken();
+      const response = await fetch(source, {
+        signal,
+        headers: token && !source.startsWith('blob:') ? { Authorization: 'Bearer ' + token } : {},
+      });
+      if (!response.ok) throw new Error($t('modelViewer.errors.failedToLoad'));
+      return response.arrayBuffer();
+    }
+    async function loadModel(source: File | string) {
       try {
         if (!['stl', '3mf', 'gcode.3mf'].includes(normalizedType))
           throw new Error($t('modelViewer.errors.unsupportedFormat'));
-        const token = getAuthToken();
-        const response = await fetch(target, {
-          signal,
-          headers: token ? { Authorization: 'Bearer ' + token } : {},
-        });
-        if (!response.ok) throw new Error($t('modelViewer.errors.failedToLoad'));
-        const buffer = await response.arrayBuffer();
+        const buffer = await readModel(source);
         if (signal.aborted) return;
         if (normalizedType === 'stl') {
           const geometry = new STLLoader().parse(buffer);
@@ -201,7 +222,7 @@
         }
       }
     }
-    void loadModel();
+    void loadModel(target);
     // Handle resize (window + container)
     const handleResize = () => {
       if (!container) return;
@@ -209,6 +230,7 @@
       const h = container.clientHeight;
       if (w === 0 || h === 0) return;
       camera.aspect = w / h;
+      if (compact) camera.setViewOffset(w, h, 0, h * 0.06, w, h);
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       fitModel(false);
@@ -224,6 +246,8 @@
       resizeObserver.disconnect();
       cancelAnimationFrame(animationId);
       controller.abort();
+      if (draw) controls.removeEventListener('change', draw);
+      draw = undefined;
       controls.dispose();
       if (modelGroupRef) disposeGroup(modelGroupRef);
       gridHelper.dispose();
@@ -268,6 +292,11 @@
 
     // Get bounding box to position model
     const box = new THREE.Box3().setFromObject(group);
+    if (box.isEmpty()) {
+      error = $t('modelViewer.errors.noMeshes');
+      loading = false;
+      return;
+    }
     const center = box.getCenter(new THREE.Vector3());
 
     // Always place models on the build plate (Y=0)
@@ -300,7 +329,7 @@
     const plateCenterX = showBuildPlate ? (buildVolume.origin?.[0] ?? 0) + buildVolume.x / 2 : 0;
     const plateCenterZ = showBuildPlate ? (buildVolume.origin?.[1] ?? 0) + buildVolume.y / 2 : 0;
 
-    if (centerOnBed === true) {
+    if (compact || centerOnBed === true) {
       group.position.x = plateCenterX - center.x;
       group.position.z = plateCenterZ - center.z;
     } else if (
@@ -332,6 +361,15 @@
       gridRef.position.z = plateCenterZ;
     }
 
+    // Only the compact display plate follows the object size. Keep the
+    // real bed dimensions and slicer placement in the full viewer.
+    if (compact && plateRef && gridRef) {
+      const size = box.getSize(new THREE.Vector3());
+      const side = Math.max(size.x * 1.35, size.z * 1.35, size.y * 1.45, 1);
+      plateRef.scale.set(side / buildVolume.x, side / buildVolume.y, side / 180);
+      plateRef.position.y = -1.6 * side / 180;
+      gridRef.scale.setScalar(side / Math.max(buildVolume.x, buildVolume.y));
+    }
     fitModel();
 
     loading = false;
@@ -354,11 +392,11 @@
       <Loader2 class="w-8 h-8 text-bambu-green animate-spin" />
     </div>{/if}
 
-  {#if error}<div class="absolute inset-0 flex items-center justify-center bg-bambu-dark/80">
+  {#if error && fallback}{@render fallback()}{:else if error}<div class="absolute inset-0 flex items-center justify-center bg-bambu-dark/80">
       <p class="text-red-400">{error}</p>
     </div>{/if}
 
-  {#if !loading && !error}<div class="absolute bottom-4 right-4 flex gap-2">
+  {#if !compact && !loading && !error}<div class="absolute bottom-4 right-4 flex gap-2">
       <Button variant="secondary" size="sm" onclick={() => zoom(0.8)} aria-label={$t('modelViewer.zoomIn')}>
         <ZoomIn class="lucide-zoom-in w-4 h-4" />
       </Button>

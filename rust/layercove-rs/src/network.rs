@@ -108,10 +108,6 @@ impl Client {
 }
 
 pub async fn client(url: &Url) -> ApiResult<Client> {
-    with_builder(url, reqwest::Client::builder()).await
-}
-
-pub(crate) async fn with_builder(url: &Url, builder: reqwest::ClientBuilder) -> ApiResult<Client> {
     let invalid = || {
         ApiError::coded(
             400,
@@ -129,7 +125,7 @@ pub(crate) async fn with_builder(url: &Url, builder: reqwest::ClientBuilder) -> 
     let addresses = peers(host, url.port_or_known_default().ok_or_else(invalid)?).await?;
     Ok(Client::for_origin(
         url,
-        builder
+        reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(8))

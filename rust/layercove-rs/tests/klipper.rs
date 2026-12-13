@@ -179,6 +179,17 @@ impl Fake {
         let url = format!("{scheme}://{}", tcp.local_addr().unwrap());
         let listener = if tls {
             let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+            #[cfg(target_os = "linux")]
+            if let Some(path) = std::env::var_os("LAYERCOVE_TEST_TRUST_MOONRAKER") {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let mut file = std::fs::File::create_new(path).unwrap();
+                writeln!(
+                    file,
+                    "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----",
+                    STANDARD.encode(key.cert.der())
+                )
+                .unwrap();
+            }
             let tls = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
@@ -426,7 +437,45 @@ async fn bootstrap_matches_only_the_exact_queued_path_and_never_resends_start() 
 }
 
 #[tokio::test]
+async fn legacy_moonraker_settings_cannot_disable_certificate_validation() {
+    let fake = Fake::listen(true).await;
+    let app = &fake.server.app;
+    let mut settings = app
+        .db
+        .one("moonraker_printer_configs", json!({"printer_id":fake.id()}))
+        .await
+        .unwrap()
+        .unwrap();
+    for verify in [true, false] {
+        settings["tls_verify"] = json!(verify);
+        assert!(
+            test_scope(klipper::test_connection(app, &settings))
+                .await
+                .is_err(),
+            "an untrusted certificate was accepted with tls_verify={verify}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn websocket_and_http_honor_tls_verification_and_reject_downgrades() {
+    // Keep the fixture CA out of the parent process and other concurrent tests.
+    if std::env::var_os("LAYERCOVE_TEST_TRUST_MOONRAKER").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let pem = dir.path().join("moonraker.pem");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "websocket_and_http_honor_tls_verification_and_reject_downgrades",
+            ])
+            .env("SSL_CERT_FILE", &pem)
+            .env("LAYERCOVE_TEST_TRUST_MOONRAKER", &pem)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let mut fake = Fake::listen(true).await;
     let key = json!({"printer_id":fake.id()});
     let app = &fake.server.app;
@@ -436,12 +485,6 @@ async fn websocket_and_http_honor_tls_verification_and_reject_downgrades() {
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        test_scope(klipper::test_connection(app, &settings))
-            .await
-            .is_err()
-    );
-    settings["tls_verify"] = json!(false);
     let url = settings["base_url"].as_str().unwrap().to_owned();
     settings["websocket_url_override"] = json!(url.replace("https://", "ws://"));
     assert!(

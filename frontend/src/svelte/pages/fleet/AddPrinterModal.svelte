@@ -50,7 +50,6 @@
     websocket_url_override: '',
     api_key: '',
     authorization: '',
-    tls_verify: true,
   });
   let networkSiteId = $state.raw('');
   let networkSiteLanIp = $state.raw('');
@@ -158,7 +157,7 @@
             siteUrls?.websocketUrl ?? (moonraker.websocket_url_override.trim() || undefined),
           api_key: moonraker.api_key || undefined,
           authorization: moonraker.authorization || undefined,
-          tls_verify: moonraker.tls_verify,
+          tls_verify: true,
         },
       };
     }
@@ -697,18 +696,6 @@
               />
             </div>
           </div>
-          <label for="add_moonraker_tls_verify" class="flex items-center gap-2 text-sm text-bambu-gray">
-            <input
-              id="add_moonraker_tls_verify"
-              type="checkbox"
-              checked={moonraker.tls_verify}
-              onchange={(e) =>
-                (moonraker = {
-                  ...moonraker,
-                  tls_verify: e.currentTarget.checked,
-                })}
-            />{$t('printers.moonrakerTlsVerify')}
-          </label>
           <div class="space-y-2 rounded-lg border border-bambu-dark-tertiary p-3">
             <label
               for="add_moonraker_external_camera_enabled"

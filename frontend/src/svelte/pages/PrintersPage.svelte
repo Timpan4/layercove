@@ -38,7 +38,8 @@
   import CameraWall from './fleet/CameraWall.svelte';
   import { filterKnownHMSErrors } from './fleet/HMSErrorModalData';
   import Collapsible from './fleet/Collapsible.svelte';
-  import PrintersPagePrototype from './fleet/PrintersPagePrototype.svelte';
+  import PrinterOverview from './fleet/overview/PrinterOverview.svelte';
+  import type { FleetPrinter } from './fleet/overview/overview';
   import PrinterSlicerBindings from './fleet/PrinterSlicerBindings.svelte';
   import {
     type PrinterMaintenanceInfo,
@@ -564,6 +565,13 @@
       return unsubscribe;
     });
   });
+  const showingOverview = $derived(commandDeckControlsPrinterId == null && !/^#slicer-binding-\d+$/.test(location.hash));
+  // A failed job is terminal for bulk controls, but distinct from a successful
+  // job in the overview. Actionable hardware errors still take precedence.
+  function displayState(status: Parameters<typeof classifyPrinterStatus>[0], supportsHms: boolean): FleetPrinter['state'] {
+    const state = classifyPrinterStatus(status, supportsHms);
+    return showingOverview && state === 'finished' && normalizePrintState(status?.state) === 'failed' ? 'failed' : state;
+  }
   const filteredPrinters = $derived.by(() => {
     void statusCacheVersion;
     if (!printers) return [];
@@ -589,7 +597,7 @@
           hms_errors?: HMSError[];
         }>(queryKeys.printerStatus(p.id));
         if (!status?.connected) return statusFilter === 'offline';
-        return classifyPrinterStatus(status, p.provider !== 'moonraker') === statusFilter;
+        return displayState(status, p.provider !== 'moonraker') === statusFilter;
       });
     }
     return result;
@@ -629,8 +637,9 @@
             state: string | null;
             hms_errors?: HMSError[];
           }>(queryKeys.printerStatus(b.id));
-          const priorities: Record<PrinterState, number> = {
+          const priorities: Record<FleetPrinter['state'], number> = {
             error: 0,
+            failed: 0,
             printing: 1,
             paused: 2,
             finished: 3,
@@ -638,8 +647,8 @@
             offline: 5,
           };
           return (
-            priorities[classifyPrinterStatus(statusA, a.provider !== 'moonraker')] -
-            priorities[classifyPrinterStatus(statusB, b.provider !== 'moonraker')]
+            priorities[displayState(statusA, a.provider !== 'moonraker')] -
+            priorities[displayState(statusB, b.provider !== 'moonraker')]
           );
         });
         break;
@@ -797,14 +806,20 @@
       };
     });
   });
-  const prototypePrinters = $derived(
-    sortedPrinters
-      .map((printer) => ({
-        printer,
-        status: queryClient.getQueryData<PrinterStatus>(queryKeys.printerStatus(printer.id)),
-      }))
-      .filter(({ status }) => !hideDisconnected || status?.connected),
-  );
+  const fleet = $derived.by(() => {
+    void statusCacheVersion;
+    const counts: Record<FleetPrinter['state'], number> = {
+      printing: 0, paused: 0, error: 0, failed: 0, idle: 0, finished: 0, offline: 0,
+    };
+    const byId = new Map((printers ?? []).map(printer => {
+      const status = queryClient.getQueryData<PrinterStatus>(queryKeys.printerStatus(printer.id));
+      const state = displayState(status, printer.provider !== 'moonraker');
+      if (status) counts[state]++;
+      return [printer.id, { printer, status, state }];
+    }));
+    const visible = sortedPrinters.map(p => byId.get(p.id)!).filter(item => !hideDisconnected || item.status?.connected);
+    return { counts, visible };
+  });
   const controlPrinters = $derived(
     printers?.filter((printer) => printer.id === commandDeckControlsPrinterId) ?? [],
   );
@@ -1038,9 +1053,16 @@
     {$t('printers.addPrinter')}
   </Button>
 {/snippet}
-{#if commandDeckControlsPrinterId == null && !/^#slicer-binding-\d+$/.test(location.hash)}
-  <PrintersPagePrototype
-    printers={prototypePrinters}
+{#if showingOverview}
+  <PrinterOverview
+    printers={fleet.visible}
+    counts={fleet.counts}
+    ascending={sortAsc}
+    onReverse={toggleSortDirection}
+    timeFormat={settings?.time_format || 'system'}
+    inventory={{ assignments: spoolAssignments, spools: spoolmanSpools, slots: spoolmanSlotAssignments, linked: linkedSpools }}
+    maxLive={camWallMaxLive}
+    snapshotMs={camWallSnapshotSec * 1000}
     totalPrinters={printers?.length ?? 0}
     {isLoading}
     {search}
@@ -1068,7 +1090,6 @@
       commandDeckControlsPrinterId = printerId;
       window.scrollTo(0, 0);
     }}
-    production
   />
   {#if showAddModal}<AddPrinterModal
       onClose={() => (showAddModal = false)}

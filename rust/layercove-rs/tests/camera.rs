@@ -196,6 +196,8 @@ async fn moonraker_discovery_preserves_primary_overrides_and_redacts_urls() {
     let p = db.get("printers", 1).await.unwrap();
     assert_eq!(p["camera_rotation"], 90);
     assert_eq!(p["external_camera_type"], "snapshot");
+    let printer = value(client.get(server.url("/api/v1/printers/1"))).await;
+    assert_eq!(printer["capabilities"]["camera"], true);
     db.update(
         "printer_cameras",
         rows[1]["id"].as_i64().unwrap(),
