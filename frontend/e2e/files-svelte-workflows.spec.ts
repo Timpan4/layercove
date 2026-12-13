@@ -304,7 +304,7 @@ test('multi-plate 3MF preview loads geometry, switches plate, then shows the G-c
       });
     if (path === '/library/files/71/gcode')
       return route.fulfill({
-        body: 'G90\nM82\nG1 Z0.28\nG1 X10 Y10 E0\nG1 X20 Y10 E1\nG1 X20 Y20 E2\n',
+        body: 'G90\nM82\nG1 Z0.28\nG1 X10 Y10 E0\nG1 X20 Y10 E1\nG1 X20 Y20 E2\nG0 Z0.48\nG1 X10 Y20 E3\n',
         contentType: 'text/plain',
       });
   });

@@ -342,6 +342,7 @@
     var viewModel = null;
     var currentFileId = null;
     var currentFilename = null;
+    var archiveColors = Promise.resolve([]);
     var currentFileDate = 0; // stable epoch — only changes when a new file is loaded
     var gcodeLayerMap = null;     // parsed layer data: {layerOffsets, layerCmds, totalBytes}
     var lastFedLayer = -1;        // last layer_num whose commands we fed to printHeadSim
@@ -365,13 +366,12 @@
         var plateSuffix = (typeof plate === 'number' && plate >= 1) ? ('_plate' + plate) : '';
         currentFileId = 'archive_' + archiveId + plateSuffix;
         currentFilename = 'Archive #' + archiveId + (plateSuffix ? (' (plate ' + plate + ')') : '');
-        currentFileDate = Date.now();
+        currentFileDate = Math.max(Date.now(), currentFileDate + 1);
+        const loadDate = currentFileDate;
         gcodeLayerMap = null;
         lastFedLayer = -1;
         stopPlayback(true);
         updateFilenameDisplay(currentFilename);
-        var playBtn = document.getElementById('bb-play-btn');
-        if (playBtn) playBtn.disabled = false;
         if (viewModel && viewModel.fromCurrentData) {
             viewModel.fromCurrentData({
                 job: {
@@ -397,7 +397,7 @@
         apiFetch('/archives/' + archiveId, {})
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (meta) {
-                if (meta && (meta.print_name || meta.filename)) {
+                if (loadDate === currentFileDate && meta && (meta.print_name || meta.filename)) {
                     currentFilename = (meta.print_name || meta.filename) +
                         (plateSuffix ? (' (plate ' + plate + ')') : '');
                     updateFilenameDisplay(currentFilename);
@@ -405,17 +405,23 @@
             })
             .catch(function () { /* best-effort — filename stays "Archive #N" */ });
 
-        apiFetch('/archives/' + archiveId + '/capabilities', {})
+        // Optional metadata must not block an otherwise printable archive.
+        const capabilities = new AbortController();
+        const timeout = setTimeout(() => capabilities.abort(), 2000);
+        archiveColors = apiFetch('/archives/' + archiveId + '/capabilities', { signal: capabilities.signal })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (caps) {
-                if (!caps || !caps.build_volume) return;
+                if (loadDate !== currentFileDate) return [];
+                if (!caps || !caps.build_volume) return caps?.filament_colors || [];
                 var bv = caps.build_volume;
                 if (bv.x > 0 && bv.y > 0 && bv.z > 0) {
                     currentBed = { width: bv.x, depth: bv.y, height: bv.z };
                     fakePrinterProfiles.currentProfileData(makeFakeProfileData(currentBed));
                 }
+                return caps.filament_colors || [];
             })
-            .catch(function () { /* best-effort — default bed stays */ });
+            .catch(function () { return []; })
+            .finally(() => clearTimeout(timeout));
     }
 
     // -------------------------------------------------------------------------
@@ -429,15 +435,15 @@
         // need an upstream change. The plate suffix here is preserved in
         // currentFilename for display only.
         var plateSuffix = (typeof plate === 'number' && plate >= 1) ? ('_plate' + plate) : '';
+        archiveColors = Promise.resolve([]);
         currentFileId = 'libfile_' + fileId + plateSuffix;
         currentFilename = 'Library file #' + fileId + (plateSuffix ? (' (plate ' + plate + ')') : '');
-        currentFileDate = Date.now();
+        currentFileDate = Math.max(Date.now(), currentFileDate + 1);
+        const loadDate = currentFileDate;
         gcodeLayerMap = null;
         lastFedLayer = -1;
         stopPlayback(true);
         updateFilenameDisplay(currentFilename);
-        var playBtn = document.getElementById('bb-play-btn');
-        if (playBtn) playBtn.disabled = false;
         if (viewModel && viewModel.fromCurrentData) {
             viewModel.fromCurrentData({
                 job: {
@@ -460,7 +466,7 @@
         apiFetch('/library/files/' + fileId, {})
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (meta) {
-                if (meta && (meta.print_name || meta.filename)) {
+                if (loadDate === currentFileDate && meta && (meta.print_name || meta.filename)) {
                     currentFilename = (meta.print_name || meta.filename) +
                         (plateSuffix ? (' (plate ' + plate + ')') : '');
                     updateFilenameDisplay(currentFilename);
@@ -644,6 +650,7 @@
     window.BambuddyPrettyGCode = {
         loadArchive: loadArchiveById,
         loadLibraryFile: loadLibraryFileById,
+        getArchiveColors: function () { return archiveColors; },
         getViewModel: function () { return viewModel; },
         play: startPlayback,
         stop: stopPlayback,

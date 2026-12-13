@@ -239,7 +239,7 @@ test('print from the card opens dispatch for the uploaded file and selected prin
   const dialog = page.getByRole('dialog').filter({ hasText: 'widget.gcode' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/Workshop Voron/)).toBeVisible();
-  expect(writes.find((w) => w.path === '/queue/material-check')?.body).toMatchObject({
+  await expect.poll(() => writes.find((w) => w.path === '/queue/material-check')?.body).toMatchObject({
     printer_id: 21,
     library_file_id: 45,
   });
