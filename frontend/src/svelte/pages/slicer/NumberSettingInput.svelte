@@ -16,6 +16,7 @@
 <input
   bind:this={inputRef}
   type="number"
+  step="any"
   min={field.min}
   max={field.max}
   oninput={(event) => {

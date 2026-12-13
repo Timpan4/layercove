@@ -204,12 +204,27 @@
     </p>
   {/if}
 
+  {#if selection.needsAcknowledgement}
+    <label class="flex items-start gap-2 rounded border border-amber-400/40 bg-amber-400/5 p-2 text-xs text-amber-900 dark:text-amber-200">
+      <input type="checkbox" checked={selection.acknowledged} {disabled}
+        onchange={event => selection.setAcknowledged(event.currentTarget.checked)} />
+      <span>
+        {#each selection.materialWarnings as warning}
+          <span class="block">{materialConfirmation($t, warning)}</span>
+        {/each}
+        {#if otherReasons.length}
+          <span class="block">{$t('slicerReadiness.confirmTargetNozzle')}</span>
+          <span class="block">{slicerReadinessReasons($t, otherReasons).join(' ')}</span>
+        {/if}
+      </span>
+    </label>
+  {/if}
   {#if selection.bindingId !== null}
     <label class="block text-xs text-bambu-gray">
       Search profiles
       <input aria-label="Search catalog profiles" class="{fieldClass} mt-1" type="search" bind:value={search} />
     </label>
-    <fieldset class="rounded border border-bambu-dark-tertiary p-2">
+    <fieldset data-profile="process" tabindex="-1" class="rounded border border-bambu-dark-tertiary p-2">
       <legend class="px-1 text-xs font-medium text-white">Process profile</legend>
       <p class="mb-1 break-words text-xs text-white" aria-live="polite">Selected: {selectedProcess?.display_name ?? 'None'}</p>
       <div class="space-y-2">
@@ -235,7 +250,7 @@
       {@const count = selection.equivalentFilamentSlotCounts[index]}
       {@const sections = groupFilamentCandidates(candidates, canonicalFilamentType(slot.type), selection.loadedFilamentMaterials)}
       <div>
-        <fieldset class="rounded border border-bambu-dark-tertiary p-2">
+        <fieldset data-profile="filament" tabindex="-1" class="rounded border border-bambu-dark-tertiary p-2">
           <legend class="px-1 text-xs font-medium text-white">
             {filamentSlots.length === 1 ? 'Filament profile' : `Filament ${index + 1} · ${slot.type || 'unknown material'}`}
           </legend>
@@ -294,21 +309,6 @@
         {/if}
       </div>
     {/each}
-  {/if}
-  {#if selection.needsAcknowledgement}
-    <label class="flex items-start gap-2 rounded border border-amber-400/40 bg-amber-400/5 p-2 text-xs text-amber-900 dark:text-amber-200">
-      <input type="checkbox" checked={selection.acknowledged} {disabled}
-        onchange={event => selection.setAcknowledged(event.currentTarget.checked)} />
-      <span>
-        {#each selection.materialWarnings as warning}
-          <span class="block">{materialConfirmation($t, warning)}</span>
-        {/each}
-        {#if otherReasons.length}
-          <span class="block">{$t('slicerReadiness.confirmTargetNozzle')}</span>
-          <span class="block">{slicerReadinessReasons($t, otherReasons).join(' ')}</span>
-        {/if}
-      </span>
-    </label>
   {/if}
   {#if selection.error}
     <p role="alert" class="text-xs text-red-400">{selection.error.message}</p>

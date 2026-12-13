@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import { createHash } from 'node:crypto';
 import { test, expect } from './test';
 
@@ -68,9 +69,14 @@ async function installFixture(page: import('@playwright/test').Page, options: { 
       await route.fulfill({ contentType: 'text/plain', body: firstLayer });
       return;
     }
+    // A freshly submitted slice is tied to the actual request. Historical
+    // reslices intentionally keep the original snapshot and fingerprint.
+    const submitted = options.fresh && sliceRequest && typeof sliceRequest === 'object'
+      ? { request_snapshot: sliceRequest, request_fingerprint: createHash('sha256').update(JSON.stringify(sort(sliceRequest))).digest('hex') }
+      : {};
     const body = path.endsWith('/auth/status') ? { auth_enabled: false, requires_setup: false }
       : path.endsWith('/slice-jobs/25') ? { ...job, status: initialComplete ? 'completed' : 'running', result: initialComplete ? job.result : undefined }
-      : path.endsWith('/slice-jobs/37') ? { ...job, job_id: 37, status: resliceComplete ? 'completed' : 'running', result: resliceComplete ? job.result : undefined }
+      : path.endsWith('/slice-jobs/37') ? { ...job, ...submitted, job_id: 37, status: resliceComplete ? 'completed' : 'running', result: resliceComplete ? job.result : undefined }
       : path.endsWith('/reslice-request') ? { source_kind: 'library_file', source_id: 42, request: savedRequest, tombstoned: false, revision_ids: { printer: 11, process: 12, filaments: [13] } }
       : path.includes('/slicer/') && /capabilities|schema/.test(path) ? contract
       : path.endsWith('/slicer/catalog/profiles') ? [profile(1, 'printer'), profile(2, 'process'), profile(3, 'filament'), ...unclassified]
@@ -104,7 +110,7 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     const fixture = await installFixture(page, { fresh: true, profileSearch: true });
     await page.goto('/slicer/workbench?library_file=42');
-    if (width === 390) await page.getByRole('button', { name: 'settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Print setup', exact: true }).click();
     await page.getByRole('combobox', { name: 'Physical printer', exact: true }).selectOption('1');
     await page.getByRole('combobox', { name: 'Exact slicer binding', exact: true }).selectOption('5');
     await page.getByRole('group', { name: 'Filament profile', exact: true }).getByRole('radio', { name: /Inslogic 95A TPU/ }).check();
@@ -136,9 +142,10 @@ for (const width of [1280, 390]) {
         plates: [{ index: 1, objects: ['Cube'], object_ids: ['cube'], filaments: [] }],
       } }));
       await page.goto('/slicer/workbench?library_file=42');
-      if (width === 390) await page.getByRole('button', { name: 'settings', exact: true }).click();
+      await page.getByRole('button', { name: 'Print setup', exact: true }).click();
       await page.getByRole('combobox', { name: 'Physical printer', exact: true }).selectOption('1');
       await page.getByRole('combobox', { name: 'Exact slicer binding', exact: true }).selectOption('5');
+      if (scope === 'object') await page.getByRole('button', { name: 'All settings', exact: true }).click();
       if (scope === 'object') await page.getByRole('button', { name: 'object', exact: true }).click();
       const height = page.getByRole('spinbutton', { name: 'Layer height', exact: true });
       await expect(height).toHaveValue('0.2');
@@ -157,6 +164,10 @@ for (const width of [1280, 390]) {
         await page.getByRole('button', { name: 'Redo', exact: true }).click();
         await expect(height).toHaveValue('0.28');
       }
+      if (scope === 'object') {
+        await page.getByRole('button', { name: 'Done', exact: true }).click();
+        await page.getByRole('button', { name: 'Print setup', exact: true }).click();
+      }
       await page.getByRole('radio', { name: /Cloud filament/ }).check();
       await page.getByRole('checkbox', { name: /Slice anyway\?/ }).check();
       await page.getByRole('button', { name: 'Slice plate', exact: true }).click();
@@ -171,7 +182,7 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     const fixture = await installFixture(page, { fresh: true, processSettings: true });
     await page.goto('/slicer/workbench?library_file=42');
-    if (width === 390) await page.getByRole('button', { name: 'settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Print setup', exact: true }).click();
     await page.getByRole('combobox', { name: 'Physical printer', exact: true }).selectOption('1');
     await page.getByRole('combobox', { name: 'Exact slicer binding', exact: true }).selectOption('5');
     const height = page.getByRole('spinbutton', { name: 'Layer height', exact: true });
@@ -264,16 +275,43 @@ for (const width of [1280, 390]) {
   test(`a fresh workbench result downloads the completed slice after settings change at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     const fixture = await installFixture(page, { fresh: true });
+    await page.route('**/queue/material-check', route => route.fulfill({ json: {
+      external_spool: true, supports_ams: false, material_unknown: false,
+      filaments: [], blocking: [], advisories: [], confirmation_key: null,
+    } }));
+    await page.route(/\/printers\/?$/, route => route.fulfill({ json: [
+      { id: 1, name: 'Physical device', provider: 'moonraker', is_active: true },
+      { id: 2, name: 'Other machine', provider: 'moonraker', is_active: true },
+    ] }));
     await page.goto('/slicer/workbench?library_file=42');
-    if (width === 390) await page.getByRole('button', { name: 'settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Print setup', exact: true }).click();
     await page.getByRole('combobox', { name: 'Physical printer' }).selectOption('1');
     await page.getByRole('combobox', { name: 'Exact slicer binding' }).selectOption('5');
     await page.getByRole('radio', { name: /Cloud filament/ }).check();
     await page.getByRole('checkbox', { name: /Slice anyway\?/ }).check();
     await page.getByRole('button', { name: 'Slice plate', exact: true }).click();
     fixture.completeReslice();
+    await expect(page.getByRole('button', { name: 'Preview', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'First layer', exact: true }).click();
+    await expect(page.getByRole('slider', { name: 'Layer', exact: true })).toHaveValue('1');
+    await page.getByRole('button', { name: 'Print / Queue' }).click();
+    const dispatch = page.getByRole('dialog');
+    await expect(dispatch.getByRole('button', { name: /Physical device/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(dispatch.getByRole('button', { name: /Other machine/ })).toHaveAttribute('aria-pressed', 'false');
+    await dispatch.getByRole('button', { name: 'Close', exact: true }).click();
+    if (width === 390) {
+      await expect(page.getByText('Slice result · Details')).toBeVisible();
+      await page.getByRole('button', { name: 'Print setup', exact: true }).click();
+    }
     await expect(page.getByText('Saved to File Manager', { exact: true })).toBeVisible();
+    if (width === 1280) {
+      await page.getByRole('button', { name: /Plate 2/ }).click();
+      await expect(page.getByRole('button', { name: 'Download slice' })).toHaveCount(0);
+      await page.getByRole('button', { name: /Plate 1/ }).click();
+      await expect(page.getByRole('button', { name: 'Download slice' })).toBeVisible();
+    }
     await page.getByRole('checkbox', { name: 'Arrange on selected printer bed' }).uncheck();
+    await expect(page.getByRole('button', { name: 'Print / Queue' })).toHaveCount(0);
     await expect(page.getByText('This is the previous slice. Slice again to save your changes.', { exact: true })).toBeVisible();
     const downloading = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Download slice', exact: true }).click();
@@ -463,4 +501,79 @@ test('a saved slice with only a clockwise full circle opens in the workbench', a
   }));
   await page.goto('/slicer/workbench?library_file=42&job=25');
   await expect(page.getByRole('slider')).toHaveAttribute('max', '1');
+});
+
+test('changing printer keeps the canvas mounted while loading bindings', async ({ page }) => {
+  await installFixture(page, { fresh: true });
+  await page.goto('/slicer/workbench?library_file=42');
+  const canvas = page.getByRole('region', { name: 'Slicer canvas' });
+  await expect(canvas).toBeVisible();
+  const original = await canvas.elementHandle();
+  const printer = page.getByLabel('Physical printer', { exact: true });
+  await page.getByRole('button', { name: 'Print setup', exact: true }).click();
+  await printer.selectOption('1');
+  await page.getByLabel('Exact slicer binding').selectOption('5');
+  await expect(page.getByRole('radio', { name: /Cloud filament/ })).toBeVisible();
+  expect(await original.evaluate(node => node.isConnected)).toBe(true);
+});
+
+test('Focus and Dock keep the same plate and settings without covering Slice', async ({ page }) => {
+  await installFixture(page, { fresh: true, processSettings: true });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/slicer/workbench?library_file=42');
+  const height = page.getByRole('spinbutton', { name: 'Layer height' });
+  await height.fill('0.24');
+  await page.getByRole('button', { name: /Plate 2/ }).click();
+  await expect(height).toHaveValue('0.18');
+  await page.getByRole('button', { name: /Plate 1/ }).click();
+  await expect(height).toHaveValue('0.24');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(height).toBeHidden();
+  const slice = page.getByRole('button', { name: 'Slice plate' });
+  await expect(slice).toBeInViewport({ ratio: 1 });
+  expect(await slice.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.right - 20, rect.top + rect.height / 2));
+  })).toBe(true);
+  await page.getByRole('button', { name: 'All settings' }).click();
+  await page.getByRole('searchbox', { name: 'Search all settings' }).fill('layer_height');
+  await expect(height).toHaveValue('0.24');
+  await page.getByRole('button', { name: 'Modified', exact: true }).click();
+  await page.getByRole('button', { name: 'Reset Layer height' }).click();
+  await expect(page.getByText('No matching settings.')).toBeVisible();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(height).toHaveValue('0.18');
+});
+
+test('hiding a part changes the prepared 3MF without reloading the model', async ({ page }) => {
+  await installFixture(page, { fresh: true });
+  const zip = new JSZip();
+  const part = (id: number) => `<object id="${id}" type="model"><mesh><vertices>
+    <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+    <vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="20"/>
+    </vertices><triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="3" v3="1"/>
+    <triangle v1="0" v2="2" v3="3"/><triangle v1="1" v2="3" v3="2"/></triangles></mesh></object>`;
+  zip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${part(1)}${part(2)}</resources>
+    <build><item objectid="1"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 35 0 0"/></build></model>`);
+  const body = await zip.generateAsync({ type: 'nodebuffer' });
+  let downloads = 0;
+  await page.route('**/files/42/download*', route => {
+    downloads++;
+    return route.fulfill({ body });
+  });
+  await page.route('**/files/42/plates', route => route.fulfill({ json: {
+    plates: [{ index: 1, objects: ['Left', 'Right'], object_ids: ['1', '2'], filaments: [] }],
+  } }));
+  await page.goto('/slicer/workbench?library_file=42');
+  const canvas = page.getByRole('region', { name: 'Slicer canvas' }).locator('canvas');
+  await expect(page.getByRole('button', { name: 'Zoom in' })).toBeVisible();
+  await page.getByRole('button', { name: 'All settings' }).click();
+  await page.getByRole('button', { name: 'object', exact: true }).click();
+  const before = await canvas.screenshot();
+  await page.getByRole('button', { name: 'Hide Left' }).click();
+  await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  await page.getByRole('button', { name: 'Show Left' }).click();
+  await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(true);
+  expect(downloads).toBe(1);
 });

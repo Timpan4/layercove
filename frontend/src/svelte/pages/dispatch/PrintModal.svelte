@@ -23,7 +23,7 @@
   import { dispatch, dispatchable, initialOptions, initialSchedule, overridesForQueue, type Overrides, type MaterialCheck } from './dispatch';
   import type { PrintModalProps, FilamentReqsData, AssignmentMode } from './types';
 
-  let { mode, archiveId, libraryFileId, archiveName, sliceEstimates, queueItem, initialSelectedPrinterIds,
+  let { mode, archiveId, libraryFileId, archiveName, sliceEstimates, queueItem, suggestedPrinterId, initialSelectedPrinterIds,
     initialScheduleType, onClose, onSuccess, projectId, cleanupLibraryAfterDispatch }: PrintModalProps = $props();
 
   // Each mount represents a distinct dispatch. Never bind form edits back to
@@ -31,7 +31,7 @@
   const item = untrack(() => mode === 'edit-queue-item' ? queueItem : undefined);
   const editing = $derived(mode === 'edit-queue-item');
   const source = $derived({ archive_id: archiveId, library_file_id: archiveId ? undefined : libraryFileId });
-  let selected = $state<number[]>(item?.printer_id ? [item.printer_id] : untrack(() => [...new Set(initialSelectedPrinterIds)]));
+  let selected = $state<number[]>(item?.printer_id ? [item.printer_id] : untrack(() => [...new Set(initialSelectedPrinterIds ?? (suggestedPrinterId ? [suggestedPrinterId] : []))]));
   let chosen = $state<number[]>(item?.plate_id != null ? [item.plate_id] : []);
   let assignmentMode = $state<AssignmentMode>(item?.target_model ? 'model' : 'printer');
   let targetModel = $state(item?.target_model ?? null);
@@ -104,7 +104,7 @@
     if (!printerQuery.data || file.loading || archive.loading) return;
     const valid = selected.filter(id => printerById.has(id));
     if (valid.length !== selected.length) selected = valid;
-    if (!editing && !byModel && !valid.length && printers.length === 1 && !initialSelectedPrinterIds?.length) {
+    if (!editing && !byModel && !valid.length && printers.length === 1 && !suggestedPrinterId && !initialSelectedPrinterIds?.length) {
       selected = [printers[0].id];
     }
     if (targetModel && !printers.some(p => p.model === targetModel)) targetModel = null;

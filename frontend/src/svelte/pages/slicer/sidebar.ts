@@ -12,6 +12,7 @@ export type SlicerSetting = {
   scope: SettingsScope;
   kind: 'number' | 'select' | 'boolean' | 'string';
   value: string;
+  modified?: boolean;
   unit?: string;
   min?: number;
   max?: number;
@@ -37,6 +38,8 @@ export interface SlicerSettingsSidebarProps {
   processOptions?: string[];
   onProcessChange?: (value: string) => void;
   selectionPanel?: Snippet;
+  quick?: boolean;
+  onReset?: (key: string) => void;
   pages: SlicerSettingsPage[];
   settings: SlicerSetting[];
   mode: SettingsMode;

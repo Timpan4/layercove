@@ -660,5 +660,5 @@
     </Modal>
   {/if}
   <UnknownSpool />
-  <BugReport />
+  <BugReport inHeader={workbench && phone.current && !drawer} />
 </div>

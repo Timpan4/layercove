@@ -82,7 +82,7 @@ for (const width of [1280, 390]) {
         await page.getByRole('button', { name: 'Quick slice', exact: true }).press('Enter');
       } else {
         await page.goto('/slicer/workbench?library_file=42');
-        if (width === 390) await page.getByRole('button', { name: 'settings', exact: true }).click();
+        await page.getByRole('button', { name: 'Print setup', exact: true }).click();
       }
       await page.getByRole('combobox', { name: 'Physical printer', exact: true }).selectOption('1');
       await page.getByRole('combobox', { name: 'Exact slicer binding', exact: true }).selectOption('5');

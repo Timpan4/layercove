@@ -518,13 +518,14 @@ export function buildModelGroup(
   parsedData: Parsed3MFData,
   selectedPlateId: number | null,
   filamentColors?: string[],
+  editable = false,
 ): THREE.Group {
   const { objects, buildItems } = parsedData;
   const group = new THREE.Group();
 
   // Create materials for each extruder color
   const getMaterial = (extruder: number): THREE.MeshPhongMaterial => {
-    const defaultColor = '#00ae42';
+    const defaultColor = editable ? '#fa793d' : '#00ae42';
     const colorStr = filamentColors?.[extruder] || defaultColor;
     // Convert hex color string to THREE.js color
     const color = new THREE.Color(colorStr);
@@ -535,8 +536,20 @@ export function buildModelGroup(
     });
   };
 
-  // Group geometries by extruder index (using per-mesh extruder)
-  const geometriesByExtruder = new Map<number, THREE.BufferGeometry[]>();
+  // Only the workbench needs independent object transforms. Keep batching
+  // across objects for thumbnails and other read-only viewers.
+  const parts = new Map<string, Map<number, THREE.BufferGeometry[]>>();
+  function add(id: string, extruder: number, geometry: THREE.BufferGeometry) {
+    const key = editable ? id : '';
+    let materials = parts.get(key);
+    if (!materials) {
+      materials = new Map();
+      parts.set(key, materials);
+    }
+    const batch = materials.get(extruder);
+    if (batch) batch.push(geometry);
+    else materials.set(extruder, [geometry]);
+  }
 
   const hasPlateAssignments = buildItems.some((item) => item.plateId != null);
   const plateFilteredItems =
@@ -573,10 +586,7 @@ export function buildModelGroup(
           extruder: extruder,
         });
 
-        if (!geometriesByExtruder.has(extruder)) {
-          geometriesByExtruder.set(extruder, []);
-        }
-        geometriesByExtruder.get(extruder)!.push(geometry);
+        add(objectData.id, extruder, geometry);
       }
     }
   } else {
@@ -586,33 +596,40 @@ export function buildModelGroup(
         // Use per-mesh extruder
         const extruder = meshData.extruder;
         const geometry = createGeometryFromMesh(meshData);
-        if (!geometriesByExtruder.has(extruder)) {
-          geometriesByExtruder.set(extruder, []);
+        add(objectData.id, extruder, geometry);
+      }
+    }
+  }
+
+  for (const [objectId, geometriesByExtruder] of parts) {
+    const part = editable ? new THREE.Group() : group;
+    part.name = objectId;
+    for (const [extruder, geometries] of geometriesByExtruder) {
+      if (geometries.length === 0) continue;
+
+      const mergedGeometry = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
+
+      if (mergedGeometry) {
+        const material = getMaterial(extruder);
+        const mesh = new THREE.Mesh(mergedGeometry, material);
+        part.add(mesh);
+      }
+
+      // Dispose individual geometries if merged
+      if (geometries.length > 1) {
+        for (const geom of geometries) {
+          geom.dispose();
         }
-        geometriesByExtruder.get(extruder)!.push(geometry);
       }
     }
-  }
 
-  // Create meshes for each extruder group
-  for (const [extruder, geometries] of geometriesByExtruder) {
-    if (geometries.length === 0) continue;
-
-    const mergedGeometry = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
-
-    if (mergedGeometry) {
-      const material = getMaterial(extruder);
-      const mesh = new THREE.Mesh(mergedGeometry, material);
-      group.add(mesh);
-    }
-
-    // Dispose individual geometries if merged
-    if (geometries.length > 1) {
-      for (const geom of geometries) {
-        geom.dispose();
-      }
+    if (editable) {
+      // Pivot all materials of a part about the same point.
+      const center = new THREE.Box3().setFromObject(part).getCenter(new THREE.Vector3());
+      for (const mesh of part.children) mesh.position.sub(center);
+      part.position.copy(center);
+      group.add(part);
     }
   }
-
   return group;
 }
