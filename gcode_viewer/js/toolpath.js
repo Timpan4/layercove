@@ -116,9 +116,9 @@ export async function readToolpath(response, signal, filamentColors = []) {
     const layers = [];
     let palette = [];
     let position = { x: 0, y: 0, z: 0, e: 0 };
-    let relative = false, relativeE = false, tool = 0, offset = 0;
+    let relative = false, relativeE, marlin = false, tool = 0, offset = 0;
     let width = 0.45, height = 0.2, explicitHeight;
-    let z, segments = [], tools = [], offsets = [];
+    let z, lastDepositZ, segments = [], tools = [], offsets = [];
 
     function flush() {
         if (!tools.length) return;
@@ -134,12 +134,16 @@ export async function readToolpath(response, signal, filamentColors = []) {
         if (a.x === b.x && a.y === b.y) return;
         // In spiral mode every segment rises slightly. Batch a revolution's
         // worth of height while preserving each endpoint's real Z coordinate.
-        if (z === undefined || Math.abs(b.z - z) >= (a.z === b.z ? 0.00001 : height - 0.00001)) {
+        // Rounded spiral moves can be flat. Only a change in Z between
+        // extrusions signals a separate travel to a new layer.
+        const stepped = a.z !== lastDepositZ && a.z === b.z;
+        if (z === undefined || Math.abs(b.z - z) >= (stepped ? 0.00001 : height - 0.00001)) {
             flush();
             const step = b.z - (z ?? 0);
             height = explicitHeight ?? (step >= 0.025 && step <= 1 ? step : height);
             z = b.z;
         }
+        lastDepositZ = b.z;
         segments.push(a.x, a.y, a.z, b.x, b.y, b.z, width, height);
         tools.push(tool);
         offsets.push(offset);
@@ -149,6 +153,7 @@ export async function readToolpath(response, signal, filamentColors = []) {
         offset += raw.length + 1;
         const line = raw.trim();
         if (line.startsWith(';')) {
+            if (/^;\s*(?:FLAVOR\s*:|gcode_flavor\s*=)\s*marlin/i.test(line)) marlin = true;
             const colors = /^;\s*(?:filament|extruder)_colou?r\s*=\s*(.+)/i.exec(line);
             if (colors && (!palette.length || /filament/i.test(colors[0]))) {
                 palette = colors[1].split(/[;,]/).map(rgb);
@@ -175,7 +180,8 @@ export async function readToolpath(response, signal, filamentColors = []) {
             return;
         }
         if (code === 'G90' || code === 'G91') {
-            relative = relativeE = code === 'G91';
+            relative = code === 'G91';
+            if (marlin) relativeE = undefined;
             return;
         }
         if (!['G0', 'G1', 'G2', 'G3', 'G92'].includes(code)) return;
@@ -194,7 +200,7 @@ export async function readToolpath(response, signal, filamentColors = []) {
             x: args.x === undefined ? position.x : args.x + (relative ? position.x : 0),
             y: args.y === undefined ? position.y : args.y + (relative ? position.y : 0),
             z: args.z === undefined ? position.z : args.z + (relative ? position.z : 0),
-            e: args.e === undefined ? position.e : args.e + (relativeE ? position.e : 0),
+            e: args.e === undefined ? position.e : args.e + ((relativeE ?? relative) ? position.e : 0),
         };
         if (next.e > position.e) {
             if (code === 'G2' || code === 'G3') arcPoints(position, next, args, code === 'G2', deposit);

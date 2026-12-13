@@ -78,7 +78,7 @@ for (const width of [1280, 390]) {
 
 for (const mode of ['M82', 'M83']) {
   test(`${mode} layers retain both filament colors and hide the upper tool when scrubbed`, async ({ page }) => {
-    const lines = ['G90', mode, ';WIDTH:0.45'];
+    const lines = [mode, 'G90', ';WIDTH:0.45'];
     if (mode === 'M82') lines.unshift('; filament_colour = #21B3AB;#FD8740');
     for (let layer = 1; layer <= 60; layer++) {
       lines.push(layer <= 30 ? 'T0' : 'T1', ';TYPE:External perimeter',
@@ -264,4 +264,15 @@ test('a short extrusion fits its full width, caps and height', async ({ page }) 
   await expect.poll(() => isToolpathFramed(page.mainFrame(), bead)).toBe(true);
   await page.getByRole('button', { name: 'Reset view' }).click();
   await expect.poll(() => isToolpathFramed(page.mainFrame(), bead)).toBe(true);
+});
+
+test('rounded spiral moves stay together until a full rise or a discrete layer change', async ({ page }) => {
+  await installViewer(page);
+  const body = [
+    ';HEIGHT:0.2', 'G0 Z0.2', 'G1 X10 E1', 'G1 Y10 Z0.201 E2', 'G1 X0 E3',
+    'G1 Y0 Z0.4 E4', 'G1 X10 Z0.401 E5', 'G1 Y10 E6', 'G0 Z0.5', 'G1 X0 E7',
+  ].join('\n');
+  await page.route('**/77/gcode*', route => route.fulfill({ contentType: 'text/plain', body }));
+  await page.goto('/gcode-viewer/?library_file=77');
+  await expect(page.locator('.slider-handle')).toHaveText('3');
 });
