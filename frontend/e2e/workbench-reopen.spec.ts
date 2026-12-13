@@ -626,6 +626,23 @@ test('mobile settings return focus and exclude covered plates from keyboard navi
   }
 });
 
+test('mobile sheets hide Move and restore the pending transform on close', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFixture(page, { fresh: true, processSettings: true });
+  await page.goto('/slicer/workbench?library_file=42');
+  await page.getByRole('button', { name: /Plate 2/ }).click();
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  const x = page.getByRole('spinbutton', { name: 'x', exact: true, includeHidden: true });
+  await x.fill('12');
+  for (const name of ['Print setup', 'All settings']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(x).toBeHidden({ timeout: 2000 });
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(x).toBeVisible();
+    await expect(x).toHaveValue('12');
+  }
+});
+
 test('short landscape screens can reach the last transform axis', async ({ page }) => {
   await page.setViewportSize({ width: 667, height: 375 });
   await installFixture(page, { fresh: true });

@@ -51,7 +51,7 @@
     {#if props.mode === 'prepare'}{@render props.modelViewer?.()}{:else}
       {@render props.gcodeViewer?.()}
     {/if}
-    {#if props.mode === 'prepare' && editable && expanded}
+    {#if props.mode === 'prepare' && editable && expanded && !props.inert}
       <section
         class="transform-panel absolute left-16 z-20 w-[min(16rem,calc(100%-5rem))] rounded-md border border-white/15 bg-[#292a2e]/95 p-3 shadow-xl shadow-black/30"
       >
@@ -102,6 +102,7 @@
 
 <style>
   .workspace {
+    isolation: isolate;
     display: flex;
     flex: 1;
     min-height: 0;
