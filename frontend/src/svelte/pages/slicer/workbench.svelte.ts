@@ -165,9 +165,31 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
       null,
   );
   const embeddedProcess = $derived(platesQuery.data?.embedded_process ?? null);
+  // Unsliced 3MFs have no per-plate usage. Orca still needs every project
+  // slot in order, including slots unused by the selected plate.
+  const needsRequirements = $derived(
+    platesQuery.isSuccess && (platesQuery.data.filename ?? sourceQuery.data?.filename)?.toLowerCase().endsWith('.3mf')
+      && !selectedPlateMetadata?.filaments?.length,
+  );
+  const requirementsObserver = createQuery(() => {
+    const plate = selectedPlateMetadata?.index;
+    return {
+      queryKey: ['slicer-filaments', source.kind, source.id, plate],
+      enabled: !!needsRequirements,
+      queryFn: async () => {
+        const result = source.kind === 'libraryFile'
+          ? await api.getLibraryFileFilamentRequirements(source.id, plate)
+          : await api.getArchiveFilamentRequirements(source.id, plate);
+        return result.filaments;
+      },
+      retry: false,
+    };
+  });
+  const requirements = $derived(requirementsObserver.current);
   const filamentSlots = $derived.by(() => {
-    const slots = selectedPlateMetadata?.filaments ?? [];
-    return slots.length > 0 ? slots : [{ slot_id: 1, type: '', color: '' }];
+    const slots = needsRequirements ? requirements.data : selectedPlateMetadata?.filaments ?? [];
+    if (!slots) return [];
+    return slots.length > 0 ? slots : [{ slot_id: 1, type: '', color: '', used_in_plate: true }];
   });
   const catalogSelection = createCatalogSelection({
     get filamentSlots() {
@@ -270,7 +292,7 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
   const request = $derived.by<SliceRequest | null>(() => {
     const schemaHash = schemaQuery.data?.schema_hash;
     const catalog = catalogSelection.resolvedSelection;
-    if (!schemaHash || !catalog) return null;
+    if (!schemaHash || !catalog || !platesQuery.isSuccess || !filamentSlots.length) return null;
     const modelObjects: SlicerModelObjectState[] = objects.map((object) => ({
       id: object.id,
       ...(JSON.stringify(object.transform) === JSON.stringify(identityTransform())
@@ -434,6 +456,9 @@ export function createWorkbench(source: WorkbenchSource, initialJobId: number | 
     },
     get platesQuery() {
       return platesQuery;
+    },
+    get filamentRequirements() {
+      return needsRequirements ? requirements : null;
     },
     catalogSelection,
     get filamentSlots() {

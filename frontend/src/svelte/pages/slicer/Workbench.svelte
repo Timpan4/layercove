@@ -67,7 +67,8 @@
       : 'Choose printer',
   );
   const filamentName = $derived(
-    catalog.selectedFilamentProfiles.map((item) => item?.display_name || 'Choose filament').join(', ') ||
+    [...new Set(catalog.selectedFilamentProfiles.flatMap((item, i) =>
+      model.filamentSlots[i]?.used_in_plate === false ? [] : [item?.display_name || 'Choose filament']))].join(', ') ||
       'Choose filament',
   );
   const processName = $derived(
@@ -323,6 +324,12 @@
             onObjectLockChange={(id, locked) => model.updateObject(id, { locked })}
           >
             {#snippet selectionPanel()}
+              {#if model.filamentRequirements?.isLoading}
+                <p role="status">Loading filament requirements…</p>
+              {:else if model.filamentRequirements?.isError}
+                <p role="alert">Could not load filament requirements.</p>
+                <button type="button" class="link" onclick={() => model.filamentRequirements?.refetch()}>Retry</button>
+              {/if}
               {#if panel === 'setup'}
                 <CatalogSliceSelector selection={catalog} filamentSlots={model.filamentSlots} />
               {:else if panel === 'closed'}

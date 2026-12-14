@@ -122,6 +122,40 @@ async function openPrint(page: Page) {
   return dialog;
 }
 
+test('a new Bambu job can use external TPU with a fresh material check and no AMS mapping', async ({ page }) => {
+  const { queued, unexpected } = await install(page);
+  const tpu = { ...filament, type: 'TPU' };
+  await page.route('**/filament-requirements*', route => route.fulfill({ json: { filaments: [tpu] } }));
+  await page.route('**/queue/material-check', route => {
+    const external = route.request().postDataJSON().use_ams === false;
+    return route.fulfill({ json: {
+      external_spool: external, supports_ams: true, filaments: [tpu],
+      blocking: external ? [] : ['AMS contains PLA'], advisories: [],
+      confirmation_key: external ? 'external-tpu' : null,
+    } });
+  });
+  const dialog = await openPrint(page);
+  await dialog.getByRole('button', { name: /Birch/ }).click();
+  await expect(dialog.getByText(/AMS contains PLA/)).toBeVisible();
+  const external = dialog.getByRole('checkbox', { name: 'Use external spool' });
+  await expect(external).toBeVisible();
+  await external.check();
+  const confirm = dialog.getByLabel(/checked the nozzle for Birch/);
+  const submit = dialog.locator('button[type="submit"]');
+  await expect(confirm).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await confirm.check();
+  await external.uncheck();
+  await expect(dialog.getByText(/AMS contains PLA/)).toBeVisible();
+  await external.check();
+  await expect(confirm).not.toBeChecked();
+  await confirm.check();
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  expect(queued).toMatchObject([{ printer_id: 1, use_ams: false, ams_mapping: null, material_confirmation: 'external-tpu' }]);
+  expect(unexpected).toEqual([]);
+});
+
 test('multiple printers use their own AMS slots, confirmations and staggered schedule', async ({ page }) => {
   const { queued, unexpected } = await install(page);
   const dialog = await openPrint(page);

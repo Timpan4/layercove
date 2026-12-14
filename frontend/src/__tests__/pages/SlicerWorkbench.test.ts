@@ -164,6 +164,29 @@ afterEach(() => {
 });
 
 describe('workbench catalog selection', () => {
+  it('keeps all three PLA slots when slicing an unsliced Bambu tape-cutter plate', async () => {
+    const project = plates();
+    project.filename = 'Tapecutter_different_sizes.3mf';
+    project.plates[0].filaments = [];
+    vi.mocked(api.getLibraryFilePlates).mockResolvedValue(project);
+    const filaments = [1, 2, 3].map(slot_id => ({
+      slot_id, type: 'PLA', color: '', used_grams: 0, used_meters: 0, used_in_plate: slot_id === 1,
+    }));
+    vi.spyOn(api, 'getLibraryFileFilamentRequirements').mockResolvedValue({
+      file_id: 42, filename: project.filename, filaments,
+    });
+    const workbench = openWorkbench();
+    await chooseTarget(workbench);
+    await vi.waitFor(() => expect(workbench.filamentSlots).toEqual(filaments));
+    await vi.waitFor(() => expect(workbench.request).toMatchObject({
+      plate: 1,
+      catalog_filament_profile_ids: [20, 20, 20],
+      filament_presets: Array(3).fill({ source: 'local', id: 'filament-20' }),
+    }));
+    workbench.setSelectedPlate(2);
+    await vi.waitFor(() => expect(workbench.request?.catalog_filament_profile_ids).toEqual([21]));
+  });
+
   it('keeps request blocked until physical printer and exact binding are chosen', async () => {
     const workbench = openWorkbench();
     await vi.waitFor(() => expect(workbench.platesQuery.isSuccess).toBe(true));

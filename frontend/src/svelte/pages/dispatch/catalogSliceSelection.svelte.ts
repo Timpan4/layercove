@@ -7,7 +7,6 @@ import {
 import {
   catalogClassification,
   catalogClassifications,
-  catalogFilamentMaterial,
   catalogMaterialWarnings,
   catalogSelectionReadiness,
   pickCatalogFilament,
@@ -114,13 +113,29 @@ export function useCatalogSliceSelection(input: CatalogSelectionInput) {
     return pickCatalogProcess(groups, input.embeddedProcess,
       preferenceProfileId(preferences.data, 'process_profile'), selectedBinding.default_process_profile_id);
   });
-  const filamentChoices = $derived(filamentSlots.map((slot, index) => {
+  const slotChoices = $derived(filamentSlots.map((slot, index) => {
     if (!groups || !selectedBinding) return null;
     if (manualFilaments[index]) return validManual(manualFilaments[index]);
     return pickCatalogFilament(groups, catalogProfiles ?? [],
       rules.data ?? [], selectedBinding, slot, assignments.data ?? [], spoolman.data ?? [],
       preferenceProfileId(preferences.data, 'filament_profile'));
   }));
+
+  // Keep the full Orca slot order while letting a single active material
+  // choice cover redundant, verified-unused slots of the same material.
+  const sharedSlot = $derived.by(() => {
+    const active = filamentSlots.flatMap((slot, i) => slot.used_in_plate === false ? [] : [i]);
+    if (active.length !== 1) return null;
+    const index = active[0];
+    const material = canonicalFilamentType(filamentSlots[index].type);
+    if (!material) return null;
+    return { material, choice: slotChoices[index] };
+  });
+  const mirrorsActiveSlot = $derived(filamentSlots.map(slot => Boolean(
+    sharedSlot && slot.used_in_plate === false && canonicalFilamentType(slot.type) === sharedSlot.material
+  )));
+  const filamentChoices = $derived(slotChoices.map((original, i) =>
+    sharedSlot && mirrorsActiveSlot[i] ? sharedSlot.choice : original));
 
   async function remember(profileId: number, type: 'process' | 'filament') {
     const id = bindingId;
@@ -163,7 +178,7 @@ export function useCatalogSliceSelection(input: CatalogSelectionInput) {
   const filaments = $derived(filamentChoices.map(choice => choice && classificationMap.get(choice.id)));
   const selectedFilamentProfiles = $derived(filamentChoices.map(choice => choice ? profileMap.get(choice.id) : undefined));
   const materialWarnings = $derived(catalogMaterialWarnings(filamentSlots, selectedFilamentProfiles,
-    filaments.map(item => item?.revision_id)));
+    filaments.map(item => item?.revision_id)).filter(warning => !mirrorsActiveSlot[warning.slot - 1]));
   const unconfirmed = $derived(catalogSelectionReadiness({
     binding: selectedBinding, process, filaments, filamentCount: filamentSlots.length, materialWarnings,
     unavailable: Boolean(profiles.error || bindings.error || groupsQuery.error),
@@ -186,10 +201,11 @@ export function useCatalogSliceSelection(input: CatalogSelectionInput) {
 
   const equivalents = $derived(filamentSlots.map((slot, index) => {
     const item = filaments[index];
-    const profile = selectedFilamentProfiles[index];
-    const material = item?.revision_id === profile?.revision_id ? catalogFilamentMaterial(profile) : '';
-    if (!item || !selectableCatalogProfile(item) || !material || material !== canonicalFilamentType(slot.type)
-      || slot.used_in_plate === false) return [];
+    // Group by the original material so a replacement can be applied across
+    // matching slots without touching other materials in the project.
+    const material = canonicalFilamentType(slot.type);
+    if (!item || !selectableCatalogProfile(item) || !material || slot.used_in_plate === false
+      || item.revision_id !== selectedFilamentProfiles[index]?.revision_id) return [];
     return filamentSlots.flatMap((candidate, i) => candidate.used_in_plate !== false
       && canonicalFilamentType(candidate.type) === material && filamentChoices[i]?.id !== item.profile_id ? [i] : []);
   }));
@@ -258,6 +274,7 @@ export function useCatalogSliceSelection(input: CatalogSelectionInput) {
     get allClassifications() { return allClassifications; },
     get processChoice() { return processChoice; },
     get filamentChoices() { return filamentChoices; },
+    get sharedMaterial() { return sharedSlot?.material; },
     get selectedPrinterPreset() { return selectedPrinterPreset; },
     get selectedPrinterProfile() { return selectedPrinterProfile; },
     get selectedFilamentProfiles() { return selectedFilamentProfiles; },

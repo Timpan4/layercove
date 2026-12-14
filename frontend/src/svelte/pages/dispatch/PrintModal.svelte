@@ -70,6 +70,10 @@
   const fleet = printerData(() => initialSelectedPrinterIds?.length && selected.length ? [] : printers, () => selected);
   const singlePrinter = $derived(selected.length === 1 ? printerById.get(selected[0]) : undefined);
   const byModel = $derived(assignmentMode === 'model');
+  let externalSpool = $state(false);
+  const canChooseSpool = $derived(!editing && !byModel && singlePrinter?.provider === 'bambu'
+    && singlePrinter.capabilities?.ams !== false);
+  const useAms = $derived(item?.use_ams ?? !(canChooseSpool && externalSpool));
   const dualNozzle = $derived(byModel ? ['H2D', 'H2DPRO', 'H2C', 'X2D'].includes((targetModel ?? '').toUpperCase().replace(/[\s-]/g, ''))
     : selected.some(id => printerById.get(id)?.nozzle_count === 2));
 
@@ -112,6 +116,7 @@
 
   function selectPrinters(ids: number[]) {
     selected = ids;
+    externalSpool = false;
     manual = {};
     custom = {};
     confirmations = {};
@@ -141,7 +146,7 @@
     || plateQuery.loading || requirements.loading || (!byModel && selected.some(id =>
       !fleet.statuses.has(id) || !fleet.inventory.has(id) || fleet.refreshing.has(id))));
   function mappingFor(id: number) {
-    if (item?.use_ams === false) return null;
+    if (!useAms) return null;
     const printer = printerById.get(id);
     if (printer?.capabilities?.ams === false || (!printer?.capabilities && printer?.provider === 'moonraker')) return undefined;
     return mappings.get(id)?.mapping;
@@ -157,7 +162,7 @@
         ...source, printer_id: id, plate_id: plate,
         target_model: byModel ? targetModel : null, target_location: byModel ? targetLocation : null,
         ams_mapping: id === null ? undefined : mappingFor(id),
-        use_ams: item?.use_ams ?? true, nozzle_mapping: item?.nozzle_mapping,
+        use_ams: useAms, nozzle_mapping: item?.nozzle_mapping,
       };
       return { label, request, key: JSON.stringify(request) };
     }));
@@ -329,7 +334,18 @@
           </p>
         </div>
       {/if}
-      {#if !byModel && singlePrinter && singleMapping?.status && singleMapping.rows.length && !unavailable && item?.use_ams !== false && singleCheck?.supports_ams !== false}
+      {#if canChooseSpool}
+        <label class="flex items-center gap-2 cursor-pointer text-sm py-2">
+          <input type="checkbox" class="accent-bambu-green" checked={externalSpool} disabled={pending}
+            onchange={event => {
+              externalSpool = event.currentTarget.checked;
+              confirmations = {};
+              force = {};
+            }} />
+          Use external spool
+        </label>
+      {/if}
+      {#if !byModel && singlePrinter && singleMapping?.status && singleMapping.rows.length && !unavailable && useAms && singleCheck?.supports_ams !== false}
         {#key singlePrinter.id}
           <FilamentMapping printerId={singlePrinter.id} mapping={singleMapping} {fleet} {labels} bind:manual bind:force
             externalSpool={singleCheck?.external_spool} materialUnknown={singleCheck?.material_unknown}
@@ -357,7 +373,7 @@
           {:else}
             <div class="p-3 space-y-2 rounded-lg bg-bambu-dark-secondary text-sm">
               <h4 class="font-medium">{check.external_spool ? 'External spool' : 'Filament and nozzle'} · {target.label}</h4>
-              {#if !check.supports_ams || item?.use_ams === false}
+              {#if !check.supports_ams || !useAms}
                 {#each check.filaments as filament}
                   <p>Required material: <span>{filament.type || 'Unknown'}</span></p>
                 {/each}
