@@ -253,6 +253,7 @@
     </fieldset>
 
     {#each visibleSlots as { slot, index } (index)}
+      {@const materialId = `${id}-material-${index}`}
       {@const selected = selection.selectedFilamentProfiles[index]}
       {@const choice = selection.filamentChoices[index]}
       {@const count = selection.equivalentFilamentSlotCounts[index]}
@@ -260,11 +261,12 @@
       {@const canFilter = !term && materialType && compatible.length > 0 && compatible.length < candidates.length}
       {@const sections = groupFilamentCandidates(canFilter && !showAll ? compatible : candidates, materialType, selection.loadedFilamentMaterials)}
       <div>
-        <fieldset data-profile="filament" tabindex="-1" class="rounded border border-bambu-dark-tertiary p-2">
+        <fieldset data-profile="filament" tabindex="-1" aria-describedby={slot.type ? materialId : undefined}
+          class="rounded border border-bambu-dark-tertiary p-2">
           <legend class="px-1 text-xs font-medium text-white">
             {filamentSlots.length === 1 ? 'Filament profile' : `Filament ${index + 1}`}
           </legend>
-          {#if slot.type}<p class="text-xs text-bambu-gray">File material: {slot.type}</p>{/if}
+          {#if slot.type}<p id={materialId} class="text-xs text-bambu-gray">File material: {slot.type}</p>{/if}
           <p class="mb-1 break-words text-xs text-white" aria-live="polite">Selected: {selected?.display_name ?? 'None'}</p>
           {#if !canonicalFilamentType(slot.type) && !choice}
             <p class="mb-1 break-words text-xs text-amber-300">{$t('slicerReadiness.chooseFilamentSource')}</p>

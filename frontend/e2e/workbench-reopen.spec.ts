@@ -715,6 +715,10 @@ for (const { width, source, replacement, active } of [
     await page.getByLabel('Physical printer', { exact: true }).selectOption('1');
     await page.getByLabel('Exact slicer binding').selectOption('5');
     await expect(page.getByRole('radio', { name: /Basic / })).toHaveCount(active);
+    for (let slot = 1; slot <= active; slot++) {
+      await expect(page.getByRole('group', { name: `Filament ${slot}`, exact: true }))
+        .toHaveAccessibleDescription(`File material: ${source}`);
+    }
     await expect(page.getByRole('radio', { name: /Voron / })).toHaveCount(0);
     const alternative = page.getByRole('radio', { name: new RegExp(`Generic ${replacement}`) });
     await expect(alternative).toHaveCount(active);
