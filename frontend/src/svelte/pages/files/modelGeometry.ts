@@ -491,7 +491,15 @@ function createGeometryFromMesh(mesh: MeshData): THREE.BufferGeometry {
   }
 
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setIndex(mesh.triangles);
+  // Swapping Y and Z reverses handedness. Restore outward-facing triangles
+  // without mutating the source mesh shared by instances and plate changes.
+  const indices = mesh.triangles.slice();
+  for (let i = 0; i < indices.length; i += 3) {
+    const second = indices[i + 1];
+    indices[i + 1] = indices[i + 2];
+    indices[i + 2] = second;
+  }
+  geometry.setIndex(indices);
 
   // Compute normals
   geometry.computeVertexNormals();

@@ -683,3 +683,59 @@ test('returning to a translated plate frames its restored geometry', async ({ pa
   await plate.click();
   await expect.poll(centerPixel).toEqual(centered);
 });
+
+for (const { width, source, replacement, active } of [
+  { width: 1280, source: 'PLA', replacement: 'PETG', active: 2 },
+  { width: 390, source: 'PLA', replacement: 'TPU', active: 1 },
+  { width: 1280, source: 'PETG', replacement: 'ASA', active: 1 },
+]) {
+  test(`Bambu setup overrides ${source} with ${replacement} at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const fixture = await installFixture(page, { fresh: true });
+    const profiles = ['Fine', `Elegoo ${source}`, `Basic ${source}`, `Voron ${source}`, `Generic ${replacement}`].map((display_name, i) => ({
+      profile_id: i + 2, revision_id: i + 12, source: 'local', remote_profile_id: String(i + 2),
+      profile_type: i ? 'filament' : 'process', display_name, compatibility_metadata: i ? { filament_type: i === 4 ? replacement : source } : {},
+      classification: { group: i === 3 ? 'other_installed_printers' : 'selected_printer', selectable: i !== 3,
+        auto_selectable: i !== 3, acknowledgement_required: false, reason_codes: [], reason_details: [] },
+    }));
+    await page.route('**/api/**', async route => {
+      const path = new URL(route.request().url()).pathname.replace(/\/$/, '');
+      if (path.endsWith('/printers')) return route.fulfill({ json: [{ id: 1, name: 'Douglas', provider: 'bambu', is_active: true }] });
+      if (path.endsWith('/slicer/catalog/profiles')) return route.fulfill({ json: [{ ...profiles[0], profile_id: 1, revision_id: 11, profile_type: 'printer', remote_profile_id: '1' }, ...profiles] });
+      if (path.endsWith('/classification')) return route.fulfill({ json: {
+        selected_printer: profiles.filter(p => p.classification.selectable), other_installed_printers: [profiles[3]], unclassified: [], incompatible: [],
+      } });
+      if (path.endsWith('/filament-requirements')) return route.fulfill({ json: {
+        filaments: [1, 2, 3].map(slot_id => ({ slot_id, type: source, color: '', used_in_plate: slot_id <= active })),
+      } });
+      await route.fallback();
+    });
+    await page.goto('/slicer/workbench?library_file=42');
+    await page.getByRole('button', { name: 'Print setup', exact: true }).click();
+    await page.getByLabel('Physical printer', { exact: true }).selectOption('1');
+    await page.getByLabel('Exact slicer binding').selectOption('5');
+    await expect(page.getByRole('radio', { name: /Basic / })).toHaveCount(active);
+    for (let slot = 1; slot <= active; slot++) {
+      await expect(page.getByRole('group', { name: `Filament ${slot}`, exact: true }))
+        .toHaveAccessibleDescription(`File material: ${source}`);
+    }
+    await expect(page.getByRole('radio', { name: /Voron / })).toHaveCount(0);
+    const alternative = page.getByRole('radio', { name: new RegExp(`Generic ${replacement}`) });
+    await expect(alternative).toHaveCount(active);
+    await alternative.first().check();
+    if (active > 1) {
+      await expect(alternative.last()).not.toBeChecked();
+      await page.getByRole('button', { name: /Apply Generic/ }).click();
+      await expect(alternative.last()).toBeChecked();
+    }
+    await expect(page.getByRole('button', { name: 'Slice plate', exact: true, includeHidden: true })).toBeDisabled();
+    await page.getByRole('checkbox', { name: new RegExp(`${source}.*${replacement}`) }).check();
+    await page.getByRole('button', { name: /Show all filament profiles/ }).first().click();
+    await expect(page.getByRole('radio', { name: /Voron / }).first()).toBeDisabled();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.getByRole('button', { name: 'Slice plate', exact: true }).click();
+    await expect.poll(() => fixture.sliceRequest).toMatchObject({
+      destination_artifact_kind: 'bambu_3mf', catalog_filament_profile_ids: active === 1 ? [6, 6, 6] : [6, 6, 3],
+    });
+  });
+}

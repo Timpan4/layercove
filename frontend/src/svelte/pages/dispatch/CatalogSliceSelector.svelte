@@ -57,9 +57,10 @@
     }
     if (selection.selectionReadiness.state === 'ready') {
       const filaments = selection.filamentChoices
+        .filter((_, i) => filamentSlots[i]?.used_in_plate !== false)
         .map((choice) => selection.allClassifications.find((item) => item.profile_id === choice?.id)?.display_name)
         .filter(Boolean);
-      return t('slicerReadiness.ready', { printer: printer.name, filament: filaments.join(', ') });
+      return t('slicerReadiness.ready', { printer: printer.name, filament: [...new Set(filaments)].join(', ') });
     }
     if (selection.selectionReadiness.state === 'acknowledgement_required') return t('slicerReadiness.confirmWarning');
     const [reason] = reasons;
@@ -98,13 +99,13 @@
   let { selection, filamentSlots, disabled = false }: CatalogSliceSelectorProps = $props();
   const id = $props.id();
   let search = $state('');
+  let showAll = $state(false);
   let editingSlot = $state<number | null>(null);
   const term = $derived(search.trim());
   const selectedPrinter = $derived(selection.activePrinters.find(p => p.id === selection.printerId));
   const otherReasons = $derived(selection.acknowledgementReasons.filter(
     reason => reason !== 'material_mismatch' && reason !== 'material_unverified'
   ));
-  const firstPendingSlot = $derived(Math.max(1, filamentSlots.findIndex((_, i) => !selection.filamentChoices[i]) + 1));
   const displayedReadiness = $derived(displayedSlicerReadiness(selection.selectionReadiness.state, selection.selectionReadiness.reason_codes));
   const readinessTone = $derived(displayedReadiness === 'blocked' ? 'border-red-500/40 text-red-300'
     : displayedReadiness === 'ready' ? 'border-green-500/30 text-green-300' : 'border-amber-400/40 text-amber-300');
@@ -118,6 +119,13 @@
     const item = profiles.get(profile.profile_id);
     return { profile, material: catalogFilamentMaterial(item?.revision_id === profile.revision_id ? item : undefined) };
   }));
+  const compatible = $derived(candidates.filter(({ profile }) => filamentCompatibility(profile) === 'compatible'));
+  const slots = $derived(filamentSlots.map((slot, index) => ({ slot, index })));
+  const unusedSlots = $derived(slots.filter(({ slot, index }) =>
+    slot.used_in_plate === false && (selection.sharedMaterial === canonicalFilamentType(slot.type)
+      || (selection.filamentChoices[index] && !selection.materialWarnings.some(warning => warning.slot === index + 1)))));
+  const visibleSlots = $derived(slots.filter(item => !unusedSlots.includes(item)));
+  const firstPendingSlot = $derived((visibleSlots.find(({ index }) => !selection.filamentChoices[index])?.index ?? 0) + 1);
 
   const compatibilityLabel = $derived({
     compatible: $t('slicerReadiness.rowCompatible'),
@@ -150,8 +158,8 @@
         <input type="radio" name="{id}-process" checked={selectedProcess?.profile_id === profile.profile_id}
           disabled={locked} onchange={() => selection.chooseProcess(profile)} />
         <span class="min-w-0 flex-1 break-words">
-          <span class="block">{@render matchedName(profile.display_name)} · {profile.source}</span>
-          {#if profile.classification.reason_details.length}
+          <span class="block">{@render matchedName(profile.display_name)} · {$t(sourceTierKey[profile.source])}</span>
+          {#if profile.classification.reason_details.length && (locked || profile.classification.acknowledgement_required)}
             <span class={group === 'unclassified' ? 'text-amber-300' : 'text-bambu-gray'}>
               {group === 'unclassified' ? 'Manual confirmation required · ' : ''}
               {profile.classification.reason_details.join(', ')}
@@ -244,16 +252,21 @@
       </div>
     </fieldset>
 
-    {#each filamentSlots as slot, index}
+    {#each visibleSlots as { slot, index } (index)}
+      {@const materialId = `${id}-material-${index}`}
       {@const selected = selection.selectedFilamentProfiles[index]}
       {@const choice = selection.filamentChoices[index]}
       {@const count = selection.equivalentFilamentSlotCounts[index]}
-      {@const sections = groupFilamentCandidates(candidates, canonicalFilamentType(slot.type), selection.loadedFilamentMaterials)}
+      {@const materialType = canonicalFilamentType(slot.type)}
+      {@const canFilter = !term && materialType && compatible.length > 0 && compatible.length < candidates.length}
+      {@const sections = groupFilamentCandidates(canFilter && !showAll ? compatible : candidates, materialType, selection.loadedFilamentMaterials)}
       <div>
-        <fieldset data-profile="filament" tabindex="-1" class="rounded border border-bambu-dark-tertiary p-2">
+        <fieldset data-profile="filament" tabindex="-1" aria-describedby={slot.type ? materialId : undefined}
+          class="rounded border border-bambu-dark-tertiary p-2">
           <legend class="px-1 text-xs font-medium text-white">
-            {filamentSlots.length === 1 ? 'Filament profile' : `Filament ${index + 1} · ${slot.type || 'unknown material'}`}
+            {filamentSlots.length === 1 ? 'Filament profile' : `Filament ${index + 1}`}
           </legend>
+          {#if slot.type}<p id={materialId} class="text-xs text-bambu-gray">File material: {slot.type}</p>{/if}
           <p class="mb-1 break-words text-xs text-white" aria-live="polite">Selected: {selected?.display_name ?? 'None'}</p>
           {#if !canonicalFilamentType(slot.type) && !choice}
             <p class="mb-1 break-words text-xs text-amber-300">{$t('slicerReadiness.chooseFilamentSource')}</p>
@@ -267,7 +280,7 @@
                   {@const reasonId = `${id}-${index}-${profile.profile_id}`}
                   {@const reason = filamentReason($t, profile)}
                   {@const compatibility = filamentCompatibility(profile)}
-                  {@const locked = disabled || slot.used_in_plate === false || compatibility === 'other_printer' || compatibility === 'incompatible'}
+                  {@const locked = disabled || compatibility === 'other_printer' || compatibility === 'incompatible'}
                   <label title={reason || undefined} class="flex items-start gap-2 rounded px-1 py-1 text-xs {locked ? 'text-bambu-gray/60' : 'text-white'}">
                     <input type="radio" name="{id}-filament-{index}" checked={choice?.id === profile.profile_id}
                       disabled={locked} aria-describedby={reason ? reasonId : undefined}
@@ -288,12 +301,18 @@
               <p class="text-xs text-bambu-gray">No profiles</p>
             {/each}
           </div>
+          {#if canFilter}
+            <button type="button" class="mt-1 text-xs text-bambu-green underline"
+              aria-expanded={showAll} onclick={() => showAll = !showAll}>
+              {showAll ? 'Show compatible profiles only' : `Show all filament profiles (${candidates.length})`}
+            </button>
+          {/if}
         </fieldset>
         {#if selected}
           {#if count > 0}
             <button type="button" {disabled} class="mt-1 text-xs text-bambu-green underline disabled:opacity-40"
               onclick={() => selection.applyFilamentToEquivalentSlots(index)}>
-              Apply {selected.display_name} to {count} other {slot.type} slots
+              Apply {selected.display_name} to {count} other {slot.type} {count === 1 ? 'slot' : 'slots'}
             </button>
           {/if}
           <button type="button" disabled={disabled || slot.used_in_plate === false}
@@ -309,6 +328,9 @@
         {/if}
       </div>
     {/each}
+    {#if unusedSlots.length}
+      <p class="text-xs text-bambu-gray">Unused slots on this plate: {unusedSlots.map(({ slot, index }) => slot.slot_id ?? index + 1).join(', ')}</p>
+    {/if}
   {/if}
   {#if selection.error}
     <p role="alert" class="text-xs text-red-400">{selection.error.message}</p>
