@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build and test a separate Compose project. Never stop the production stack.
 set -euo pipefail
+source "$(dirname "$0")/scripts/heavy-lock.sh"
 cd "$(dirname "$0")"
 
 build=true
@@ -45,8 +46,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if $fresh; then services=(--no-cache "${services[@]}"); fi
-"${compose[@]}" build "${services[@]}"
+options=()
+if $fresh; then options=(--no-cache); fi
+# Compose would build these together, with two full Rust compiles at once.
+for service in "${services[@]}"; do
+    "${compose[@]}" build "${options[@]}" "$service"
+done
 if $build; then
     "${compose[@]}" run --rm --no-deps -T integration sh -es <<'CHECK'
         test -x /app/layercove-rs
