@@ -1,6 +1,5 @@
 use super::*;
-use pbkdf2::pbkdf2_hmac_array;
-use sha2::Sha256;
+use openssl::{hash::MessageDigest, pkcs5::pbkdf2_hmac};
 use tokio::sync::Semaphore;
 
 const ROUNDS: u32 = 29_000; // Passlib's pbkdf2_sha256 work factor.
@@ -32,9 +31,20 @@ async fn derive(password: &str, salt: Vec<u8>, rounds: u32) -> ApiResult<[u8; 32
     let password = password.to_owned();
     tokio::task::spawn_blocking(move || {
         let _permits = (admitted, permit);
-        pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), &salt, rounds)
+        // OpenSSL stays fast in unoptimized builds. A generic Rust
+        // implementation is compiled with this crate and dominated the tests.
+        let mut key = [0; 32];
+        pbkdf2_hmac(
+            password.as_bytes(),
+            &salt,
+            rounds as usize,
+            MessageDigest::sha256(),
+            &mut key,
+        )
+        .map(|()| key)
     })
     .await
+    .map_err(|_| ApiError::internal("Password processing failed"))?
     .map_err(|_| ApiError::internal("Password processing failed"))
 }
 
