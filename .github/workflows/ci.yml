@@ -190,6 +190,9 @@ jobs:
     name: Docker Build
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
     env:
       COMPOSE_FILE: docker-compose.test.yml:docker-compose.ci.yml
       LAYERCOVE_URL: http://127.0.0.1:8001
@@ -255,6 +258,34 @@ jobs:
       - name: Run E2E tests against integration container
         working-directory: frontend
         run: bun run test:e2e
+
+      # Scan the image built above instead of compiling it again in the
+      # security workflow. An advisory database outage must not block publishing.
+      - name: Scan the production image with Trivy
+        id: trivy
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          docker save layercove:test --output "$RUNNER_TEMP/layercove-test.tar"
+          docker run --rm \
+            -v "$RUNNER_TEMP:/scan" \
+            -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            -v "$PWD:/workspace" \
+            docker.io/aquasec/trivy:0.72.0 image \
+            --skip-version-check \
+            --timeout 15m \
+            --input /scan/layercove-test.tar \
+            --format sarif \
+            --output /workspace/trivy-results.sarif \
+            --severity CRITICAL,HIGH,MEDIUM
+
+      - name: Upload Trivy results to GitHub Security
+        if: steps.trivy.outcome == 'success'
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
 
       - name: Upload E2E report
         if: always()
