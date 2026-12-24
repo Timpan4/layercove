@@ -22,13 +22,22 @@ jobs:
     name: Rust minimum version
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Overrides rust-toolchain.toml for Cargo and the cache key.
+      RUSTUP_TOOLCHAIN: 1.99.0
     steps:
       - uses: actions/checkout@v6
+      - name: Install Rust 1.99
+        run: rustup toolchain install 1.99.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: minimum
+          # Pull requests read main's cache. Writing one each would exhaust the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check the locked workspace on Rust 1.99
         working-directory: rust
-        run: |
-          rustup toolchain install 1.99.0 --profile minimal
-          cargo +1.99.0 check --workspace --locked --all-targets
+        run: cargo check --workspace --locked --all-targets
 
   rust:
     name: Rust service
@@ -55,6 +64,13 @@ jobs:
 
       - name: Install Rust toolchain
         run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: stable
+          # Pull requests read main's cache. Writing one each would exhaust the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install camera and label test dependencies
         run: |
@@ -246,11 +262,20 @@ jobs:
       - name: Test integration endpoints
         run: bun deploy/smoke-test.mjs
 
+      - name: Install Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          # Reuse the dependencies saved by the Rust service job.
+          shared-key: stable
+          save-if: false
+
       - name: Build isolated Rust API fixtures for Playwright
         working-directory: rust
-        run: |
-          rustup toolchain install
-          cargo build --locked --example browser-fixture
+        run: cargo build --locked --example browser-fixture
 
       - name: Run E2E tests against integration container
         working-directory: frontend
