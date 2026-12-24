@@ -18,8 +18,35 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The merge commit's first parent is the pull request's base.
+          fetch-depth: 2
+      - id: filter
+        name: Check for changes that can affect the Rust service
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          rust=true
+          if [[ "$EVENT" == pull_request ]] &&
+            git diff --quiet HEAD^1 HEAD -- rust gcode_viewer Dockerfile Dockerfile.test .dockerignore .github/workflows/ci.yml; then
+            rust=false
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+  # Pull requests that leave the service alone skip these two jobs. Every push
+  # to main still runs them, and publishing requires that run to succeed.
   rust-minimum:
     name: Rust minimum version
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -32,6 +59,8 @@ jobs:
 
   rust:
     name: Rust service
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
