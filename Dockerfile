@@ -13,10 +13,20 @@ WORKDIR /app/rust
 # another channel and development components during the build.
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/.cargo/config.toml ./.cargo/config.toml
-COPY rust/layercove-rs/Cargo.toml rust/layercove-rs/openapi.json ./layercove-rs/
+COPY rust/layercove-rs/Cargo.toml ./layercove-rs/
+ARG CARGO_BUILD_JOBS
+# Compile the locked dependencies against an empty crate, in a layer that
+# survives source changes. Clean the placeholder so its newer timestamps
+# cannot make Cargo treat the real sources as already built.
+RUN mkdir layercove-rs/src \
+    && echo 'fn main() {}' > layercove-rs/src/main.rs \
+    && touch layercove-rs/src/lib.rs \
+    && cargo build --locked --release --bin layercove-rs \
+    && cargo clean --locked --release --package layercove-rs \
+    && rm -r layercove-rs/src
+COPY rust/layercove-rs/openapi.json ./layercove-rs/
 COPY rust/layercove-rs/migrations/ ./layercove-rs/migrations/
 COPY rust/layercove-rs/src/ ./layercove-rs/src/
-ARG CARGO_BUILD_JOBS
 RUN cargo build --locked --release --bin layercove-rs
 
 FROM docker.io/library/debian:trixie-slim AS runtime
