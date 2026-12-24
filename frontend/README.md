@@ -47,4 +47,4 @@ Playwright runs against a live server, `http://localhost:8001` by default:
 LAYERCOVE_URL=http://localhost:8001 bun run test:e2e
 ```
 
-Each run writes `playwright-report/`, plus a trace on failure. To use an external CDP browser such as [Obscura](https://github.com/h4ckf0r0day/obscura), set `E2E_CDP_URL`. See [AGENTS.md](../AGENTS.md#testing) for its current limitations.
+Each run writes `playwright-report/`, plus a trace of the retry on failure. To use an external CDP browser such as [Obscura](https://github.com/h4ckf0r0day/obscura), set `E2E_CDP_URL`. See [AGENTS.md](../AGENTS.md#testing) for its current limitations.
