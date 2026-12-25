@@ -416,3 +416,57 @@ async fn rolling_releases_can_serve_either_versions_lazy_chunks() {
     assert_eq!(missing.status(), 404);
     stop(b).await;
 }
+
+// Written against these failures: a client that did not ask gets gzip, a body
+// does not survive the round trip, a cache serves gzip to the wrong client,
+// images and small replies waste CPU, and a byte range loses its meaning.
+#[cfg(unix)]
+#[tokio::test]
+async fn text_is_compressed_only_for_clients_that_accept_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("static");
+    std::fs::create_dir_all(assets.join("assets")).unwrap();
+    let script = "export const answer = 42;\n".repeat(4000);
+    std::fs::write(assets.join("index.html"), "small").unwrap();
+    std::fs::write(assets.join("assets/app.js"), &script).unwrap();
+    std::fs::write(assets.join("assets/photo.png"), vec![0; 50_000]).unwrap();
+    let (child, base) = start(dir.path(), &assets, false).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let get = async |path: &str, headers: &[(&str, &str)]| {
+        let mut request = client.get(format!("{base}{path}"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await.unwrap();
+        let headers = response.headers().clone();
+        (headers, response.bytes().await.unwrap())
+    };
+    let gzip = ("accept-encoding", "gzip, br");
+    for path in ["/assets/app.js", "/openapi.json"] {
+        let (headers, plain) = get(path, &[]).await;
+        assert!(!headers.contains_key("content-encoding"), "{path}");
+        let (headers, packed) = get(path, &[gzip]).await;
+        assert_eq!(headers["content-encoding"], "gzip", "{path}");
+        assert!(
+            headers["vary"]
+                .to_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("accept-encoding"),
+            "{path}"
+        );
+        assert!(packed.len() * 4 < plain.len(), "{path} {}", packed.len());
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&packed[..]), &mut body)
+            .unwrap();
+        assert_eq!(body, plain, "{path}");
+    }
+    for path in ["/", "/assets/photo.png", "/api/v1/auth/status"] {
+        let (headers, _) = get(path, &[gzip]).await;
+        assert!(!headers.contains_key("content-encoding"), "{path}");
+    }
+    let (headers, part) = get("/assets/app.js", &[gzip, ("range", "bytes=0-9")]).await;
+    assert!(!headers.contains_key("content-encoding"));
+    assert_eq!(part, script.as_bytes()[..10]);
+    stop(child).await;
+}

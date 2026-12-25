@@ -6,7 +6,7 @@ use crate::{ApiError, ApiResult, App, auth};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Version, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -14,7 +14,14 @@ use laravel::{Application, http::middleware::LimitUploads};
 use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tower::ServiceExt;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::{
+    CompressionLevel,
+    compression::{
+        CompressionLayer,
+        predicate::{Predicate, SizeAbove},
+    },
+    services::{ServeDir, ServeFile},
+};
 
 fn api(r: &mut laravel::routing::Router) {
     auth::routes(r);
@@ -212,7 +219,39 @@ pub async fn router(app: App) -> ApiResult<Router> {
         )
         .route("/ready", get(ready))
         .fallback(dispatch)
+        .layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Fastest)
+                .compress_when(SizeAbove::new(1024).and(compressible)),
+        )
         .with_state(web))
+}
+
+/// Compress only complete text documents. Live streams must not be buffered,
+/// downloads keep the length their progress bars rely on, and responses that
+/// set a session cookie never mix a secret with compressible content.
+fn compressible(
+    _: StatusCode,
+    _: Version,
+    headers: &HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    let kind = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default();
+    matches!(
+        kind.trim(),
+        "application/json"
+            | "application/manifest+json"
+            | "application/javascript"
+            | "text/javascript"
+            | "text/css"
+            | "text/html"
+            | "image/svg+xml"
+    ) && !headers.contains_key(header::CONTENT_DISPOSITION)
+        && !headers.contains_key(header::SET_COOKIE)
 }
 
 async fn ready(State(web): State<Web>) -> ApiResult<Json<serde_json::Value>> {
