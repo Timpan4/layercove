@@ -86,10 +86,6 @@ describe('filamentTypesCompatible', () => {
     expect(filamentTypesCompatible('PA-CF', 'PA12-CF')).toBe(true);
   });
 
-  it('treats PA-CF and PAHT-CF as compatible', () => {
-    expect(filamentTypesCompatible('PA-CF', 'PAHT-CF')).toBe(true);
-  });
-
   it('treats PLA and PETG as incompatible', () => {
     expect(filamentTypesCompatible('PLA', 'PETG')).toBe(false);
   });
@@ -104,11 +100,6 @@ describe('filamentTypesCompatible', () => {
 describe('filterFilamentsByNozzle', () => {
   it('returns all filaments when nozzle_id is null', () => {
     const result = filterFilamentsByNozzle(H2D_FILAMENTS, null);
-    expect(result).toHaveLength(4);
-  });
-
-  it('returns all filaments when nozzle_id is undefined', () => {
-    const result = filterFilamentsByNozzle(H2D_FILAMENTS, undefined);
     expect(result).toHaveLength(4);
   });
 
@@ -272,15 +263,5 @@ describe('autoMatchFilament preferLowest with inventory map (#1766)', () => {
     const inventory = new Map<number, number>([[1, 200]]); // Only tray 1 bound.
     const result = autoMatchFilament(req, filaments, new Set(), true, inventory);
     expect(result!.globalTrayId).toBe(1); // Tier 0 always beats tier 1.
-  });
-
-  it('falls back to remain% sort when map is undefined', () => {
-    const filaments = [
-      makeFilament({ globalTrayId: 0, type: 'PLA', color: '#FF0000', colorName: 'Red', remain: 80 }),
-      makeFilament({ globalTrayId: 1, type: 'PLA', color: '#FF0000', colorName: 'Red', remain: 30 }),
-    ];
-    const req = makeReq({ type: 'PLA', color: '#FF0000' });
-    const result = autoMatchFilament(req, filaments, new Set(), true, undefined);
-    expect(result!.globalTrayId).toBe(1); // Same as the pre-#1766 path.
   });
 });

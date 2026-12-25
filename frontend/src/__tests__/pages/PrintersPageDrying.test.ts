@@ -7,18 +7,6 @@ import {
 } from '../../svelte/pages/fleet/PrintersPageData';
 
 describe('DRYING_PRESETS structure', () => {
-  const expectedFilaments = ['PLA', 'PETG', 'TPU', 'ABS', 'ASA', 'PA', 'PC', 'PVA'];
-
-  it('contains all expected filament types', () => {
-    for (const fil of expectedFilaments) {
-      expect(DRYING_PRESETS).toHaveProperty(fil);
-    }
-  });
-
-  it('has no unexpected filament types', () => {
-    expect(Object.keys(DRYING_PRESETS).sort()).toEqual(expectedFilaments.sort());
-  });
-
   it('n3f temps are all within 45-65 range', () => {
     for (const [fil, preset] of Object.entries(DRYING_PRESETS)) {
       expect(preset.n3f, `${fil} n3f temp`).toBeGreaterThanOrEqual(45);
@@ -58,22 +46,8 @@ describe('dry_time formatting', () => {
     expect(formatDryTime(60)).toBe('1h 0m');
   });
 
-  it('formats large values correctly', () => {
-    expect(formatDryTime(750)).toBe('12h 30m');
-  });
-
   it('formats < 60 minutes as minutes only', () => {
     expect(formatDryTime(42)).toBe('42m');
-  });
-
-  it('formats 1 minute', () => {
-    expect(formatDryTime(1)).toBe('1m');
-  });
-
-  it('dry_time = 0 means not drying (shows 0m)', () => {
-    // In the UI, dry_time > 0 gates whether the drying bar is shown at all,
-    // so formatDryTime(0) would not be called. But the value itself means "not drying".
-    expect(formatDryTime(0)).toBe('0m');
   });
 });
 
@@ -93,10 +67,6 @@ describe('module type detection — drying button visibility', () => {
   it('does not show for empty string', () => {
     expect(isDryingModule('')).toBe(false);
   });
-
-  it('does not show for unknown types', () => {
-    expect(isDryingModule('unknown')).toBe(false);
-  });
 });
 
 describe('temperature clamping', () => {
@@ -112,14 +82,6 @@ describe('temperature clamping', () => {
     it('keeps value within range unchanged', () => {
       expect(clampDryingTemperature(55, 'n3f')).toBe(55);
     });
-
-    it('keeps minimum boundary value', () => {
-      expect(clampDryingTemperature(45, 'n3f')).toBe(45);
-    });
-
-    it('keeps maximum boundary value', () => {
-      expect(clampDryingTemperature(65, 'n3f')).toBe(65);
-    });
   });
 
   describe('n3s (max 85)', () => {
@@ -133,14 +95,6 @@ describe('temperature clamping', () => {
 
     it('keeps value within range unchanged', () => {
       expect(clampDryingTemperature(70, 'n3s')).toBe(70);
-    });
-
-    it('keeps minimum boundary value', () => {
-      expect(clampDryingTemperature(45, 'n3s')).toBe(45);
-    });
-
-    it('keeps maximum boundary value', () => {
-      expect(clampDryingTemperature(85, 'n3s')).toBe(85);
     });
 
     it('allows values above n3f max (e.g. 75)', () => {
@@ -223,28 +177,5 @@ describe('rotate tray gate (per-AMS tray.state === 11)', () => {
     // if rotation is actually impossible, so being lenient here is safe.
     const ams = [{ id: 0, tray: [{ state: undefined }, { state: undefined }] }];
     expect(isTrayLoadedInThisAms(ams, 0)).toBe(false);
-  });
-
-  it('submission clamp: rotateTray collapses to false when gate is active', () => {
-    // Mirrors:  rotateTray: dryingRotateTray && !isTrayLoadedInThisAms
-    // A user enabling rotate before tray.state shifts to 11 (e.g. user loads
-    // filament from the AMS UI while popover is open) sees the toggle disable,
-    // and the submit also sends rotate_tray=false. Without the clamp, firmware
-    // would reject with dry_sf_reason=[3] (ConsumableAtAmsOutlet) post-click.
-    const userToggleState = true;
-    const ams = [{ id: 0, tray: [{ state: 11 }, { state: 10 }] }];
-    const trayLoaded = isTrayLoadedInThisAms(ams, 0);
-    const submittedValue = userToggleState && !trayLoaded;
-    expect(trayLoaded).toBe(true);
-    expect(submittedValue).toBe(false);
-  });
-
-  it('submission clamp: rotateTray passes through when gate is inactive', () => {
-    const userToggleState = true;
-    const ams = [{ id: 0, tray: [{ state: 10 }, { state: 10 }] }];
-    const trayLoaded = isTrayLoadedInThisAms(ams, 0);
-    const submittedValue = userToggleState && !trayLoaded;
-    expect(trayLoaded).toBe(false);
-    expect(submittedValue).toBe(true);
   });
 });

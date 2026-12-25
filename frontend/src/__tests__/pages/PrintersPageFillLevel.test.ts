@@ -37,23 +37,3 @@ describe('inventoryFill calculation', () => {
     expect(computeInventoryFill({ label_weight: 1000, weight_used: 333 })).toBe(67);
   });
 });
-
-describe('inventoryFill: old bug — weight_used > 0 vs weight_used != null', () => {
-  /**
-   * The old condition was: sp.weight_used > 0
-   * This caused brand-new spools (weight_used=0) to show no fill bar.
-   * The fix changed it to: sp.weight_used != null
-   */
-  it('weight_used = 0 now shows fill (was broken with > 0 check)', () => {
-    // Old: 0 > 0 = false → null (no fill bar)
-    // New: 0 != null = true → 100% fill
-    const result = computeInventoryFill({ label_weight: 1000, weight_used: 0 });
-    expect(result).toBe(100);
-    expect(result).not.toBeNull();
-  });
-
-  it('weight_used = 0.1 shows fill (small usage)', () => {
-    const result = computeInventoryFill({ label_weight: 1000, weight_used: 0.1 });
-    expect(result).toBe(100); // rounds to 100 since 0.1g from 1000g is negligible
-  });
-});

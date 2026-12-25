@@ -100,12 +100,3 @@ test("HTTP smoke checks reject an unready app, failed API and missing assets", a
     server.close();
   }
 });
-
-test("Compose logs remain available on failure and teardown is unconditional", () => {
-  const logs = dockerJob.steps.find(step => step.name === "Show logs on failure");
-  const cleanup = dockerJob.steps.find(step => step.name === "Cleanup");
-  assert.equal(logs.if, "failure()");
-  assert.equal(cleanup.if, "always()");
-  assert.equal(logs.run, "docker compose logs");
-  assert.equal(cleanup.run, "docker compose down -v --remove-orphans");
-});

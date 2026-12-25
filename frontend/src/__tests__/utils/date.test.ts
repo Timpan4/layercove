@@ -68,9 +68,8 @@ describe('formatDateInput', () => {
     expect(formatDateInput(date, 'iso')).toBe('2025-06-15');
   });
 
-  it('uses toLocaleDateString for system format', () => {
-    const result = formatDateInput(date, 'system');
-    expect(result).toBeTruthy();
+  it('follows the locale for system format', () => {
+    expect(formatDateInput(date, 'system')).toBe(date.toLocaleDateString());
   });
 });
 
@@ -237,7 +236,7 @@ describe('parseUTCDate', () => {
 
   it('parses ISO string with timezone offset as-is', () => {
     const result = parseUTCDate('2025-06-15T12:00:00+05:00');
-    expect(result).toBeInstanceOf(Date);
+    expect(result?.toISOString()).toBe('2025-06-15T07:00:00.000Z');
   });
 
   it('appends Z to strings without timezone indicator', () => {
@@ -282,14 +281,9 @@ describe('formatDateTime', () => {
     expect(formatDateTime(null)).toBe('');
   });
 
-  it('formats with 12h time format', () => {
-    const result = formatDateTime('2025-06-15T14:00:00Z', '12h');
-    expect(result).toBeTruthy();
-  });
-
-  it('formats with 24h time format', () => {
-    const result = formatDateTime('2025-06-15T14:00:00Z', '24h');
-    expect(result).toBeTruthy();
+  it('shows AM or PM only with the 12h time format', () => {
+    expect(formatDateTime('2025-06-15T14:00:00Z', '12h')).toMatch(/[AP]M/i);
+    expect(formatDateTime('2025-06-15T14:00:00Z', '24h')).not.toMatch(/[AP]M/i);
   });
 });
 
@@ -320,8 +314,8 @@ describe('formatETA', () => {
   });
 
   it('returns time only for same day', () => {
-    const result = formatETA(60); // 1 hour from now
-    expect(result).toBeTruthy();
+    vi.setSystemTime(new Date(2025, 5, 15, 12));
+    expect(formatETA(60, '24h')).toMatch(/^13\D00$/);
   });
 
   it('includes "Tomorrow" for next day', () => {
@@ -455,16 +449,6 @@ describe('localDateKey (#1446 — Print Activity heatmap bucketing)', () => {
     // key must follow the local view, which is what the heatmap renders.
     const localEvening = new Date(2026, 4, 17, 22, 0, 0); // months are 0-indexed
     expect(localDateKey(localEvening)).toBe('2026-05-17');
-  });
-
-  it('reproduces the #1446 repro: a UTC string that is "tomorrow UTC" but "today local" keys to today local', () => {
-    // Reporter's row 30: stored as 2026-05-18 03:39:07 UTC, local was
-    // 22:39 CDT May 17. The heatmap key must be 2026-05-17 in any local tz
-    // whose offset puts that UTC moment back into May 17. We construct the
-    // equivalent moment via a local-time Date object so the test is
-    // independent of which tz the CI runner is in.
-    const localMoment = new Date(2026, 4, 17, 22, 39, 7);
-    expect(localDateKey(localMoment)).toBe('2026-05-17');
   });
 
   it('returns an empty string for null / undefined / empty input', () => {

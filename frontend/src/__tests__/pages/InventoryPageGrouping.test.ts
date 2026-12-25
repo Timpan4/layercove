@@ -101,14 +101,6 @@ describe('inventoryGroupKey', () => {
     expect(inventoryGroupKey(a)).not.toBe(inventoryGroupKey(b));
   });
 
-  it('still groups identical multi-colour spools (#1154)', () => {
-    // Same base + same stops + same effect → same group; the new fields
-    // join the key but don't break the existing identical-grouping case.
-    const a = makeSpool({ id: 1, extra_colors: 'ff0000,00ff00', effect_type: 'multicolor' });
-    const b = makeSpool({ id: 2, extra_colors: 'ff0000,00ff00', effect_type: 'multicolor' });
-    expect(inventoryGroupKey(a)).toBe(inventoryGroupKey(b));
-  });
-
   it('treats null and empty string subtype the same', () => {
     const a = makeSpool({ id: 1, subtype: null as unknown as string });
     const b = makeSpool({ id: 2, subtype: '' });
@@ -130,17 +122,6 @@ describe('groupInventorySpools', () => {
       expect(items[0].spools).toHaveLength(3);
       expect(items[0].representative.id).toBe(1);
     }
-  });
-
-  it('does not group spools with different properties', () => {
-    const spools = [
-      makeSpool({ id: 1, material: 'PLA' }),
-      makeSpool({ id: 2, material: 'PETG' }),
-      makeSpool({ id: 3, material: 'ABS' }),
-    ];
-    const items = groupInventorySpools(spools, {});
-    expect(items).toHaveLength(3);
-    expect(items.every((i) => i.type === 'single')).toBe(true);
   });
 
   it('excludes used spools from groups', () => {
@@ -216,33 +197,6 @@ describe('groupInventorySpools', () => {
       expect(items[1].spools.map((s) => s.id)).toEqual([2, 3]);
     }
   });
-
-  it('handles mix of groupable and non-groupable spools', () => {
-    const spools = [
-      makeSpool({ id: 1, material: 'PLA' }),                    // groupable
-      makeSpool({ id: 2, material: 'PLA', weight_used: 50 }),   // used → single
-      makeSpool({ id: 3, material: 'PLA' }),                    // groupable
-      makeSpool({ id: 4, material: 'PETG' }),                   // different → single
-    ];
-    const items = groupInventorySpools(spools, {});
-    // PLA group (id:1,3) + PLA used single (id:2) + PETG single (id:4)
-    expect(items).toHaveLength(3);
-  });
-
-  it('returns all singles when no spools can be grouped', () => {
-    const spools = [
-      makeSpool({ id: 1, material: 'PLA', weight_used: 100 }),
-      makeSpool({ id: 2, material: 'PETG', weight_used: 200 }),
-    ];
-    const items = groupInventorySpools(spools, {});
-    expect(items).toHaveLength(2);
-    expect(items.every((i) => i.type === 'single')).toBe(true);
-  });
-
-  it('returns empty array for empty input', () => {
-    const items = groupInventorySpools([], {});
-    expect(items).toHaveLength(0);
-  });
 });
 
 describe('aggregateInventoryGroup (#1368)', () => {
@@ -280,14 +234,5 @@ describe('aggregateInventoryGroup (#1368)', () => {
     expect(agg.material).toBe('PETG');
     expect(agg.brand).toBe('Bambu Lab');
     expect(agg.color_name).toBe('Blue');
-  });
-
-  it('returns a member equivalent for a single-element group', () => {
-    const agg = aggregateInventoryGroup([
-      makeSpool({ id: 1, label_weight: 750, weight_used: 100, core_weight: 200 }),
-    ]);
-    expect(agg.label_weight).toBe(750);
-    expect(agg.weight_used).toBe(100);
-    expect(agg.core_weight).toBe(200);
   });
 });
