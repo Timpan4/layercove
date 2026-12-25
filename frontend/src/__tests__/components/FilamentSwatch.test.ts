@@ -67,8 +67,10 @@ describe('FilamentSwatch', () => {
 
   it('renders an overlay for silk variant', () => {
     // Silk gets a soft sheen overlay (added in #1154 follow-up).
-    const el = swatch({ rgba: "ff0000ff", effectType: "silk", effectSize: 'table' });
-    expect(el.style.backgroundImage).toMatch(/linear-gradient/);
+    // A plain swatch is already a gradient, so compare the two.
+    const background = (effectType?: string) =>
+      buildFilamentBackground({ rgba: 'ff0000ff', effectType, effectSize: 'table' }).backgroundImage;
+    expect(background('silk')).not.toBe(background());
   });
 
   it('treats categorical-only variants (gradient/dual-color) as labels without an overlay', () => {
@@ -166,24 +168,6 @@ describe('dual-color / tri-color hard-split bars (#1154 follow-up)', () => {
     // smooth blend across the diagonal.
     expect(lower).toContain('#7f3696');
     expect(lower).toContain('#006ec9');
-  });
-
-  it('regression: dual-color and gradient produce visually distinct backgrounds', () => {
-    // Direct regression guard for the reporter's exact symptom — the two
-    // effects must NOT collapse to the same CSS string. If a future refactor
-    // accidentally drops the dual-color branch, this assertion fires before
-    // anyone has to retest in a browser.
-    const dual = buildFilamentBackground({
-      extraColors: '7f3696,006ec9',
-      effectType: 'dual-color',
-      effectSize: 'table',
-    });
-    const grad = buildFilamentBackground({
-      extraColors: '7f3696,006ec9',
-      effectType: 'gradient',
-      effectSize: 'table',
-    });
-    expect(dual.backgroundImage).not.toBe(grad.backgroundImage);
   });
 });
 

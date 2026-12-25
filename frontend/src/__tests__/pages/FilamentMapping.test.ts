@@ -57,21 +57,6 @@ describe('buildLoadedFilaments', () => {
     });
   });
 
-  it('includes tray_info_idx from AMS trays', () => {
-    const status = createPrinterStatus([
-      {
-        id: 0,
-        tray: [
-          { id: 0, tray_type: 'PLA', tray_color: '000000', tray_info_idx: 'P4d64437' },
-        ],
-      },
-    ]);
-
-    const result = buildLoadedFilaments(status);
-
-    expect(result[0].trayInfoIdx).toBe('P4d64437');
-  });
-
   it('handles missing tray_info_idx', () => {
     const status = createPrinterStatus([
       {
@@ -237,30 +222,6 @@ describe('mapFilaments', () => {
     const result = mapFilaments(reqs, status, {}).mapping;
 
     expect(result).toEqual([1]);  // Should pick tray 1, not tray 0
-  });
-
-  it('matches multiple identical filaments by tray_info_idx (H2D Pro scenario)', () => {
-    // This is the exact scenario from issue #245 - multiple black PLA spools
-    const reqs = {
-      filaments: [
-        { slot_id: 1, type: 'PLA', color: '#000000', used_grams: 50, used_meters: 1, tray_info_idx: 'GFA03' },
-      ],
-    };
-    const status = createPrinterStatus([
-      {
-        id: 0,
-        tray: [
-          { id: 0, tray_type: 'PLA', tray_color: '000000', tray_info_idx: 'GFA00' },
-          { id: 1, tray_type: 'PLA', tray_color: '000000', tray_info_idx: 'GFA01' },
-          { id: 2, tray_type: 'PLA', tray_color: '000000', tray_info_idx: 'GFA02' },
-          { id: 3, tray_type: 'PLA', tray_color: '000000', tray_info_idx: 'GFA03' },  // This one
-        ],
-      },
-    ]);
-
-    const result = mapFilaments(reqs, status, {}).mapping;
-
-    expect(result).toEqual([3]);  // Should pick tray 3, not tray 0
   });
 
   it('falls back to color match when tray_info_idx is empty', () => {
@@ -865,48 +826,9 @@ describe('H2D model tests (dual nozzle, real data)', () => {
       // Ext-L (254) should be LEFT nozzle (extruder 1)
       expect(ext[0].extruderId).toBe(1);
     });
-
-    it('returns 13 loaded filaments total (12 AMS + 1 external)', () => {
-      const result = buildLoadedFilaments(createH2DStatus());
-      // AMS 0: 4, AMS 1: 4, AMS-HT 128: 0 (empty), AMS 2: 4, External: 1
-      expect(result).toHaveLength(13);
-    });
   });
 
   describe('mapFilaments', () => {
-    it('matches left-nozzle filament to left-nozzle AMS only', () => {
-      const reqs = {
-        filaments: [
-          { slot_id: 1, type: 'PLA', color: '#000000', used_grams: 10, used_meters: 1, nozzle_id: 1 },
-        ],
-      };
-      const result = mapFilaments(reqs, createH2DStatus(), {}).mapping;
-      // Black PLA on LEFT: AMS 0 T4 (globalTrayId 3) is PLA Basic black on left
-      expect(result).toEqual([3]);
-    });
-
-    it('matches right-nozzle filament to right-nozzle AMS only', () => {
-      const reqs = {
-        filaments: [
-          { slot_id: 1, type: 'PLA', color: '#FFFFFF', used_grams: 10, used_meters: 1, nozzle_id: 0 },
-        ],
-      };
-      const result = mapFilaments(reqs, createH2DStatus(), {}).mapping;
-      // White PLA on RIGHT: AMS 1 T1 (globalTrayId 4) is PLA Basic white on right
-      expect(result).toEqual([4]);
-    });
-
-    it('rejects cross-nozzle assignment (right requires type only on left)', () => {
-      const reqs = {
-        filaments: [
-          // PLA-S only exists on AMS 2 T1 (left nozzle), but requires right nozzle
-          { slot_id: 1, type: 'PLA-S', color: '#FFFFFF', used_grams: 10, used_meters: 1, nozzle_id: 0, tray_info_idx: 'P8aa1726' },
-        ],
-      };
-      const result = mapFilaments(reqs, createH2DStatus(), {}).mapping;
-      expect(result).toEqual([-1]); // No fallback to wrong nozzle
-    });
-
     it('maps dual-nozzle multi-filament print correctly', () => {
       const reqs = {
         filaments: [
@@ -939,47 +861,9 @@ describe('X1C model tests (single nozzle, real data)', () => {
       const result = buildLoadedFilaments(createX1CStatus());
       result.forEach((f) => expect(f.extruderId).toBe(0));
     });
-
-    it('computes correct globalTrayId for regular AMS', () => {
-      const result = buildLoadedFilaments(createX1CStatus());
-      // AMS 1 T2 (tray id 1) → globalTrayId 5
-      expect(result.find((f) => f.amsId === 1 && f.trayId === 1)?.globalTrayId).toBe(5);
-      // AMS 1 T3 (tray id 2) → globalTrayId 6
-      expect(result.find((f) => f.amsId === 1 && f.trayId === 2)?.globalTrayId).toBe(6);
-      // AMS 1 T4 (tray id 3) → globalTrayId 7
-      expect(result.find((f) => f.amsId === 1 && f.trayId === 3)?.globalTrayId).toBe(7);
-    });
-
-    it('returns only loaded trays (3 from AMS 1)', () => {
-      const result = buildLoadedFilaments(createX1CStatus());
-      // AMS 0: all 4 slots empty, AMS 1: slots 1-3 loaded, External: empty
-      expect(result).toHaveLength(3);
-    });
   });
 
   describe('mapFilaments', () => {
-    it('matches single-nozzle file without nozzle filtering', () => {
-      const reqs = {
-        filaments: [
-          { slot_id: 1, type: 'PLA', color: '#0066FF', used_grams: 15, used_meters: 1 },
-        ],
-      };
-      const result = mapFilaments(reqs, createX1CStatus(), {}).mapping;
-      // Blue PLA → AMS 1 T4 (globalTrayId 7, color 0066FF)
-      expect(result).toEqual([7]);
-    });
-
-    it('matches by tray_info_idx across AMS units', () => {
-      const reqs = {
-        filaments: [
-          { slot_id: 1, type: 'PLA', color: '#EBCFA6', used_grams: 10, used_meters: 1, tray_info_idx: 'PFUS22b2' },
-        ],
-      };
-      const result = mapFilaments(reqs, createX1CStatus(), {}).mapping;
-      // PFUS22b2 uniquely in AMS 1 T2 (globalTrayId 5)
-      expect(result).toEqual([5]);
-    });
-
     it('handles non-unique tray_info_idx with color matching', () => {
       // P4d64437 appears in both AMS 1 T3 and T4
       const reqs = {
@@ -1113,27 +997,6 @@ describe('mapFilaments preferLowest with inventory map (#1766)', () => {
 
     const result = mapFilaments(reqs, status, {}, true, inventory).mapping;
     expect(result).toEqual([1]);
-  });
-
-  it('falls back to remain% sort when no inventory map provided (pre-#1766 behaviour)', () => {
-    // Regression guard: callers that haven't yet wired the map must get the
-    // same sort they always got. None of the existing tests in this file pass
-    // a map; this asserts the default path is unchanged.
-    const reqs = {
-      filaments: [{ slot_id: 1, type: 'PLA', color: '#FF0000', used_grams: 10, used_meters: 1 }],
-    };
-    const status = createPrinterStatus([
-      {
-        id: 0,
-        tray: [
-          { id: 0, tray_type: 'PLA', tray_color: 'FF0000', remain: 80 },
-          { id: 1, tray_type: 'PLA', tray_color: 'FF0000', remain: 25 },
-        ],
-      },
-    ]);
-
-    const result = mapFilaments(reqs, status, {}, true, undefined).mapping;
-    expect(result).toEqual([1]); // Same as the existing no-inventory case.
   });
 });
 

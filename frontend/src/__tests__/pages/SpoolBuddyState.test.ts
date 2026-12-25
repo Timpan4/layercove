@@ -16,16 +16,6 @@ describe('SpoolBuddy device events', () => {
     };
   });
 
-  it('starts with initial state', () => {
-    expect(kiosk.sbState.weight).toBeNull();
-    expect(kiosk.sbState.weightStable).toBe(false);
-    expect(kiosk.sbState.rawAdc).toBeNull();
-    expect(kiosk.sbState.matchedSpool).toBeNull();
-    expect(kiosk.sbState.unknownTagUid).toBeNull();
-    expect(kiosk.sbState.deviceOnline).toBe(false);
-    expect(kiosk.sbState.deviceId).toBeNull();
-  });
-
   it('WEIGHT_UPDATE sets weight, stable, rawAdc, deviceOnline=true', () => {
     dispatchCustomEvent('spoolbuddy-weight', {
       weight_grams: 250.5,

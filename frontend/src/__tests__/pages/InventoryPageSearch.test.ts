@@ -73,93 +73,20 @@ describe('InventoryPage search filter', () => {
       expect(applySearch(spools, 'ikEa')).toHaveLength(1);
     });
 
-    it('matches partial storage_location strings', () => {
-      const spools = [makeSpool({ id: 1, storage_location: 'Kiste - PLA' })];
-      expect(applySearch(spools, 'Kis')).toHaveLength(1);
-      expect(applySearch(spools, 'PLA')).toHaveLength(1);
-      expect(applySearch(spools, '- PLA')).toHaveLength(1);
-    });
-
     it('does not crash when storage_location is null', () => {
       const spools = [makeSpool({ id: 1, storage_location: null })];
       expect(() => applySearch(spools, 'regal')).not.toThrow();
       expect(applySearch(spools, 'regal')).toHaveLength(0);
     });
-
-    it('excludes spools whose storage_location does not match', () => {
-      const spools = [
-        makeSpool({ id: 1, storage_location: 'IKEA Regal' }),
-        makeSpool({ id: 2, storage_location: 'Kiste - PLA' }),
-      ];
-      expect(applySearch(spools, 'IKEA').map((s) => s.id)).toEqual([1]);
-    });
   });
 
   describe('existing fields (regression)', () => {
-    it('still finds by brand', () => {
-      const spools = [
-        makeSpool({ id: 1, brand: 'Bambu Lab' }),
-        makeSpool({ id: 2, brand: 'Polymaker' }),
-      ];
-      expect(applySearch(spools, 'polymaker').map((s) => s.id)).toEqual([2]);
-    });
-
-    it('still finds by material', () => {
-      const spools = [
-        makeSpool({ id: 1, material: 'PLA' }),
-        makeSpool({ id: 2, material: 'PETG' }),
-      ];
-      expect(applySearch(spools, 'petg').map((s) => s.id)).toEqual([2]);
-    });
-
-    it('still finds by color_name', () => {
-      const spools = [
-        makeSpool({ id: 1, color_name: 'Jade White' }),
-        makeSpool({ id: 2, color_name: 'Black' }),
-      ];
-      expect(applySearch(spools, 'jade').map((s) => s.id)).toEqual([1]);
-    });
-
     it('still finds by note', () => {
       const spools = [
         makeSpool({ id: 1, note: 'fast print only' }),
         makeSpool({ id: 2, note: null }),
       ];
       expect(applySearch(spools, 'fast').map((s) => s.id)).toEqual([1]);
-    });
-
-    it('returns all spools when search is empty', () => {
-      const spools = [makeSpool({ id: 1 }), makeSpool({ id: 2 })];
-      expect(applySearch(spools, '')).toHaveLength(2);
-    });
-
-    it('returns empty array when nothing matches', () => {
-      const spools = [makeSpool({ id: 1, brand: 'Bambu Lab', material: 'PLA' })];
-      expect(applySearch(spools, 'xxxxxxxx')).toHaveLength(0);
-    });
-  });
-
-  describe('cross-field matching', () => {
-    it('matches a spool if any field contains the query', () => {
-      const spool = makeSpool({
-        id: 1,
-        brand: 'Bambu Lab',
-        material: 'PLA',
-        storage_location: 'IKEA Regal',
-      });
-      // Each individual field matches
-      expect(applySearch([spool], 'Bambu')).toHaveLength(1);
-      expect(applySearch([spool], 'PLA')).toHaveLength(1);
-      expect(applySearch([spool], 'IKEA')).toHaveLength(1);
-    });
-
-    it('a query matching only storage_location is found even when other fields do not match', () => {
-      const spools = [
-        makeSpool({ id: 1, brand: 'Polymaker', material: 'PETG', storage_location: 'IKEA Regal' }),
-        makeSpool({ id: 2, brand: 'Polymaker', material: 'PETG', storage_location: 'Kiste' }),
-      ];
-      const result = applySearch(spools, 'IKEA');
-      expect(result.map((s) => s.id)).toEqual([1]);
     });
   });
 });

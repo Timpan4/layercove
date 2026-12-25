@@ -2,6 +2,8 @@ import { flushSync, mount, unmount } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import { api } from '../../api/client';
 import App from '../../svelte/App.svelte';
+// The app loads this page lazily. Compile it here, not inside the one-second wait below.
+import '../../svelte/pages/fleet/PrintersPrototypeDemo.svelte';
 
 it('boots the read-only printer demo directly and filters the demo fleet', async () => {
   history.replaceState(null, '', '/prototype/printers');
