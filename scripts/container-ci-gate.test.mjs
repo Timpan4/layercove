@@ -275,3 +275,12 @@ test('a failed main-tip lookup fails promotion', () => {
   assert.equal(result.status, 1, result.stderr);
   assert.doesNotMatch(result.stdout, /imagetools create/);
 });
+
+test('publishing attests with a build type that GitHub stores', () => {
+  // GitHub's attestation API rejects SLSA provenance with any other build type,
+  // so the image is pushed but never tagged. The action's own provenance is valid.
+  const [, inputs] = publisher.split('uses: actions/attest@');
+  const step = inputs.split('\n      - name:')[0];
+  const buildType = step.match(/"buildType":\s*"([^"]*)"/)?.[1] ?? 'https://actions.github.io/buildtypes/workflow/v1';
+  assert.equal(buildType, 'https://actions.github.io/buildtypes/workflow/v1');
+});
