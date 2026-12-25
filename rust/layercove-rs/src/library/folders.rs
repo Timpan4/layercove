@@ -58,7 +58,11 @@ async fn enriched(app: &App, actor: &Actor, mut rows: Vec<Value>) -> ApiResult<V
     let archives = if rows.iter().any(|r| !r["archive_id"].is_null()) {
         let mut archives = app
             .db
-            .find("print_archives", json!({"deleted_at":null}))
+            .pick(
+                "print_archives",
+                &["id", "created_by_id", "print_name"],
+                json!({"deleted_at":null}),
+            )
             .await?;
         archives.retain(|r| actor.can_access("archives:read", owner(r)));
         indexed(archives, "print_name")?
@@ -66,7 +70,7 @@ async fn enriched(app: &App, actor: &Actor, mut rows: Vec<Value>) -> ApiResult<V
         HashMap::new()
     };
     let mut activity: HashMap<i64, (usize, String)> = HashMap::new();
-    for f in visible_files(app, actor).await? {
+    for f in visible_files(app, actor, &["folder_id", "updated_at"]).await? {
         if let Some(fid) = f["folder_id"].as_i64() {
             let (count, latest) = activity.entry(fid).or_default();
             *count += 1;

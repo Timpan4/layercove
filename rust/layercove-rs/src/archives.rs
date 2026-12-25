@@ -192,13 +192,37 @@ async fn visible(app: &App, actor: &Actor, i: i64) -> ApiResult<Value> {
         .filter(|a| can_read(actor, a))
         .ok_or_else(absent)
 }
-async fn visible_rows(app: &App, actor: &Actor) -> ApiResult<Vec<Value>> {
+/// Columns `can_read` and `newest` need on every row of a scan.
+const ACCESS: &[&str] = &[
+    "id",
+    "printer_id",
+    "created_by_id",
+    "created_at",
+    "deleted_at",
+];
+/// Every archive the actor can read, newest first. Only the access columns and
+/// the requested ones are present on the rows.
+async fn visible_rows(app: &App, actor: &Actor, columns: &[&str]) -> ApiResult<Vec<Value>> {
+    visible_since(app, actor, columns, None).await
+}
+async fn visible_since(
+    app: &App,
+    actor: &Actor,
+    columns: &[&str],
+    since: Option<DateTime<Utc>>,
+) -> ApiResult<Vec<Value>> {
     reader(actor)?;
     let mut filter = json!({"deleted_at":null});
     if !actor.has("archives:read_all") {
         filter["created_by_id"] = json!(actor.user_id.ok_or_else(absent)?);
     }
-    let mut rows = app.db.find(ARCHIVES, filter).await?;
+    let columns = [ACCESS, columns].concat();
+    let mut tx = app.db.read().await?;
+    let mut query = tx.select_only(ARCHIVES, &columns, &filter)?;
+    if let Some(time) = since {
+        query.at_or_after("created_at", &time.to_rfc3339())?;
+    }
+    let mut rows = query.rows(&mut tx).await?;
     rows.retain(|a| can_read(actor, a));
     newest(&mut rows, "created_at");
     Ok(rows)
@@ -543,10 +567,10 @@ async fn show(
 }
 async fn warning(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Data {
     let cutoff = Utc::now() - TimeDelta::days(30);
-    let fallback = visible_rows(&app, &actor).await?.iter().any(|a| {
-        a["extra_data"]["no_3mf_available"] == true
-            && timestamp(string(a, "created_at")).is_some_and(|d| d >= cutoff)
-    });
+    let fallback = visible_since(&app, &actor, &["extra_data"], Some(cutoff))
+        .await?
+        .iter()
+        .any(|a| a["extra_data"]["no_3mf_available"] == true);
     Ok(Json(json!({"has_fallback":fallback})))
 }
 async fn runs(
@@ -646,7 +670,7 @@ fn split(s: &str) -> impl Iterator<Item = &str> {
     s.split(',').map(str::trim).filter(|v| !v.is_empty())
 }
 async fn tags(Extension(app): Extension<App>, Extension(actor): Extension<Actor>) -> Data {
-    let rows = visible_rows(&app, &actor).await?;
+    let rows = visible_rows(&app, &actor, &["tags"]).await?;
     let mut counts = BTreeMap::new();
     for a in &rows {
         for t in split(string(a, "tags")) {

@@ -254,6 +254,18 @@ impl Db {
     pub async fn find(&self, table: &str, filters: Value) -> ApiResult<Vec<Value>> {
         self.read().await?.find(table, filters).await
     }
+    /// Like `find`, but reads only the named columns. Use it for scans over
+    /// whole tables, where decoding unused fields dominates the request.
+    pub(crate) async fn pick(
+        &self,
+        table: &str,
+        columns: &[&str],
+        filters: Value,
+    ) -> ApiResult<Vec<Value>> {
+        let mut tx = self.read().await?;
+        let q = tx.select_only(table, columns, &filters)?;
+        q.rows(&mut tx).await
+    }
     pub async fn one(&self, table: &str, filters: Value) -> ApiResult<Option<Value>> {
         self.read().await?.one(table, filters).await
     }
@@ -391,7 +403,19 @@ impl Tx {
         q.rows(self).await
     }
     pub(crate) fn select(&self, table: &str, filters: &Value) -> ApiResult<Statement> {
+        self.start(Statement::new(self, table)?, filters)
+    }
+    pub(crate) fn select_only(
+        &self,
+        table: &str,
+        columns: &[&str],
+        filters: &Value,
+    ) -> ApiResult<Statement> {
         let mut q = Statement::new(self, table)?;
+        q.only(columns)?;
+        self.start(q, filters)
+    }
+    fn start(&self, mut q: Statement, filters: &Value) -> ApiResult<Statement> {
         q.sql = format!("SELECT {} FROM \"{}\"", q.projection(), q.table.name);
         q.filter(filters)?;
         Ok(q)
