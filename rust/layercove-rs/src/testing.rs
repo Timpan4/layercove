@@ -84,7 +84,7 @@ impl Server {
         tasks.spawn(async move { events::pump(events_app).await.unwrap() });
         tasks.spawn(async move {
             axum::serve(
-                listener,
+                crate::immediate(listener),
                 router.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .with_graceful_shutdown(stop.cancelled_owned())
