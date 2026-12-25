@@ -45,12 +45,12 @@ cargo test --locked --test archives --test inventory -- --ignored
 The last command requires FFmpeg with libx264, ffprobe, Poppler and ZBar. The HTTP harness starts a temporary SQLite installation by default. For PostgreSQL use disposable databases owned by the test user. The following variables must point to separate, empty test databases. The tests create persistent objects and exercise session loss.
 
 ```sh
-LAYERCOVE_TEST_PG_SCHEMAS="$HTTP_TEST_DB" cargo test --locked --tests -- --test-threads=1
+LAYERCOVE_TEST_PG_SCHEMAS="$HTTP_TEST_DB" ../scripts/test-postgres.sh
 LAYERCOVE_TEST_POSTGRES="$ROLLOUT_TEST_DB" cargo test --locked --test replicas -- --ignored
 LAYERCOVE_TEST_POSTGRES="$WORKER_TEST_DB" cargo test --locked --test workers -- --ignored
 ```
 
-The first command creates an isolated schema for each HTTP fixture. Run it serially since restore and worker election use database-wide locks. Discard the databases after testing. No printer hardware is required.
+The first command runs four test suites at a time. It creates and drops a database for each suite, so the user needs `CREATEDB`, and an isolated schema for each HTTP fixture. Set `LAYERCOVE_TEST_PG_JOBS` to change the number. Within one database, tests must run serially since restore and worker election use database-wide locks. To run one suite, pass `--test queue -- --test-threads=1` to `cargo test` instead. Discard the databases after testing. No printer hardware is required.
 
 To check the real prebuilt Orca API, start the pinned sidecar on loopback and run the following command. This test uploads an 8 mm STL cube, slices it twice, downloads the saved files and checks extrusion moves in raw G-code and in the 3MF package. It runs only the slicer worker.
 

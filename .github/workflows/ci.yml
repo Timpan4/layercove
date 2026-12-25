@@ -36,7 +36,7 @@ jobs:
         run: |
           rust=true
           if [[ "$EVENT" == pull_request ]] &&
-            git diff --quiet HEAD^1 HEAD -- rust gcode_viewer Dockerfile Dockerfile.test .dockerignore .github/workflows/ci.yml; then
+            git diff --quiet HEAD^1 HEAD -- rust gcode_viewer scripts/test-postgres.sh Dockerfile Dockerfile.test .dockerignore .github/workflows/ci.yml; then
             rust=false
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
@@ -118,8 +118,13 @@ jobs:
       - name: HTTP integration tests on isolated PostgreSQL schemas
         env:
           LAYERCOVE_TEST_PG_SCHEMAS: postgresql://postgres:layercove_test@127.0.0.1:5432/layercove_test
-        # Advisory worker and restore locks span all schemas in the database.
-        run: cargo test --locked --tests -- --test-threads=1
+        # The server is discarded after the job, so it need not survive a crash.
+        run: |
+          for setting in fsync full_page_writes synchronous_commit; do
+            psql "$LAYERCOVE_TEST_PG_SCHEMAS" -qc "ALTER SYSTEM SET $setting = off"
+          done
+          psql "$LAYERCOVE_TEST_PG_SCHEMAS" -qc "SELECT pg_reload_conf()"
+          ../scripts/test-postgres.sh
 
       - name: Test video editing and printed QR codes
         run: cargo test --locked --test archives --test inventory -- --ignored
