@@ -25,6 +25,7 @@
 
 - Several agents share one workstation. `./test_backend.sh`, `./test_frontend.sh` and `./test_docker.sh` queue behind each other across worktrees. Prefer them to bare Cargo, Vitest or Docker commands for full runs.
 - While iterating, run only the affected target: `./test_backend.sh --test queue`, `bunx vitest run <file>` or `bunx playwright test <spec>`.
+- After a Svelte or TypeScript edit, use `bun run typecheck:fast` in `frontend/`. It takes 1 to 3 seconds once cached, against 16 to 20 for `typecheck`. It does not notice an import of a missing `.svelte` file and skips the Vite configuration, so finish with `typecheck` or `./test_frontend.sh`.
 - Run Vitest, Playwright and Cargo one after another. Overlapping them has caused false 10-second timeouts and exit 137 kills.
 - Treat a timeout or exit 137 as a load problem until the same test fails alone with `uptime` showing a load below the core count.
 

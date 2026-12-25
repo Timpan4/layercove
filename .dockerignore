@@ -18,5 +18,6 @@ deploy/*
 **/target/
 frontend/.npmrc
 frontend/coverage/
+frontend/.svelte-check/
 frontend/playwright-report/
 frontend/test-results/

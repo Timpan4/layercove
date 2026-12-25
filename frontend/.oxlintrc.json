@@ -16,5 +16,5 @@
       }
     }
   ],
-  "ignorePatterns": ["dist", "coverage"]
+  "ignorePatterns": ["dist", "coverage", ".svelte-check"]
 }
