@@ -16,8 +16,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  languages:
+    name: Changed languages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The merge commit's first parent is the pull request's base.
+          fetch-depth: 2
+      - id: select
+        name: Select languages
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          changed() { ! git diff --quiet HEAD^1 HEAD -- "$@"; }
+          # Pushes to main and the weekly scan cover every language.
+          if [[ "$EVENT" != pull_request ]] || changed .codeql .github/workflows/codeql.yml; then
+            languages=(rust javascript-typescript actions python)
+          else
+            languages=()
+            if changed rust; then languages+=(rust); fi
+            if changed frontend gcode_viewer '*.js' '*.[cm]js' '*.jsx' '*.ts' '*.[cm]ts' '*.tsx' '*.html' '*.svelte'; then languages+=(javascript-typescript); fi
+            if changed .github 'action.yml' '*/action.yml' 'action.yaml' '*/action.yaml'; then languages+=(actions); fi
+            if changed '*.py'; then languages+=(python); fi
+          fi
+          matrix=$(jq -cn '$ARGS.positional' --args -- "${languages[@]}")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: languages
+    if: needs.languages.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -26,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [rust, javascript-typescript, actions, python]
+        language: ${{ fromJSON(needs.languages.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
