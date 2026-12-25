@@ -11,8 +11,9 @@ export default defineConfig({
   // a failed test instead, and still fail the run if that retry passes.
   retries: 1,
   failOnFlakyTests: true,
-  // Leave room for the server and other work on a shared workstation.
-  workers: process.env.CI ? undefined : 4,
+  // Four finish sooner than Playwright's default of two on a 4-core CI runner,
+  // and leave room for other work on a shared workstation.
+  workers: 4,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: process.env.LAYERCOVE_URL || 'http://localhost:8001',
