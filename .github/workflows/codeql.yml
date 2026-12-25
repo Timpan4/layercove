@@ -39,8 +39,8 @@ jobs:
           else
             languages=()
             if changed rust; then languages+=(rust); fi
-            if changed frontend gcode_viewer '*.js' '*.mjs' '*.ts' '*.html' '*.svelte'; then languages+=(javascript-typescript); fi
-            if changed .github; then languages+=(actions); fi
+            if changed frontend gcode_viewer '*.js' '*.[cm]js' '*.jsx' '*.ts' '*.[cm]ts' '*.tsx' '*.html' '*.svelte'; then languages+=(javascript-typescript); fi
+            if changed .github 'action.yml' '*/action.yml' 'action.yaml' '*/action.yaml'; then languages+=(actions); fi
             if changed '*.py'; then languages+=(python); fi
           fi
           matrix=$(jq -cn '$ARGS.positional' --args -- "${languages[@]}")
