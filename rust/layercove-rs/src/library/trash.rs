@@ -132,7 +132,18 @@ pub(super) async fn preview(
     actor.require("library:purge")?;
     let mut rows = filter.select(
         app.db
-            .find(FILES, json!({"deleted_at":null,"is_external":false}))
+            .pick(
+                FILES,
+                &[
+                    "filename",
+                    "file_size",
+                    "is_external",
+                    "created_at",
+                    "last_printed_at",
+                    "deleted_at",
+                ],
+                json!({"deleted_at":null,"is_external":false}),
+            )
             .await?,
     )?;
     rows.sort_by(|a, b| string(a, "created_at").cmp(string(b, "created_at")));
@@ -174,7 +185,16 @@ pub(super) async fn list(
     let retention = config(&app).await?.retention_days;
     let users = indexed(app.db.list("users").await?, "username")?;
     let folders = indexed(app.db.list(FOLDERS).await?, "name")?;
-    let mut rows = app.db.list(FILES).await?;
+    let columns = [
+        "id",
+        "filename",
+        "file_size",
+        "thumbnail_path",
+        "folder_id",
+        "created_by_id",
+        "deleted_at",
+    ];
+    let mut rows = app.db.pick(FILES, &columns, json!({})).await?;
     rows.retain(|r| !active(r) && actor.can_access("library:delete", owner(r)));
     rows.sort_by(|a, b| string(b, "deleted_at").cmp(string(a, "deleted_at")));
     let total = rows.len();

@@ -1,5 +1,6 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
 
@@ -52,6 +53,18 @@ async fn schedule(app: &App, power: power::Sender) -> ApiResult<()> {
 }
 
 pub(super) type Commands = JoinSet<ApiResult<()>>;
+
+/// What every pending job is judged against during one tick. Reading a printer
+/// once keeps a status change halfway through a long queue from letting a later
+/// job overtake the earlier ones already turned away.
+struct Round {
+    printers: Vec<Value>,
+    statuses: HashMap<i64, Arc<Value>>,
+    busy: BTreeSet<i64>,
+    shortest: bool,
+    plate_required: bool,
+}
+
 async fn tick(app: &App, commands: &mut Commands, power: &power::Sender) -> ApiResult<()> {
     let active = app.db.find(QUEUE, json!({"status":"printing"})).await?;
     let mut busy = BTreeSet::new();
@@ -92,14 +105,20 @@ async fn tick(app: &App, commands: &mut Commands, power: &power::Sender) -> ApiR
             row["id"].as_i64(),
         )
     });
-    let printers = app.db.find("printers", json!({"is_active":true})).await?;
+    let mut round = Round {
+        printers: app.db.find("printers", json!({"is_active":true})).await?,
+        statuses: HashMap::new(),
+        busy,
+        shortest,
+        plate_required: material::enabled(app, "require_plate_clear").await?,
+    };
     for row in &pending {
         if app.shutdown.is_cancelled() {
             break;
         }
-        match dispatch(app, row, &printers, &busy, shortest, commands, power).await {
+        match dispatch(app, row, &mut round, commands, power).await {
             Ok(Some(pid)) => {
-                busy.insert(pid);
+                round.busy.insert(pid);
             }
             Ok(None) => (),
             Err(e) => {
@@ -201,9 +220,7 @@ pub(super) fn material_changed(status: &Value, latest: &Value) -> bool {
 async fn dispatch(
     app: &App,
     row: &Value,
-    printers: &[Value],
-    busy: &BTreeSet<i64>,
-    shortest: bool,
+    round: &mut Round,
     commands: &mut Commands,
     power: &power::Sender,
 ) -> ApiResult<Option<i64>> {
@@ -216,20 +233,29 @@ async fn dispatch(
     let mut best = 0;
     let mut reason = "No active matching printers configured".to_string();
     let mut missing = None;
-    let plate_required = material::enabled(app, "require_plate_clear").await?;
+    let Round {
+        printers,
+        statuses,
+        busy,
+        shortest,
+        plate_required,
+    } = round;
     for printer in printers.iter().filter(|p| target(row, p)) {
         let pid = id(printer)?;
         if busy.contains(&pid) {
             reason = BUSY.into();
             continue;
         }
-        let status = app.status(pid).await?;
+        let status = match statuses.entry(pid) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(slot) => slot.insert(Arc::new(app.status(pid).await?)).clone(),
+        };
         if !material::fresh(&status) {
             reason = OFFLINE.into();
             if row["printer_id"] == pid
                 && status["connected"] == false
                 && status["reconciling_after_restore"] != true
-                && !(plate_required && printer["awaiting_plate_clear"] == true)
+                && !(*plate_required && printer["awaiting_plate_clear"] == true)
             {
                 wait(app, row, OFFLINE).await?;
                 if power::request(app, power, row, pid).await? {
@@ -239,7 +265,7 @@ async fn dispatch(
             }
             continue;
         }
-        if plate_required && printer["awaiting_plate_clear"] == true {
+        if *plate_required && printer["awaiting_plate_clear"] == true {
             reason = "Waiting for build plate clearance.".into();
             continue;
         }
@@ -428,7 +454,7 @@ async fn dispatch(
     let archive = tx.insert(ARCHIVES, archive).await?;
     claim["archive_id"] = archive["id"].clone();
     let claimed = tx.update(QUEUE, item_id, claim).await?;
-    if shortest {
+    if *shortest {
         jump(&mut tx, row).await?;
     }
     let primary = power::take_wake(&mut tx, pid, item_id).await?;

@@ -237,7 +237,7 @@ pub(super) async fn resolve(
     }
     let base = canonical(model, None);
     let prefix = format!("{base}#profileId-");
-    let ids: Vec<_> = visible_files(&app, &actor)
+    let ids: Vec<_> = visible_files(&app, &actor, &["source_url"])
         .await?
         .iter()
         .filter(|r| r["source_url"] == base || string(r, "source_url").starts_with(&prefix))

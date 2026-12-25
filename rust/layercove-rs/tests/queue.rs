@@ -1779,3 +1779,28 @@ async fn automatic_wake_waits_for_an_in_flight_power_operation() {
     plugs.request("POST /main/on").await.send("ok").unwrap();
     stop_worker(w).await;
 }
+
+// A printer that becomes ready while the worker is still walking a long queue
+// must start the job at the head of the queue, not the one being looked at.
+#[tokio::test]
+async fn printer_becoming_ready_mid_tick_keeps_queue_order() {
+    let (s, input) = setup().await;
+    let app = &s.app;
+    let head = post(&s, "queue", input.clone()).await;
+    let mut tail = input.clone();
+    tail["quantity"] = json!(150);
+    post(&s, "queue", tail).await;
+    snapshot(app, &input, "RUNNING", &json!("another-job")).await;
+    let w = start_worker(app);
+    // The head is evaluated first, so its reason marks the start of a tick.
+    wait_for(
+        app,
+        "print_queue",
+        json!({"id":head["id"],"waiting_reason":"Waiting for printer readiness. Check printer controls."}),
+    )
+    .await;
+    snapshot(app, &input, "IDLE", &Value::Null).await;
+    let cmd = wait_for(app, "device_commands", json!({"operation":"dispatch"})).await;
+    stop_worker(w).await;
+    assert_eq!(cmd["payload"]["options"]["id"], head["id"]);
+}

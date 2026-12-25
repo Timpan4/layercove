@@ -404,7 +404,12 @@ pub(super) async fn info(
     let mut database = counts(&app).await?;
     let mut seconds = 0_u64;
     let mut grams = 0.;
-    for run in app.db.list("print_log_entries").await? {
+    let columns = ["printer_id", "duration_seconds", "filament_used_grams"];
+    for run in app
+        .db
+        .pick("print_log_entries", &columns, json!({}))
+        .await?
+    {
         if actor.printer_ids.is_some()
             && !run["printer_id"]
                 .as_i64()

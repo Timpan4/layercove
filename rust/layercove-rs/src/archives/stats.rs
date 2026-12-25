@@ -34,7 +34,8 @@ impl Events {
         if let Some(p) = f.project_id {
             by_project["project_id"] = json!(p);
         }
-        for row in app.db.find(ARCHIVES, by_project).await? {
+        let columns = ["id", "printer_id", "print_time_seconds"];
+        for row in app.db.pick(ARCHIVES, &columns, by_project).await? {
             if scoped(actor, &row) {
                 estimates.insert(id(&row)?, row["print_time_seconds"].clone());
             }

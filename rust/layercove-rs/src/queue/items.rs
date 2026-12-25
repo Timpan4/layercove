@@ -575,9 +575,38 @@ async fn prepare(
 #[derive(Default)]
 struct Relations {
     rows: HashMap<(&'static str, i64), Value>,
+    /// Every confirmation of the presented items, once preloaded.
+    confirmations: Option<HashMap<i64, Value>>,
     plates: HashMap<(String, i64), source::Slice>,
 }
 impl Relations {
+    /// Read everything a list refers to with one query per table.
+    async fn preload(app: &App, items: &[Value]) -> ApiResult<Self> {
+        let mut known = Self::default();
+        let mut tx = app.db.read().await?;
+        for (table, key) in [(ARCHIVES, "archive_id"), (LIBRARY, "library_file_id")] {
+            let ids: BTreeSet<_> = items.iter().filter_map(|r| r[key].as_i64()).collect();
+            let mut query = tx.select(table, &json!({}))?;
+            query.in_ids("id", &ids.iter().copied().collect::<Vec<_>>())?;
+            for row in query.rows(&mut tx).await? {
+                known.rows.insert((table, id(&row)?), row);
+            }
+            for missing in ids {
+                known.rows.entry((table, missing)).or_default();
+            }
+        }
+        let ids = items.iter().map(id).collect::<ApiResult<Vec<_>>>()?;
+        let mut query = tx.select(CONFIRMATIONS, &json!({}))?;
+        query.in_ids("queue_item_id", &ids)?;
+        let mut confirmations = HashMap::new();
+        for mut row in query.rows(&mut tx).await? {
+            if let Some(item) = row["queue_item_id"].as_i64() {
+                confirmations.insert(item, row["confirmation_key"].take());
+            }
+        }
+        known.confirmations = Some(confirmations);
+        Ok(known)
+    }
     async fn lookup(&mut self, app: &App, table: &'static str, key: &Value) -> ApiResult<&Value> {
         let Some(n) = key.as_i64() else {
             return Ok(&Value::Null);
@@ -623,12 +652,15 @@ fn summary(row: &Value) -> Value {
 async fn present(app: &App, mut row: Value, relations: &mut Relations) -> ApiResult<Value> {
     decode_arrays(&mut row);
     let mut result = summary(&row);
-    result["material_confirmation"] = app
-        .db
-        .one(CONFIRMATIONS, json!({"queue_item_id":row["id"]}))
-        .await?
-        .unwrap_or_default()["confirmation_key"]
-        .take();
+    result["material_confirmation"] = match &mut relations.confirmations {
+        Some(known) => known.remove(&id(&row)?).unwrap_or_default(),
+        None => app
+            .db
+            .one(CONFIRMATIONS, json!({"queue_item_id":row["id"]}))
+            .await?
+            .unwrap_or_default()["confirmation_key"]
+            .take(),
+    };
     result["dispatch_progress"] = Value::Null;
     if row["status"] == "printing" && !row["start_reconcile_after"].is_null() {
         let start = if row["started_at"].is_null() {
@@ -748,7 +780,7 @@ pub(super) async fn list(
         )
     });
     let mut result = Vec::with_capacity(rows.len());
-    let mut relations = Relations::default();
+    let mut relations = Relations::preload(&app, &rows).await?;
     for row in rows {
         result.push(present(&app, row, &mut relations).await?);
     }
