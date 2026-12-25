@@ -133,6 +133,9 @@ jobs:
 
   docker-backend-tests:
     name: Docker Backend Tests
+    # The Rust service job runs the same suite on every pull request. Repeat it
+    # as an unprivileged, offline Debian user before main can be published.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -147,8 +150,8 @@ jobs:
           target: backend-test
           load: true
           tags: layercove-backend:test
-          cache-from: type=gha,scope=backend-test
-          cache-to: type=gha,scope=backend-test,mode=max
+          # No layer cache. Restoring the 2.3 GB target directory takes longer
+          # than compiling it, and evicts the production image layers.
 
       - name: Run backend tests in Docker
         run: |
