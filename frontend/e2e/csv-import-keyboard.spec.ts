@@ -35,6 +35,9 @@ for (const width of [390, 1440]) {
     });
 
     await page.goto('/inventory');
+    // Waiting turns on file chooser interception in the background. Start early so
+    // it is active before Enter opens the chooser.
+    const chooserPromise = page.waitForEvent('filechooser');
     const trigger = page.getByRole('button', { name: 'Import CSV', exact: true });
     await trigger.focus();
     await page.keyboard.press('Enter');
@@ -52,7 +55,6 @@ for (const width of [390, 1440]) {
     const chooserButton = page.getByRole('button', { name: 'Choose a CSV file or drag it here', exact: true });
     await page.keyboard.press('Tab');
     await expect(chooserButton).toBeFocused();
-    const chooserPromise = page.waitForEvent('filechooser');
     await page.keyboard.press('Enter');
     const chooser = await chooserPromise;
     await chooser.setFiles({
