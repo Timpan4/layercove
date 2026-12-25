@@ -102,7 +102,20 @@ async fn totals(
         json!({})
     };
     let mut sources = HashMap::new();
-    let mut archives = app.db.find(ARCHIVES, filter.clone()).await?;
+    let columns = [
+        "id",
+        "project_id",
+        "printer_id",
+        "quantity",
+        "created_at",
+        "deleted_at",
+        "print_name",
+        "thumbnail_path",
+        "status",
+        "filament_type",
+        "filament_color",
+    ];
+    let mut archives = app.db.pick(ARCHIVES, &columns, filter.clone()).await?;
     if cards && !templates {
         linked::newest(&mut archives);
     }
@@ -139,16 +152,22 @@ async fn totals(
         return Ok(totals);
     }
     if !sources.is_empty() {
-        let logs = if sources.len() == 1 {
-            app.db
-                .find(
-                    "print_log_entries",
-                    json!({"archive_id":sources.keys().next()}),
-                )
-                .await?
+        let columns = [
+            "archive_id",
+            "printer_id",
+            "status",
+            "duration_seconds",
+            "filament_used_grams",
+            "cost",
+            "energy_kwh",
+            "energy_cost",
+        ];
+        let only = if sources.len() == 1 {
+            json!({"archive_id":sources.keys().next()})
         } else {
-            app.db.list("print_log_entries").await?
+            json!({})
         };
+        let logs = app.db.pick("print_log_entries", &columns, only).await?;
         for log in logs {
             if let Some((pid, quantity)) =
                 log["archive_id"].as_i64().and_then(|aid| sources.get(&aid))
@@ -159,7 +178,8 @@ async fn totals(
             }
         }
     }
-    for q in app.db.find(QUEUE, filter).await? {
+    let columns = ["project_id", "printer_id", "status"];
+    for q in app.db.pick(QUEUE, &columns, filter).await? {
         if let Some(s) = q["project_id"]
             .as_i64()
             .and_then(|pid| totals.get_mut(&pid))
@@ -237,7 +257,9 @@ pub(super) async fn detail(app: &App, actor: &Actor, mut project: Value) -> Repl
         for child in &children {
             completed.insert(id(child)?, 0);
         }
-        for row in app.db.find(ARCHIVES, json!({"status":"completed"})).await? {
+        let columns = ["project_id", "printer_id", "quantity"];
+        let filter = json!({"status":"completed"});
+        for row in app.db.pick(ARCHIVES, &columns, filter).await? {
             if let Some(pid) = row["project_id"].as_i64()
                 && let Some(count) = completed.get_mut(&pid)
                 && allowed_printer(actor, &row)

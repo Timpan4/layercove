@@ -6,7 +6,12 @@ fn same(a: &Value, b: &Value, key: &str) -> bool {
 pub(super) async fn matches(app: &App, actor: &Actor, a: &Value) -> ApiResult<Vec<Value>> {
     let mut exact = vec![];
     let mut similar = vec![];
-    let candidates = visible_rows(app, actor).await?;
+    let mut columns = vec!["print_name", "content_hash"];
+    // Metadata is by far the largest column. Few prints carry a model link.
+    if !string(&a["extra_data"], "makerworld_model_id").is_empty() {
+        columns.push("extra_data");
+    }
+    let candidates = visible_rows(app, actor, &columns).await?;
     for b in candidates.iter().filter(|b| b["id"] != a["id"]) {
         let mut info = fields(b, &["id", "print_name", "created_at"]);
         if same(a, b, "content_hash") {
@@ -51,7 +56,14 @@ pub(super) async fn similar(
     Query(f): Query<Filters>,
 ) -> Data {
     let a = visible(&app, &actor, i).await?;
-    let rows = visible_rows(&app, &actor).await?;
+    let columns = [
+        "print_name",
+        "filename",
+        "content_hash",
+        "filament_type",
+        "status",
+    ];
+    let rows = visible_rows(&app, &actor, &columns).await?;
     let mut result = vec![];
     let mut selected = HashSet::new();
     for (key, score, reason) in [

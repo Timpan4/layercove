@@ -11,7 +11,7 @@ pub(super) async fn list(
     Extension(actor): Extension<Actor>,
 ) -> Reply {
     require_scope(&actor, "library:read")?;
-    let ids = visible_files(&app, &actor)
+    let ids = visible_files(&app, &actor, &[])
         .await?
         .iter()
         .map(id)

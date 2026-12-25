@@ -118,14 +118,26 @@ async fn candidates(
     cutoff: DateTime<Utc>,
     hard: bool,
 ) -> ApiResult<Vec<Value>> {
-    let mut rows = if hard {
-        app.db.list(ARCHIVES).await?
+    let columns = [
+        "id",
+        "printer_id",
+        "filename",
+        "file_size",
+        "status",
+        "started_at",
+        "completed_at",
+        "created_at",
+        "deleted_at",
+    ];
+    let filter = if hard {
+        json!({})
     } else {
-        app.db.find(ARCHIVES, json!({"deleted_at":null})).await?
+        json!({"deleted_at":null})
     };
+    let mut rows = app.db.pick(ARCHIVES, &columns, filter).await?;
     let busy = app
         .db
-        .list("print_queue")
+        .pick("print_queue", &["archive_id", "status"], json!({}))
         .await?
         .iter()
         .filter(|r| active(r))

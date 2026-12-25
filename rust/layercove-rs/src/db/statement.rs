@@ -17,6 +17,8 @@ enum Bind {
 pub(crate) struct Statement {
     pub sql: String,
     pub(super) table: &'static Table,
+    /// Columns this statement reads and returns, all of them by default.
+    columns: Vec<(&'static str, Kind)>,
     pub(super) pg: bool,
     params: Vec<Bind>,
     filtered: bool,
@@ -37,18 +39,30 @@ macro_rules! bind {
 
 impl Statement {
     pub fn new(tx: &Tx, table: &str) -> ApiResult<Self> {
+        let table = Table::lookup(table)?;
         Ok(Self {
             sql: String::new(),
-            table: Table::lookup(table)?,
+            table,
+            columns: table.columns.iter().map(|(&n, &k)| (n, k)).collect(),
             pg: matches!(tx, Tx::Postgres(_)),
             params: vec![],
             filtered: false,
         })
     }
+    /// Read only these columns. Other fields are absent from the rows.
+    pub(super) fn only(&mut self, names: &[&str]) -> ApiResult<()> {
+        self.columns = names
+            .iter()
+            .map(|name| self.table.column(name))
+            .collect::<ApiResult<_>>()?;
+        self.columns.sort_by_key(|(name, _)| *name);
+        self.columns.dedup_by_key(|(name, _)| *name);
+        Ok(())
+    }
     pub fn projection(&self) -> String {
         // Explicit projection avoids exposing extra fields from newer replicas.
-        let mut columns = Vec::with_capacity(self.table.columns.len());
-        for (name, kind) in &self.table.columns {
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for (name, kind) in &self.columns {
             let expr = if *kind == Kind::Bytes {
                 if self.pg {
                     format!("encode(\"{name}\",'hex')")
@@ -336,7 +350,7 @@ impl Statement {
             .map(|line| {
                 let mut row: Value = serde_json::from_str(&line)
                     .map_err(|_| ApiError::internal("Malformed database row"))?;
-                for (&name, kind) in &self.table.columns {
+                for &(name, kind) in &self.columns {
                     let val = &mut row[name];
                     if val.is_null() {
                         continue;

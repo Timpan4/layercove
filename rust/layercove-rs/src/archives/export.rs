@@ -42,9 +42,7 @@ pub(super) async fn archives(
     let fmt = format(&f)?;
     let range = f.range().map_err(|e| ApiError::bad(e.detail))?;
     let search = f.search.as_deref().unwrap_or("").to_lowercase();
-    let mut records = visible_rows(&app, &actor).await?;
-    records
-        .retain(|a| f.matches(a, range) && (search.is_empty() || searchable(a).contains(&search)));
+    reader(&actor)?;
     let columns = if let Some(spec) = f.fields.as_deref().filter(|s| !s.is_empty()) {
         let mut keys = vec![];
         for k in split(spec) {
@@ -78,6 +76,13 @@ pub(super) async fn archives(
     } else {
         COLUMNS.to_vec()
     };
+    let mut wanted = SEARCH_FIELDS.to_vec();
+    wanted.extend(["project_id", "status"]);
+    wanted.extend(columns.iter().map(|(key, _)| *key));
+    wanted.retain(|key| *key != "project_name");
+    let mut records = visible_rows(&app, &actor, &wanted).await?;
+    records
+        .retain(|a| f.matches(a, range) && (search.is_empty() || searchable(a).contains(&search)));
     let projects = names(
         &app,
         "projects",

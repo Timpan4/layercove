@@ -183,8 +183,14 @@ fn lookup(map: &HashMap<i64, Value>, key: &Value) -> Value {
         .cloned()
         .unwrap_or_default()
 }
-async fn visible_files(app: &App, actor: &Actor) -> ApiResult<Vec<Value>> {
-    let mut files = app.db.find(FILES, json!({"deleted_at":null})).await?;
+/// Every file the actor can read. Only the ID, access columns and requested
+/// columns are present on the rows.
+async fn visible_files(app: &App, actor: &Actor, columns: &[&str]) -> ApiResult<Vec<Value>> {
+    let columns = [&["id", "created_by_id", "deleted_at"], columns].concat();
+    let mut files = app
+        .db
+        .pick(FILES, &columns, json!({"deleted_at":null}))
+        .await?;
     files.retain(|f| visible(actor, f));
     Ok(files)
 }

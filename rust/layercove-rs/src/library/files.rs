@@ -86,7 +86,19 @@ pub(super) async fn list(
         None
     };
 
-    let files = visible_files(&app, &actor).await?;
+    let columns = [
+        "folder_id",
+        "is_external",
+        "filename",
+        "file_type",
+        "file_size",
+        "file_hash",
+        "file_metadata",
+        "thumbnail_path",
+        "print_count",
+        "created_at",
+    ];
+    let files = visible_files(&app, &actor, &columns).await?;
     let mut hash_counts = HashMap::new();
     for row in &files {
         if let Some(hash) = row["file_hash"].as_str() {
@@ -399,7 +411,8 @@ pub(super) async fn stats(
     Extension(actor): Extension<Actor>,
 ) -> Reply {
     require_scope(&actor, "library:read")?;
-    let files = visible_files(&app, &actor).await?;
+    let columns = ["file_type", "file_size", "print_count"];
+    let files = visible_files(&app, &actor, &columns).await?;
     let mut counts = HashMap::new();
     let (mut size, mut prints) = (0u64, 0u64);
     for f in &files {
