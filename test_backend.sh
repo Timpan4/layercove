@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/scripts/heavy-lock.sh"
 
 cd "$(dirname "$0")/rust"
 case "${1:-}" in

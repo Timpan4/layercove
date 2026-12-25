@@ -21,6 +21,13 @@
 - Do not write unit tests after the code. Tests that restate the implementation (asserting mock calls, internal call order, or source/config text) always pass and break on refactor.
 - If a component must be tested in isolation, first write down the ways it can fail, then write the code and tests against those failure modes.
 
+## Local compute
+
+- Several agents share one workstation. `./test_backend.sh`, `./test_frontend.sh` and `./test_docker.sh` queue behind each other across worktrees. Prefer them to bare Cargo, Vitest or Docker commands for full runs.
+- While iterating, run only the affected target: `./test_backend.sh --test queue`, `bunx vitest run <file>` or `bunx playwright test <spec>`.
+- Run Vitest, Playwright and Cargo one after another. Overlapping them has caused false 10-second timeouts and exit 137 kills.
+- Treat a timeout or exit 137 as a load problem until the same test fails alone with `uptime` showing a load below the core count.
+
 ## Bug fixes
 
 - Every bug fix must include an automated regression test that reproduces the specific reported failure.
