@@ -9,10 +9,12 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Version, header},
     response::{IntoResponse, Response},
     routing::get,
+    serve::{ListenerExt, TapIo},
 };
 use laravel::{Application, http::middleware::LimitUploads};
 use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 use tower_http::{
     CompressionLevel,
@@ -157,6 +159,17 @@ impl laravel::http::Middleware for ResolveActor {
         request.extensions_mut().insert(actor);
         Ok(next.run(request).await)
     }
+}
+
+/// Send each response as soon as it is written. Headers and body leave in
+/// separate writes, so Nagle's algorithm would hold a small body until the
+/// client's delayed ACK, about 40 ms on every reused connection.
+pub fn immediate(listener: TcpListener) -> TapIo<TcpListener, fn(&mut TcpStream)> {
+    listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!(%error, "Could not disable Nagle's algorithm");
+        }
+    })
 }
 
 pub fn application() -> ApiResult<Application> {

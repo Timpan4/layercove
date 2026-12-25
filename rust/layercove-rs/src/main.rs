@@ -178,7 +178,7 @@ async fn run() -> ApiResult<()> {
     let stop = shutdown_token.clone();
     tasks.spawn(async move {
         axum::serve(
-            listener,
+            layercove_rs::immediate(listener),
             service.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(stop.cancelled_owned())

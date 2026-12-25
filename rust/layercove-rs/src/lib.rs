@@ -36,7 +36,7 @@ pub use actor::Actor;
 pub use app::App;
 pub use db::{Db, Tx};
 pub use error::{ApiError, ApiResult};
-pub use http::{application, router};
+pub use http::{application, immediate, router};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

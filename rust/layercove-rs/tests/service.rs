@@ -197,6 +197,29 @@ async fn binary_serves_deep_links_api_and_viewer_then_drains() {
     stop(child).await;
 }
 
+// Headers and a small file body leave in separate writes. Unless the socket
+// disables Nagle's algorithm, the body waits for the client's delayed ACK
+// (about 40 ms) on every reused connection.
+#[cfg(unix)]
+#[tokio::test]
+async fn small_static_files_do_not_wait_for_a_delayed_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "x".repeat(2000)).unwrap();
+    let (child, base) = start(dir.path(), dir.path(), false).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut times = Vec::new();
+    for _ in 0..21 {
+        let begin = std::time::Instant::now();
+        let res = client.get(&base).send().await.unwrap();
+        assert_eq!(res.bytes().await.unwrap().len(), 2000);
+        times.push(begin.elapsed());
+    }
+    times.sort();
+    // The median ignores scheduling hiccups on a loaded machine.
+    assert!(times[10] < Duration::from_millis(25), "{times:?}");
+    stop(child).await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn configured_https_origin_can_sign_in_behind_a_tls_terminator() {
